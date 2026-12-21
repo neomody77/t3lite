@@ -75,6 +75,7 @@
   "peerLinks.threadHistoryPage": "orchestration:read",
   "peerLinks.threadItem": "orchestration:read",
   "peerLinks.unlink": "access:write",
+  "plugins.audit": "orchestration:read",
   "plugins.call": "orchestration:operate",
   "plugins.list": "orchestration:read",
   "plugins.readPage": "orchestration:read",

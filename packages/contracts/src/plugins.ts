@@ -125,3 +125,60 @@ export const PluginsReadPageResult = Schema.Struct({
   html: Schema.String,
 });
 export type PluginsReadPageResult = typeof PluginsReadPageResult.Type;
+
+export const PluginAuditChannel = Schema.Literals([
+  "rpc",
+  "mcp",
+  "host",
+  "schedule",
+  "plugin",
+  "admin",
+  "lifecycle",
+]);
+export type PluginAuditChannel = typeof PluginAuditChannel.Type;
+
+export const PluginAuditStatus = Schema.Literals(["ok", "error", "timeout"]);
+export type PluginAuditStatus = typeof PluginAuditStatus.Type;
+
+export const PluginAuditActorType = Schema.Literals(["user", "agent", "plugin", "system"]);
+export type PluginAuditActorType = typeof PluginAuditActorType.Type;
+
+export const PluginAuditRecord = Schema.Struct({
+  id: Schema.String,
+  timestamp: Schema.String,
+  pluginId: Schema.String,
+  pluginName: Schema.optionalKey(Schema.String),
+  channel: PluginAuditChannel,
+  action: Schema.String,
+  status: PluginAuditStatus,
+  durationMs: Schema.Number,
+  actorType: PluginAuditActorType,
+  actorId: Schema.optionalKey(Schema.String),
+  actorLabel: Schema.optionalKey(Schema.String),
+  clientIp: Schema.optionalKey(Schema.String),
+  threadId: Schema.optionalKey(Schema.String),
+  runId: Schema.optionalKey(Schema.String),
+  providerInstanceId: Schema.optionalKey(Schema.String),
+  model: Schema.optionalKey(Schema.String),
+  mcpServerName: Schema.optionalKey(Schema.String),
+  paramsSummary: Schema.optionalKey(Schema.Unknown),
+  resultSummary: Schema.optionalKey(Schema.Unknown),
+  error: Schema.optionalKey(Schema.String),
+});
+export type PluginAuditRecord = typeof PluginAuditRecord.Type;
+
+export const PluginsAuditInput = Schema.Struct({
+  pluginId: Schema.optionalKey(PluginId),
+  channel: Schema.optionalKey(Schema.String),
+  status: Schema.optionalKey(Schema.String),
+  query: Schema.optionalKey(Schema.String),
+  limit: Schema.optionalKey(Schema.Number),
+});
+export type PluginsAuditInput = typeof PluginsAuditInput.Type;
+
+export const PluginsAuditResult = Schema.Struct({
+  records: Schema.Array(PluginAuditRecord),
+  logFilePath: Schema.String,
+  totalMatched: Schema.Number,
+});
+export type PluginsAuditResult = typeof PluginsAuditResult.Type;

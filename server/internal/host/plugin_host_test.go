@@ -12,6 +12,7 @@ import (
 
 	"t3lite.local/server/internal/compat"
 	"t3lite.local/server/internal/orchestration"
+	"t3lite.local/server/internal/plugins"
 )
 
 func TestPluginHostCallbackAuthAndMethods(t *testing.T) {
@@ -123,5 +124,43 @@ func TestPluginHostCallbackAuthAndMethods(t *testing.T) {
 	code, statusRes := post(app.pluginHostToken, "host.getThreadStatus", Object{"threadId": threadID})
 	if code != http.StatusOK || orchestration.Text(statusRes["threadId"]) != threadID {
 		t.Fatalf("unexpected getThreadStatus result: code=%d body=%#v", code, statusRes)
+	}
+
+	// Verify host calls were audited automatically.
+	hostAudit := app.Plugins.QueryAudit(plugins.AuditQuery{Channel: "host", Limit: 20})
+	if len(hostAudit.Records) < 5 {
+		t.Fatalf("expected at least 5 host audit records, got %d: %+v", len(hostAudit.Records), hostAudit.Records)
+	}
+
+	// Verify per-plugin HMAC token authentication and anti-spoofing on /internal/plugin/v1/audit.
+	cronToken := app.pluginTokenFor("cron")
+	if cronToken == app.pluginHostToken {
+		t.Fatal("expected distinct per-plugin HMAC token")
+	}
+	postAudit := func(token string, body Object) int {
+		t.Helper()
+		raw, _ := json.Marshal(body)
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, app.pluginAuditURL, bytes.NewReader(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+	if code := postAudit("cron.badhex", Object{"channel": "mcp", "action": "spoof"}); code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for forged plugin HMAC token, got %d", code)
+	}
+	if code := postAudit(cronToken, Object{"pluginId": "wiki", "channel": "mcp", "action": "cron_list", "status": "ok"}); code != http.StatusOK {
+		t.Fatalf("expected 200 for valid plugin HMAC token, got %d", code)
+	}
+	spoofCheck := app.Plugins.QueryAudit(plugins.AuditQuery{Channel: "mcp", Query: "cron_list", Limit: 5})
+	if len(spoofCheck.Records) != 1 || spoofCheck.Records[0].PluginID != "cron" {
+		t.Fatalf("expected pluginId enforced to authenticated 'cron', got %+v", spoofCheck.Records)
 	}
 }

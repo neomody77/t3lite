@@ -303,6 +303,10 @@
     "kind": "unary",
     "stream": false
   },
+  "plugins.audit": {
+    "kind": "unary",
+    "stream": false
+  },
   "plugins.call": {
     "kind": "unary",
     "stream": false

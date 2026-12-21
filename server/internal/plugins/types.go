@@ -1,6 +1,9 @@
 package plugins
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 type Manifest struct {
 	ID                string         `json:"id"`
@@ -92,13 +95,26 @@ type SettingsStore interface {
 	Update(patch map[string]any, mutation map[string]any) (map[string]any, error)
 }
 
+type MCPCallMeta struct {
+	ThreadID           string
+	RunID              string
+	Cwd                string
+	ProviderInstanceID string
+	Model              string
+}
+
 type Config struct {
-	BaseDir      string
-	Roots        []string
-	Settings     SettingsStore
-	ListProjects func(context.Context) []ProjectRef
-	HostEndpoint string
-	HostToken    string
+	BaseDir            string
+	Roots              []string
+	Settings           SettingsStore
+	ListProjects       func(context.Context) []ProjectRef
+	HostEndpoint       string
+	HostToken          string
+	AuditEndpoint      string
+	HostTokenForPlugin func(pluginID string) string
+	MCPProxyBinary     string
+	ResolveActor       func(context.Context) AuditActor
+	WatchInterval      time.Duration
 }
 
 type PluginError struct {

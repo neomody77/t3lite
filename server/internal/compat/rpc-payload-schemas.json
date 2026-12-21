@@ -10653,6 +10653,29 @@
     ],
     "type": "object"
   },
+  "plugins.audit": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": true,
+    "properties": {
+      "channel": {
+        "type": "string"
+      },
+      "limit": {
+        "type": "number"
+      },
+      "pluginId": {
+        "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+        "type": "string"
+      },
+      "query": {
+        "type": "string"
+      },
+      "status": {
+        "type": "string"
+      }
+    },
+    "type": "object"
+  },
   "plugins.call": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "additionalProperties": true,

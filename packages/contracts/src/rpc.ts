@@ -18,6 +18,8 @@ import {
 } from "./mcpApps.ts";
 import {
   PluginOperationError,
+  PluginsAuditInput,
+  PluginsAuditResult,
   PluginsCallInput,
   PluginsCallResult,
   PluginsListInput,
@@ -760,6 +762,7 @@ export const WS_METHODS = {
   pluginsUpdateConfig: "plugins.updateConfig",
   pluginsCall: "plugins.call",
   pluginsReadPage: "plugins.readPage",
+  pluginsAudit: "plugins.audit",
 } as const;
 
 const WsServerUpsertKeybindingRpc = Rpc.make(WS_METHODS.serverUpsertKeybinding, {
@@ -2542,6 +2545,12 @@ const WsPluginsReadPageRpc = Rpc.make(WS_METHODS.pluginsReadPage, {
   error: Schema.Union([PluginOperationError, EnvironmentAuthorizationError]),
 });
 
+const WsPluginsAuditRpc = Rpc.make(WS_METHODS.pluginsAudit, {
+  payload: PluginsAuditInput,
+  success: PluginsAuditResult,
+  error: Schema.Union([PluginOperationError, EnvironmentAuthorizationError]),
+});
+
 export class RpcScopeAuthorization extends RpcMiddleware.Service<RpcScopeAuthorization>()(
   "t3/contracts/RpcScopeAuthorization",
   { error: EnvironmentAuthorizationError },
@@ -2812,4 +2821,5 @@ export const WsRpcGroup = RpcGroup.make(
   WsPluginsUpdateConfigRpc,
   WsPluginsCallRpc,
   WsPluginsReadPageRpc,
+  WsPluginsAuditRpc,
 ).middleware(RpcScopeAuthorization);

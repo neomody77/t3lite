@@ -31,10 +31,44 @@ type rpcResponse struct {
 	err    error
 }
 
+type tailBuffer struct {
+	mu  sync.Mutex
+	buf []byte
+	max int
+}
+
+func (b *tailBuffer) Write(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.max <= 0 {
+		return len(p), nil
+	}
+	if len(p) >= b.max {
+		b.buf = append(b.buf[:0], p[len(p)-b.max:]...)
+		return len(p), nil
+	}
+	b.buf = append(b.buf, p...)
+	if len(b.buf) > b.max {
+		drop := len(b.buf) - b.max
+		b.buf = append(b.buf[:0], b.buf[drop:]...)
+	}
+	return len(p), nil
+}
+
+func (b *tailBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return strings.TrimSpace(string(b.buf))
+}
+
 type pluginProcess struct {
 	pluginID string
 	cmd      *exec.Cmd
 	stdin    io.WriteCloser
+	stderr   *tailBuffer
 	writeMu  sync.Mutex
 	mu       sync.Mutex
 	pending  map[int64]rpcPending
@@ -126,13 +160,14 @@ func resolveCommand(pluginDir string, spec []string) (string, []string, error) {
 	return exe, args, nil
 }
 
-func startPluginProcess(pluginID, pluginDir, baseDir, contextFile, hostEndpoint, hostToken string, spec []string, onExit func()) (*pluginProcess, error) {
+func startPluginProcess(pluginID, pluginDir, baseDir, contextFile, hostEndpoint, hostToken string, spec []string, onExit func(*pluginProcess)) (*pluginProcess, error) {
 	exe, args, err := resolveCommand(pluginDir, spec)
 	if err != nil {
 		return nil, err
 	}
 	cmd := exec.Command(exe, args...)
 	cmd.Dir = pluginDir
+	configureIsolatedProcess(cmd)
 	env := append([]string{}, os.Environ()...)
 	env = append(env,
 		"T3LITE_PLUGIN_ID="+pluginID,
@@ -156,7 +191,8 @@ func startPluginProcess(pluginID, pluginDir, baseDir, contextFile, hostEndpoint,
 		_ = stdin.Close()
 		return nil, err
 	}
-	cmd.Stderr = io.Discard
+	stderr := &tailBuffer{max: 4096}
+	cmd.Stderr = stderr
 	if err := cmd.Start(); err != nil {
 		_ = stdin.Close()
 		_ = stdout.Close()
@@ -166,6 +202,7 @@ func startPluginProcess(pluginID, pluginDir, baseDir, contextFile, hostEndpoint,
 		pluginID: pluginID,
 		cmd:      cmd,
 		stdin:    stdin,
+		stderr:   stderr,
 		pending:  map[int64]rpcPending{},
 		done:     make(chan struct{}),
 	}
@@ -173,12 +210,9 @@ func startPluginProcess(pluginID, pluginDir, baseDir, contextFile, hostEndpoint,
 	return p, nil
 }
 
-func (p *pluginProcess) readLoop(stdout io.ReadCloser, onExit func()) {
+func (p *pluginProcess) readLoop(stdout io.ReadCloser, onExit func(*pluginProcess)) {
 	defer close(p.done)
 	defer stdout.Close()
-	if onExit != nil {
-		defer onExit()
-	}
 	scanner := bufio.NewScanner(stdout)
 	scanner.Buffer(make([]byte, 0, 64<<10), maxRPCLineBytes)
 	var readErr error
@@ -231,6 +265,11 @@ func (p *pluginProcess) readLoop(stdout io.ReadCloser, onExit func()) {
 	if readErr == nil {
 		readErr = errors.New("plugin process exited")
 	}
+	if p.stderr != nil {
+		if tail := truncateString(p.stderr.String(), 512); tail != "" {
+			readErr = fmt.Errorf("%s: %s", readErr.Error(), tail)
+		}
+	}
 	p.mu.Lock()
 	p.closed = true
 	p.lastErr = readErr
@@ -240,6 +279,18 @@ func (p *pluginProcess) readLoop(stdout io.ReadCloser, onExit func()) {
 	for _, waiter := range pending {
 		waiter.ch <- rpcResponse{err: pluginError(p.pluginID, readErr.Error())}
 	}
+	if onExit != nil {
+		onExit(p)
+	}
+}
+
+func (p *pluginProcess) exitErrorText() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.lastErr == nil {
+		return "plugin process exited"
+	}
+	return p.lastErr.Error()
 }
 
 func (p *pluginProcess) isAlive() bool {
@@ -321,11 +372,5 @@ func (p *pluginProcess) close() {
 		return
 	case <-time.After(500 * time.Millisecond):
 	}
-	if p.cmd.Process != nil {
-		_ = p.cmd.Process.Kill()
-	}
-	select {
-	case <-p.done:
-	case <-time.After(2 * time.Second):
-	}
+	terminateIsolatedProcess(p.cmd, p.done)
 }

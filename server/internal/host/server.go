@@ -73,6 +73,7 @@ type Server struct {
 	mcpServer       *http.Server
 	mcpURL          string
 	pluginHostURL   string
+	pluginAuditURL  string
 	pluginHostToken string
 	mcpMu           sync.Mutex
 	mcpTokens       map[string]mcpRunScope
@@ -163,10 +164,32 @@ func New(ctx context.Context, c Config) (*Server, error) {
 		return nil, err
 	}
 	s.Plugins, err = plugins.New(plugins.Config{
-		BaseDir:      c.BaseDir,
-		Settings:     s.Settings,
-		HostEndpoint: s.pluginHostURL,
-		HostToken:    s.pluginHostToken,
+		BaseDir:            c.BaseDir,
+		Settings:           s.Settings,
+		HostEndpoint:       s.pluginHostURL,
+		AuditEndpoint:      s.pluginAuditURL,
+		HostToken:          s.pluginHostToken,
+		HostTokenForPlugin: s.pluginTokenFor,
+		MCPProxyBinary:     s.mcpBinaryPath(),
+		ResolveActor: func(ctx context.Context) plugins.AuditActor {
+			session := auth.CurrentSession(ctx)
+			if session == nil {
+				return plugins.AuditActor{Type: "system"}
+			}
+			label := strings.TrimSpace(session.Client.Label)
+			if label == "" {
+				label = strings.TrimSpace(session.Subject)
+			}
+			if label == "" {
+				label = strings.TrimSpace(session.Client.DeviceType)
+			}
+			return plugins.AuditActor{
+				Type:     "user",
+				ID:       session.SessionID,
+				Label:    label,
+				ClientIP: session.Client.IPAddress,
+			}
+		},
 		ListProjects: func(ctx context.Context) []plugins.ProjectRef {
 			snap, err := s.Engine.Projects(ctx)
 			if err != nil {
@@ -377,7 +400,13 @@ func (s *Server) providerRequest(r orchestration.RunRequest, forTurn bool) (prov
 			req.MCPServers = append(req.MCPServers, srv)
 		}
 		if s.Plugins != nil {
-			specs := s.Plugins.MCPServers(s.ctx, r.ThreadID, r.Cwd)
+			specs := s.Plugins.MCPServers(s.ctx, plugins.MCPCallMeta{
+				ThreadID:           r.ThreadID,
+				RunID:              r.RunID,
+				Cwd:                r.Cwd,
+				ProviderInstanceID: r.ProviderInstanceID,
+				Model:              r.Model,
+			})
 			if len(specs) > 0 {
 				for _, spec := range specs {
 					req.MCPServers = append(req.MCPServers, provider.MCPServer{

@@ -2083,5 +2083,9 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:plugins:read-page",
       tag: WS_METHODS.pluginsReadPage,
     }),
+    listPluginAudit: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:plugins:audit",
+      tag: WS_METHODS.pluginsAudit,
+    }),
   };
 }

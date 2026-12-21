@@ -120,14 +120,20 @@ test("cron-core CRUD, real script execution, timeout, and pruning", async () => 
 test("cron-core agent execution via host bridge callback and status refresh", async () => {
   const { dir, settings } = makeTempSettings();
   let calls = [];
+  let audits = [];
   const server = http.createServer((req, res) => {
     let body = "";
     req.on("data", (c) => (body += c));
     req.on("end", () => {
       assert.equal(req.headers.authorization, "Bearer mock-token");
       const payload = JSON.parse(body);
-      calls.push(payload);
       res.setHeader("Content-Type", "application/json");
+      if (req.url === "/internal/plugin/v1/audit") {
+        audits.push(payload);
+        res.end(JSON.stringify({ ok: true }));
+        return;
+      }
+      calls.push(payload);
       if (payload.method === "host.launchAgent") {
         res.end(
           JSON.stringify({
@@ -182,6 +188,13 @@ test("cron-core agent execution via host bridge callback and status refresh", as
     assert.equal(refreshed.status, "succeeded");
     assert.equal(refreshed.assistantExcerpt, "All checks green.");
     assert.equal(calls.length, 2);
+    for (let i = 0; i < 40 && audits.length === 0; i++) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    assert.equal(audits.length, 1);
+    assert.equal(audits[0].action, "cron.execute:agent");
+    assert.equal(audits[0].status, "ok");
+    assert.equal(audits[0].threadId, "thread-cron-1");
   } finally {
     server.close();
     if (prevUrl === undefined) delete process.env.T3LITE_HOST_ENDPOINT;
@@ -264,6 +277,59 @@ test("server.mjs stdio RPC and mcp.mjs tools round-trip", async () => {
     assert.equal(parsed.jobs[0].name, "RPC Job");
   } finally {
     mcp.kill();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("cron-core reports audit events on scheduled script execution", async () => {
+  const { dir, settings } = makeTempSettings();
+  const auditEvents = [];
+  const server = http.createServer((req, res) => {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", () => {
+      if (req.url === "/internal/plugin/v1/audit") {
+        assert.equal(req.headers.authorization, "Bearer audit-mock-token");
+        auditEvents.push(JSON.parse(body));
+      }
+      res.setHeader("Content-Type", "application/json");
+      res.end(JSON.stringify({ ok: true }));
+    });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const addr = server.address();
+  const prevUrl = process.env.T3LITE_HOST_ENDPOINT;
+  const prevTok = process.env.T3LITE_HOST_TOKEN;
+  process.env.T3LITE_HOST_ENDPOINT = `http://127.0.0.1:${addr.port}/internal/plugin/v1/call`;
+  process.env.T3LITE_HOST_TOKEN = "audit-mock-token";
+
+  try {
+    const job = upsertJob(
+      {
+        name: "Audit Script",
+        kind: "script",
+        schedule: "@hourly",
+        script: { command: "echo audited" },
+      },
+      settings,
+    );
+    const { wait } = await executeJob(job, { trigger: "schedule", settings });
+    const finished = await wait;
+    assert.equal(finished.status, "succeeded");
+    for (let i = 0; i < 40 && auditEvents.length === 0; i++) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    assert.equal(auditEvents.length, 1);
+    assert.equal(auditEvents[0].channel, "schedule");
+    assert.equal(auditEvents[0].action, "cron.execute:script");
+    assert.equal(auditEvents[0].status, "ok");
+    assert.equal(auditEvents[0].actorId, job.id);
+  } finally {
+    server.close();
+    if (prevUrl === undefined) delete process.env.T3LITE_HOST_ENDPOINT;
+    else process.env.T3LITE_HOST_ENDPOINT = prevUrl;
+    if (prevTok === undefined) delete process.env.T3LITE_HOST_TOKEN;
+    else process.env.T3LITE_HOST_TOKEN = prevTok;
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

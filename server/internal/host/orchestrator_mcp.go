@@ -45,6 +45,7 @@ func (s *Server) startInternalMCPServer() error {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /internal/mcp/v1/call", s.handleInternalMCPCall)
 	mux.HandleFunc("POST /internal/plugin/v1/call", s.handleInternalPluginCall)
+	mux.HandleFunc("POST /internal/plugin/v1/audit", s.handleInternalPluginAudit)
 	srv := &http.Server{
 		Handler:           mux,
 		ReadHeaderTimeout: 10 * time.Second,
@@ -53,6 +54,7 @@ func (s *Server) startInternalMCPServer() error {
 	s.mcpTokens = make(map[string]mcpRunScope)
 	s.mcpURL = "http://" + ln.Addr().String() + "/internal/mcp/v1/call"
 	s.pluginHostURL = "http://" + ln.Addr().String() + "/internal/plugin/v1/call"
+	s.pluginAuditURL = "http://" + ln.Addr().String() + "/internal/plugin/v1/audit"
 	s.pluginHostToken = hex.EncodeToString(tokenBytes)
 	s.mcpServer = srv
 	s.closers = append(s.closers, func() {

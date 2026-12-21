@@ -23,6 +23,7 @@ import (
 	"t3lite.local/server/internal/mcpbridge"
 	"t3lite.local/server/internal/migrate"
 	"t3lite.local/server/internal/orchestration"
+	"t3lite.local/server/internal/plugins"
 	"t3lite.local/server/internal/store"
 	"t3lite.local/server/internal/supervisor"
 	"t3lite.local/server/internal/tailcat"
@@ -45,6 +46,11 @@ func run() error {
 		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer cancel()
 		return mcpbridge.ServeStdio(ctx, os.Stdin, os.Stdout)
+	}
+	if len(args) >= 1 && args[0] == plugins.InternalMCPProxyFlag {
+		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer cancel()
+		return plugins.RunMCPProxy(ctx, args[1:], os.Stdin, os.Stdout, os.Stderr)
 	}
 	command := "server"
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {

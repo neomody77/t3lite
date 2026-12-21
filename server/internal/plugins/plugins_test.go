@@ -141,7 +141,7 @@ func TestDiscoverReadPageAndTraversalProtection(t *testing.T) {
 		t.Fatalf("unexpected secret inclusion")
 	}
 
-	specs := svc.MCPServers(context.Background(), "thread-1", "/tmp/proj")
+	specs := svc.MCPServers(context.Background(), MCPCallMeta{ThreadID: "thread-1", Cwd: "/tmp/proj"})
 	if len(specs) != 1 {
 		t.Fatalf("expected 1 MCP spec, got %d", len(specs))
 	}
@@ -166,10 +166,10 @@ func TestDiscoverReadPageAndTraversalProtection(t *testing.T) {
 		t.Fatalf("expected project written to context file, got %+v", ctxFile)
 	}
 
-	if _, _, err := svc.SetEnabled("demo", false); err != nil {
+	if _, _, err := svc.SetEnabled(context.Background(), "demo", false); err != nil {
 		t.Fatal(err)
 	}
-	if specs := svc.MCPServers(context.Background(), "thread-1", "/tmp/proj"); len(specs) != 0 {
+	if specs := svc.MCPServers(context.Background(), MCPCallMeta{ThreadID: "thread-1", Cwd: "/tmp/proj"}); len(specs) != 0 {
 		t.Fatalf("expected disabled plugin omitted from MCP servers, got %+v", specs)
 	}
 	if _, _, err := svc.ReadPage("demo", "home"); err == nil {
@@ -223,7 +223,7 @@ rl.on("line", (line) => {
 		t.Fatalf("unexpected RPC result: %+v", res)
 	}
 
-	if _, _, err := svc.UpdateConfig("echo", map[string]any{"label": "updated"}); err != nil {
+	if _, _, err := svc.UpdateConfig(context.Background(), "echo", map[string]any{"label": "updated"}); err != nil {
 		t.Fatal(err)
 	}
 	res, err = svc.Call(context.Background(), "echo", "echo", map[string]any{"msg": "again"})

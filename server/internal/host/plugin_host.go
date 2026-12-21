@@ -2,27 +2,78 @@ package host
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"path/filepath"
+	"regexp"
 	"strings"
+	"time"
 
 	"t3lite.local/server/internal/orchestration"
+	"t3lite.local/server/internal/plugins"
 )
 
 const maxPluginAssistantExcerptBytes = 4096
+
+var hostPluginIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+
+func (s *Server) pluginTokenFor(pluginID string) string {
+	id := strings.TrimSpace(pluginID)
+	if id == "" || s.pluginHostToken == "" {
+		return s.pluginHostToken
+	}
+	mac := hmac.New(sha256.New, []byte(s.pluginHostToken))
+	mac.Write([]byte("t3lite-plugin:" + id))
+	return id + "." + hex.EncodeToString(mac.Sum(nil))
+}
+
+func (s *Server) authenticatePluginRequest(r *http.Request) (pluginID string, verifiedPlugin bool, ok bool) {
+	if s.pluginHostToken == "" {
+		return "", false, false
+	}
+	authHeader := strings.TrimSpace(r.Header.Get("Authorization"))
+	token := strings.TrimPrefix(authHeader, "Bearer ")
+	if token == authHeader || token == "" {
+		return "", false, false
+	}
+	if left, _, hasDot := strings.Cut(token, "."); hasDot && hostPluginIDPattern.MatchString(left) {
+		expected := s.pluginTokenFor(left)
+		if subtle.ConstantTimeCompare([]byte(token), []byte(expected)) == 1 {
+			return left, true, true
+		}
+		return "", false, false
+	}
+	if subtle.ConstantTimeCompare([]byte(token), []byte(s.pluginHostToken)) == 1 {
+		return strings.TrimSpace(r.Header.Get("X-T3Lite-Plugin-Id")), false, true
+	}
+	return "", false, false
+}
+
+func extractThreadIDFromHost(params Object, result any) string {
+	if id := strings.TrimSpace(orchestration.Text(params["threadId"])); id != "" {
+		return id
+	}
+	if obj := orchestration.Obj(result); obj != nil {
+		if id := strings.TrimSpace(orchestration.Text(obj["threadId"])); id != "" {
+			return id
+		}
+	}
+	return ""
+}
 
 func (s *Server) handleInternalPluginCall(w http.ResponseWriter, r *http.Request) {
 	if s.pluginHostToken == "" {
 		jsonResponse(w, http.StatusUnauthorized, Object{"error": "plugin host bridge unavailable"})
 		return
 	}
-	authHeader := strings.TrimSpace(r.Header.Get("Authorization"))
-	token := strings.TrimPrefix(authHeader, "Bearer ")
-	if token == authHeader || token == "" || subtle.ConstantTimeCompare([]byte(token), []byte(s.pluginHostToken)) != 1 {
+	pluginID, _, ok := s.authenticatePluginRequest(r)
+	if !ok {
 		jsonResponse(w, http.StatusUnauthorized, Object{"error": "invalid or missing bearer token"})
 		return
 	}
@@ -37,12 +88,73 @@ func (s *Server) handleInternalPluginCall(w http.ResponseWriter, r *http.Request
 	if body.Params == nil {
 		body.Params = Object{}
 	}
+	started := time.Now()
 	result, err := s.callInternalPluginMethod(r.Context(), body.Method, body.Params)
+	if s.Plugins != nil {
+		status := "ok"
+		errText := ""
+		if err != nil {
+			status = "error"
+			errText = err.Error()
+		}
+		s.Plugins.RecordAudit(plugins.AuditRecord{
+			PluginID:      pluginID,
+			Channel:       "host",
+			Action:        body.Method,
+			Status:        status,
+			DurationMs:    time.Since(started).Milliseconds(),
+			ActorType:     "plugin",
+			ActorID:       pluginID,
+			ThreadID:      extractThreadIDFromHost(body.Params, result),
+			ParamsSummary: body.Params,
+			ResultSummary: result,
+			Error:         errText,
+		})
+	}
 	if err != nil {
 		jsonResponse(w, http.StatusBadRequest, Object{"error": err.Error()})
 		return
 	}
 	jsonResponse(w, http.StatusOK, result)
+}
+
+func (s *Server) handleInternalPluginAudit(w http.ResponseWriter, r *http.Request) {
+	if s.pluginHostToken == "" {
+		jsonResponse(w, http.StatusUnauthorized, Object{"error": "plugin audit endpoint unavailable"})
+		return
+	}
+	pluginID, verifiedPlugin, ok := s.authenticatePluginRequest(r)
+	if !ok {
+		jsonResponse(w, http.StatusUnauthorized, Object{"error": "invalid or missing bearer token"})
+		return
+	}
+	var rec plugins.AuditRecord
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256<<10)).Decode(&rec); err != nil {
+		jsonResponse(w, http.StatusBadRequest, Object{"error": "invalid audit body"})
+		return
+	}
+	if verifiedPlugin {
+		rec.PluginID = pluginID
+	} else if strings.TrimSpace(rec.PluginID) == "" {
+		rec.PluginID = pluginID
+	}
+	rec.Action = strings.TrimSpace(rec.Action)
+	if rec.Action == "" {
+		jsonResponse(w, http.StatusBadRequest, Object{"error": "action is required"})
+		return
+	}
+	switch strings.ToLower(strings.TrimSpace(rec.Channel)) {
+	case "mcp", "schedule", "plugin", "lifecycle":
+		rec.Channel = strings.ToLower(strings.TrimSpace(rec.Channel))
+	default:
+		rec.Channel = "plugin"
+	}
+	if s.Plugins == nil {
+		jsonResponse(w, http.StatusServiceUnavailable, Object{"error": "plugin service unavailable"})
+		return
+	}
+	saved := s.Plugins.RecordAudit(rec)
+	jsonResponse(w, http.StatusOK, Object{"ok": true, "id": saved.ID})
 }
 
 func (s *Server) callInternalPluginMethod(ctx context.Context, method string, args Object) (any, error) {

@@ -429,6 +429,22 @@ export async function callHost(method, params = {}) {
   return json;
 }
 
+function reportAudit(record) {
+  const endpoint = process.env.T3LITE_HOST_ENDPOINT;
+  const token = process.env.T3LITE_HOST_TOKEN;
+  if (!endpoint || !token || !endpoint.endsWith("/call")) return;
+  const auditUrl = `${endpoint.slice(0, -"/call".length)}/audit`;
+  fetch(auditUrl, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ pluginId: "cron", ...record }),
+    signal: typeof AbortSignal !== "undefined" && AbortSignal.timeout ? AbortSignal.timeout(2000) : undefined,
+  }).catch(() => {});
+}
+
 export async function getHostMeta(settings = getSettings()) {
   let projects = settings.projects || [];
   let providers = [];
@@ -603,6 +619,29 @@ export async function executeJob(job, opts = {}) {
       if (a.threadMode === "reuse" && run.threadId && run.threadId !== a.threadId) {
         patchJobFields(job.id, { agent: { threadId: run.threadId } }, settings);
       }
+      reportAudit({
+        channel: trigger === "schedule" ? "schedule" : "plugin",
+        action: "cron.execute:agent",
+        status: "ok",
+        durationMs: Math.max(0, Date.now() - startedMs),
+        actorType: trigger === "schedule" ? "system" : "plugin",
+        actorId: job.id,
+        actorLabel: job.name,
+        threadId: run.threadId,
+        providerInstanceId: run.providerInstanceId,
+        model: run.model,
+        paramsSummary: {
+          jobId: job.id,
+          jobName: job.name,
+          trigger,
+          threadMode: a.threadMode || "new",
+        },
+        resultSummary: {
+          runId,
+          threadId: run.threadId,
+          status: run.status,
+        },
+      });
       return { run, wait: Promise.resolve(run) };
     } catch (err) {
       const completedAt = new Date().toISOString();
@@ -612,6 +651,22 @@ export async function executeJob(job, opts = {}) {
       run.error = err instanceof Error ? err.message : String(err);
       saveRun(settings, run);
       patchJobFields(job.id, { lastRunStatus: "failed" }, settings);
+      reportAudit({
+        channel: trigger === "schedule" ? "schedule" : "plugin",
+        action: "cron.execute:agent",
+        status: "error",
+        durationMs: run.durationMs,
+        actorType: trigger === "schedule" ? "system" : "plugin",
+        actorId: job.id,
+        actorLabel: job.name,
+        paramsSummary: {
+          jobId: job.id,
+          jobName: job.name,
+          trigger,
+          threadMode: (job.agent || {}).threadMode || "new",
+        },
+        error: run.error,
+      });
       return { run, wait: Promise.resolve(run) };
     }
   }
@@ -652,6 +707,18 @@ export async function executeJob(job, opts = {}) {
     run.error = err instanceof Error ? err.message : String(err);
     saveRun(settings, run);
     patchJobFields(job.id, { lastRunStatus: "failed" }, settings);
+    reportAudit({
+      channel: trigger === "schedule" ? "schedule" : "plugin",
+      action: "cron.execute:script",
+      status: "error",
+      durationMs: run.durationMs,
+      actorType: trigger === "schedule" ? "system" : "plugin",
+      actorId: job.id,
+      actorLabel: job.name,
+      paramsSummary: { jobId: job.id, jobName: job.name, trigger, cwd, command: s.command || "" },
+      resultSummary: { runId, status: "failed" },
+      error: run.error,
+    });
     return { run, wait: Promise.resolve(run) };
   }
 
@@ -727,6 +794,18 @@ export async function executeJob(job, opts = {}) {
       }
       saveRun(settings, run);
       patchJobFields(job.id, { lastRunStatus: run.status }, settings);
+      reportAudit({
+        channel: trigger === "schedule" ? "schedule" : "plugin",
+        action: "cron.execute:script",
+        status: run.status === "succeeded" ? "ok" : run.status === "timed_out" ? "timeout" : "error",
+        durationMs: run.durationMs,
+        actorType: trigger === "schedule" ? "system" : "plugin",
+        actorId: job.id,
+        actorLabel: job.name,
+        paramsSummary: { jobId: job.id, jobName: job.name, trigger, cwd, command: s.command || "" },
+        resultSummary: { runId, exitCode: run.exitCode, signal: run.signal, status: run.status },
+        error: run.error,
+      });
       resolve(run);
     };
 

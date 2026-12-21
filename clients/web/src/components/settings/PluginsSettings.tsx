@@ -2,12 +2,12 @@ import {
   squashAtomCommandFailure,
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
-import type { EnvironmentId, PluginId, PluginSummary } from "@t3tools/contracts";
+import type { EnvironmentId, PluginAuditRecord, PluginId, PluginSummary } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigate } from "@tanstack/react-router";
 import { T, useGT } from "gt-react";
-import { RefreshCwIcon, ExternalLinkIcon } from "lucide-react";
-import { useState } from "react";
+import { RefreshCwIcon, ExternalLinkIcon, ChevronDownIcon, ChevronRightIcon } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
 
 import { environmentServerConfigsAtom, serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -188,6 +188,244 @@ function PluginCard(props: {
   );
 }
 
+function formatAuditTime(ts: string): string {
+  const date = new Date(ts);
+  if (Number.isNaN(date.getTime())) return ts;
+  return date.toLocaleString(undefined, {
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  });
+}
+
+function formatAuditActor(rec: PluginAuditRecord): string {
+  const parts: Array<string> = [rec.actorType];
+  if (rec.actorLabel) parts.push(rec.actorLabel);
+  else if (rec.actorId) parts.push(rec.actorId);
+  return parts.join(" · ");
+}
+
+function PluginAuditSection(props: {
+  readonly environmentId: EnvironmentId;
+  readonly plugins: ReadonlyArray<PluginSummary>;
+}) {
+  const gt = useGT();
+  const listAudit = useAtomCommand(serverEnvironment.listPluginAudit, { reportFailure: false });
+  const [pluginFilter, setPluginFilter] = useState("");
+  const [channelFilter, setChannelFilter] = useState("");
+  const [statusFilter, setStatusFilter] = useState("");
+  const [queryText, setQueryText] = useState("");
+  const [records, setRecords] = useState<ReadonlyArray<PluginAuditRecord>>([]);
+  const [totalMatched, setTotalMatched] = useState(0);
+  const [logFilePath, setLogFilePath] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [errorText, setErrorText] = useState("");
+  const [expandedId, setExpandedId] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setErrorText("");
+    const input: {
+      pluginId?: PluginId;
+      channel?: string;
+      status?: string;
+      query?: string;
+      limit: number;
+    } = { limit: 100 };
+    if (pluginFilter) input.pluginId = pluginFilter as PluginId;
+    if (channelFilter) input.channel = channelFilter;
+    if (statusFilter) input.status = statusFilter;
+    if (queryText.trim()) input.query = queryText.trim();
+    const res = await listAudit({ environmentId: props.environmentId, input });
+    setLoading(false);
+    if (res._tag === "Success") {
+      setRecords(res.value.records);
+      setTotalMatched(res.value.totalMatched);
+      setLogFilePath(res.value.logFilePath);
+    } else {
+      setErrorText(failureMessage(res));
+    }
+  }, [channelFilter, listAudit, pluginFilter, props.environmentId, queryText, statusFilter]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  return (
+    <div className="mt-4 space-y-3 rounded-lg border border-border bg-card p-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <div className="text-sm font-medium">
+            <T>Audit Log</T>
+          </div>
+          <p className="text-xs text-muted-foreground">
+            <T>Records plugin RPC, MCP tool, host callback, scheduled, admin, and lifecycle events.</T>
+          </p>
+        </div>
+        <Button size="sm" variant="outline" disabled={loading} onClick={() => void load()}>
+          <RefreshCwIcon className="size-3.5" />
+          <T>Refresh</T>
+        </Button>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2">
+        <select
+          className="h-8 rounded-md border border-border bg-background px-2 text-xs text-foreground"
+          value={pluginFilter}
+          onChange={(e) => setPluginFilter(e.target.value)}
+        >
+          <option value="">{gt("All plugins")}</option>
+          {props.plugins.map((p) => (
+            <option key={p.id} value={p.id}>
+              {p.name} ({p.id})
+            </option>
+          ))}
+        </select>
+        <select
+          className="h-8 rounded-md border border-border bg-background px-2 text-xs text-foreground"
+          value={channelFilter}
+          onChange={(e) => setChannelFilter(e.target.value)}
+        >
+          <option value="">{gt("All channels")}</option>
+          <option value="rpc">rpc</option>
+          <option value="mcp">mcp</option>
+          <option value="host">host</option>
+          <option value="schedule">schedule</option>
+          <option value="plugin">plugin</option>
+          <option value="admin">admin</option>
+          <option value="lifecycle">lifecycle</option>
+        </select>
+        <select
+          className="h-8 rounded-md border border-border bg-background px-2 text-xs text-foreground"
+          value={statusFilter}
+          onChange={(e) => setStatusFilter(e.target.value)}
+        >
+          <option value="">{gt("All statuses")}</option>
+          <option value="ok">ok</option>
+          <option value="error">error</option>
+          <option value="timeout">timeout</option>
+        </select>
+        <Input
+          className="h-8 w-52 text-xs"
+          value={queryText}
+          placeholder={gt("Filter action, actor, error…")}
+          onChange={(e) => setQueryText(e.target.value)}
+        />
+      </div>
+
+      {errorText ? <p className="text-xs text-destructive">{errorText}</p> : null}
+
+      {records.length === 0 ? (
+        <p className="py-4 text-center text-xs text-muted-foreground">
+          {loading ? <T>Loading audit records…</T> : <T>No matching audit records yet.</T>}
+        </p>
+      ) : (
+        <div className="divide-y divide-border overflow-hidden rounded-md border border-border">
+          {records.map((rec) => {
+            const expanded = expandedId === rec.id;
+            return (
+              <div key={rec.id} className="bg-background/40">
+                <button
+                  type="button"
+                  className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs hover:bg-muted/50"
+                  onClick={() => setExpandedId(expanded ? null : rec.id)}
+                >
+                  {expanded ? (
+                    <ChevronDownIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                  ) : (
+                    <ChevronRightIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                  )}
+                  <span className="w-28 shrink-0 font-mono text-[11px] text-muted-foreground">
+                    {formatAuditTime(rec.timestamp)}
+                  </span>
+                  <Badge variant="outline" className="shrink-0 font-mono text-[10px]">
+                    {rec.channel}
+                  </Badge>
+                  <span className="shrink-0 font-medium text-foreground">
+                    {rec.pluginId || "host"}
+                  </span>
+                  <span className="min-w-0 flex-1 truncate font-mono text-foreground">
+                    {rec.action}
+                  </span>
+                  <span className="hidden max-w-44 shrink-0 truncate text-muted-foreground sm:inline">
+                    {formatAuditActor(rec)}
+                  </span>
+                  <Badge
+                    variant={rec.status === "ok" ? "secondary" : "error"}
+                    className="shrink-0 text-[10px]"
+                  >
+                    {rec.status}
+                  </Badge>
+                  <span className="w-14 shrink-0 text-right font-mono text-[11px] text-muted-foreground">
+                    {rec.durationMs}ms
+                  </span>
+                </button>
+                {expanded ? (
+                  <div className="space-y-2 border-t border-border bg-muted/20 px-4 py-2.5 text-[11px]">
+                    <div className="flex flex-wrap gap-x-4 gap-y-1 text-muted-foreground">
+                      <span>
+                        actor: <code className="text-foreground">{formatAuditActor(rec)}</code>
+                      </span>
+                      {rec.threadId ? (
+                        <span>
+                          threadId: <code className="text-foreground">{rec.threadId}</code>
+                        </span>
+                      ) : null}
+                      {rec.clientIp ? (
+                        <span>
+                          clientIp: <code className="text-foreground">{rec.clientIp}</code>
+                        </span>
+                      ) : null}
+                      {rec.mcpServerName ? (
+                        <span>
+                          mcp: <code className="text-foreground">{rec.mcpServerName}</code>
+                        </span>
+                      ) : null}
+                    </div>
+                    {rec.error ? (
+                      <div className="rounded border border-destructive/30 bg-destructive/10 p-2 font-mono text-destructive">
+                        {rec.error}
+                      </div>
+                    ) : null}
+                    {rec.paramsSummary !== undefined ? (
+                      <div>
+                        <div className="mb-1 text-muted-foreground">params</div>
+                        <pre className="max-h-40 overflow-auto rounded border border-border bg-background p-2 font-mono text-[11px]">
+                          {JSON.stringify(rec.paramsSummary, null, 2)}
+                        </pre>
+                      </div>
+                    ) : null}
+                    {rec.resultSummary !== undefined ? (
+                      <div>
+                        <div className="mb-1 text-muted-foreground">result</div>
+                        <pre className="max-h-40 overflow-auto rounded border border-border bg-background p-2 font-mono text-[11px]">
+                          {JSON.stringify(rec.resultSummary, null, 2)}
+                        </pre>
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {logFilePath ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
+          <span className="truncate font-mono">{logFilePath}</span>
+          <span>
+            {records.length}/{totalMatched}
+          </span>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 export function PluginsSettings() {
   const gt = useGT();
   const configs = useAtomValue(environmentServerConfigsAtom);
@@ -253,6 +491,7 @@ export function PluginsSettings() {
                   ))}
                 </div>
               )}
+              <PluginAuditSection environmentId={environmentId} plugins={plugins} />
             </SettingsSection>
           );
         })

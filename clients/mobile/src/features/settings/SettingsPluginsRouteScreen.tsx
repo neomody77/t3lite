@@ -2,11 +2,11 @@ import {
   squashAtomCommandFailure,
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
-import type { EnvironmentId, PluginId, PluginSummary } from "@t3tools/contracts";
+import type { EnvironmentId, PluginAuditRecord, PluginId, PluginSummary } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigation } from "@react-navigation/native";
 import { T, useGT } from "gt-react-native";
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -170,6 +170,80 @@ function PluginMobileCard(props: {
   );
 }
 
+function formatAuditTime(ts: string): string {
+  const date = new Date(ts);
+  if (Number.isNaN(date.getTime())) return ts;
+  return date.toLocaleString(undefined, {
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  });
+}
+
+function PluginAuditMobileSection(props: {
+  readonly environmentId: EnvironmentId;
+  readonly label: string;
+}) {
+  const gt = useGT();
+  const listAudit = useAtomCommand(serverEnvironment.listPluginAudit, { reportFailure: false });
+  const [records, setRecords] = useState<ReadonlyArray<PluginAuditRecord>>([]);
+  const [loading, setLoading] = useState(false);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    const res = await listAudit({ environmentId: props.environmentId, input: { limit: 30 } });
+    setLoading(false);
+    if (res._tag === "Success") {
+      setRecords(res.value.records);
+    }
+  }, [listAudit, props.environmentId]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  return (
+    <SettingsSection title={gt("Audit Log · {env}", { env: props.label })}>
+      <View className="bg-grouped-card px-4 py-2.5">
+        <Button
+          label={loading ? gt("Refreshing…") : gt("Refresh")}
+          disabled={loading}
+          onPress={() => void load()}
+        />
+      </View>
+      {records.length === 0 ? (
+        <View className="bg-grouped-card px-4 py-3">
+          <Text className="text-xs text-muted">
+            {loading ? <T>Loading audit records…</T> : <T>No audit records yet.</T>}
+          </Text>
+        </View>
+      ) : (
+        records.map((rec) => {
+          const meta = [
+            formatAuditTime(rec.timestamp),
+            rec.channel,
+            rec.actorType,
+            rec.status,
+            `${rec.durationMs}ms`,
+          ].join(" · ");
+          return (
+            <View key={rec.id} className="gap-0.5 bg-grouped-card px-4 py-2.5">
+              <Text className="text-xs font-medium text-foreground">
+                {rec.pluginId || "host"}: {rec.action}
+              </Text>
+              <Text className="text-[11px] text-muted">{meta}</Text>
+              {rec.error ? <Text className="text-[11px] text-danger">{rec.error}</Text> : null}
+            </View>
+          );
+        })
+      )}
+    </SettingsSection>
+  );
+}
+
 export function SettingsPluginsRouteScreen() {
   const gt = useGT();
   const insets = useSafeAreaInsets();
@@ -235,13 +309,20 @@ export function SettingsPluginsRouteScreen() {
                 </SettingsSection>,
               ];
             }
-            return plugins.map((plugin) => (
-              <PluginMobileCard
-                key={`${environmentId}:${plugin.id}`}
+            return [
+              ...plugins.map((plugin) => (
+                <PluginMobileCard
+                  key={`${environmentId}:${plugin.id}`}
+                  environmentId={environmentId}
+                  plugin={plugin}
+                />
+              )),
+              <PluginAuditMobileSection
+                key={`audit-${environmentId}`}
                 environmentId={environmentId}
-                plugin={plugin}
-              />
-            ));
+                label={config.environment.label || String(environmentId)}
+              />,
+            ];
           })
         )}
       </ScrollView>
