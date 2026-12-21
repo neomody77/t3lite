@@ -1,16 +1,28 @@
 :root {
   color-scheme: light dark;
-  --bg: var(--t3-bg, #ffffff);
-  --surface: var(--t3-surface, #f7f7f8);
-  --surface-2: var(--t3-surface-2, #efeff1);
-  --text: var(--t3-text, #18181b);
-  --muted: var(--t3-muted, #71717a);
-  --border: var(--t3-border, #e4e4e7);
-  --accent: var(--t3-accent, #2563eb);
-  --accent-fg: var(--t3-accent-fg, #ffffff);
-  --danger: var(--t3-danger, #dc2626);
-  --font-sans: var(--t3-font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
-  --font-mono: var(--t3-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  --t3-bg: #ffffff;
+  --t3-surface: #f7f7f8;
+  --t3-surface-2: #efeff1;
+  --t3-text: #18181b;
+  --t3-muted: #71717a;
+  --t3-border: #e4e4e7;
+  --t3-accent: #2563eb;
+  --t3-accent-fg: #ffffff;
+  --t3-danger: #dc2626;
+  --t3-font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --t3-font-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+:root[data-t3-appearance="dark"] {
+  --t3-bg: #111113;
+  --t3-surface: #18181b;
+  --t3-surface-2: #222226;
+  --t3-text: #f4f4f5;
+  --t3-muted: #a1a1aa;
+  --t3-border: #2c2c32;
+  --t3-accent: #3b82f6;
+  --t3-accent-fg: #ffffff;
+  --t3-danger: #ef4444;
 }
 
 * {
@@ -21,9 +33,9 @@ html,
 body {
   margin: 0;
   padding: 0;
-  background: var(--bg);
-  color: var(--text);
-  font-family: var(--font-sans);
+  background: var(--t3-bg);
+  color: var(--t3-text);
+  font-family: var(--t3-font-sans);
   font-size: 13px;
   line-height: 1.45;
   -webkit-font-smoothing: antialiased;
@@ -62,23 +74,23 @@ body.has-native-header .shell {
 
 .meta-text {
   font-size: 12px;
-  color: var(--muted);
-  font-family: var(--font-mono);
+  color: var(--t3-muted);
+  font-family: var(--t3-font-mono);
 }
 
 .segmented {
   display: inline-flex;
-  border: 1px solid var(--border);
+  border: 1px solid var(--t3-border);
   border-radius: 8px;
   padding: 2px;
-  background: var(--surface);
+  background: var(--t3-surface);
   gap: 2px;
 }
 
 .seg-btn {
   border: none;
   background: transparent;
-  color: var(--muted);
+  color: var(--t3-muted);
   padding: 4px 10px;
   border-radius: 6px;
   font-size: 12px;
@@ -87,19 +99,19 @@ body.has-native-header .shell {
 }
 
 .seg-btn:hover {
-  color: var(--text);
+  color: var(--t3-text);
 }
 
 .seg-btn.is-active {
-  background: var(--bg);
-  color: var(--text);
+  background: var(--t3-bg);
+  color: var(--t3-text);
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
 }
 
 .btn {
-  border: 1px solid var(--border);
-  background: var(--bg);
-  color: var(--text);
+  border: 1px solid var(--t3-border);
+  background: var(--t3-bg);
+  color: var(--t3-text);
   border-radius: 7px;
   padding: 5px 10px;
   font-size: 12px;
@@ -108,7 +120,7 @@ body.has-native-header .shell {
 }
 
 .btn:hover:not(:disabled) {
-  background: var(--surface-2);
+  background: var(--t3-surface-2);
 }
 
 .btn:disabled {
@@ -122,25 +134,25 @@ body.has-native-header .shell {
 }
 
 .btn-primary {
-  background: var(--accent);
-  color: var(--accent-fg);
-  border-color: var(--accent);
+  background: var(--t3-accent);
+  color: var(--t3-accent-fg);
+  border-color: var(--t3-accent);
 }
 
 .btn-primary:hover:not(:disabled) {
   filter: brightness(1.06);
-  background: var(--accent);
+  background: var(--t3-accent);
 }
 
 .btn-danger {
-  color: var(--danger);
-  border-color: color-mix(in srgb, var(--danger) 40%, transparent);
+  color: var(--t3-danger);
+  border-color: color-mix(in srgb, var(--t3-danger) 40%, transparent);
 }
 
 .btn-icon {
   border: none;
   background: transparent;
-  color: var(--muted);
+  color: var(--t3-muted);
   font-size: 20px;
   line-height: 1;
   cursor: pointer;
@@ -149,8 +161,8 @@ body.has-native-header .shell {
 }
 
 .btn-icon:hover {
-  background: var(--surface-2);
-  color: var(--text);
+  background: var(--t3-surface-2);
+  color: var(--t3-text);
 }
 
 .hidden {
@@ -161,9 +173,9 @@ body.has-native-header .shell {
   padding: 8px 12px;
   border-radius: 8px;
   font-size: 12px;
-  border: 1px solid color-mix(in srgb, var(--danger) 35%, transparent);
-  background: color-mix(in srgb, var(--danger) 10%, transparent);
-  color: var(--danger);
+  border: 1px solid color-mix(in srgb, var(--t3-danger) 35%, transparent);
+  background: color-mix(in srgb, var(--t3-danger) 10%, transparent);
+  color: var(--t3-danger);
 }
 
 .kpi-grid {
@@ -173,8 +185,8 @@ body.has-native-header .shell {
 }
 
 .kpi-card {
-  border: 1px solid var(--border);
-  background: var(--surface);
+  border: 1px solid var(--t3-border);
+  background: var(--t3-surface);
   border-radius: 10px;
   padding: 12px 14px;
   min-width: 0;
@@ -182,14 +194,14 @@ body.has-native-header .shell {
 
 .kpi-label {
   font-size: 11.5px;
-  color: var(--muted);
+  color: var(--t3-muted);
   margin-bottom: 4px;
 }
 
 .kpi-value {
   font-size: 20px;
   font-weight: 600;
-  font-family: var(--font-mono);
+  font-family: var(--t3-font-mono);
   letter-spacing: -0.02em;
   white-space: nowrap;
   overflow: hidden;
@@ -199,15 +211,15 @@ body.has-native-header .shell {
 .kpi-sub {
   margin-top: 4px;
   font-size: 11px;
-  color: var(--muted);
+  color: var(--t3-muted);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
 .panel {
-  border: 1px solid var(--border);
-  background: var(--bg);
+  border: 1px solid var(--t3-border);
+  background: var(--t3-bg);
   border-radius: 10px;
   padding: 14px;
   position: relative;
@@ -235,8 +247,8 @@ body.has-native-header .shell {
 }
 
 .limit-card {
-  border: 1px solid var(--border);
-  background: var(--surface);
+  border: 1px solid var(--t3-border);
+  background: var(--t3-surface);
   border-radius: 8px;
   padding: 10px 12px;
   display: flex;
@@ -262,18 +274,18 @@ body.has-native-header .shell {
 .pill {
   display: inline-flex;
   align-items: center;
-  border: 1px solid var(--border);
+  border: 1px solid var(--t3-border);
   border-radius: 999px;
   padding: 1px 7px;
   font-size: 10.5px;
-  color: var(--muted);
-  background: var(--bg);
+  color: var(--t3-muted);
+  background: var(--t3-bg);
   white-space: nowrap;
 }
 
 .pill-accent {
-  color: var(--accent);
-  border-color: color-mix(in srgb, var(--accent) 40%, transparent);
+  color: var(--t3-accent);
+  border-color: color-mix(in srgb, var(--t3-accent) 40%, transparent);
 }
 
 .pill-warn {
@@ -291,26 +303,26 @@ body.has-native-header .shell {
   display: flex;
   justify-content: space-between;
   font-size: 11px;
-  color: var(--muted);
+  color: var(--t3-muted);
 }
 
 .window-meta strong {
-  color: var(--text);
-  font-family: var(--font-mono);
+  color: var(--t3-text);
+  font-family: var(--t3-font-mono);
   font-weight: 500;
 }
 
 .bar-track {
   height: 6px;
   border-radius: 999px;
-  background: var(--surface-2);
+  background: var(--t3-surface-2);
   overflow: hidden;
 }
 
 .bar-fill {
   height: 100%;
   border-radius: 999px;
-  background: var(--accent);
+  background: var(--t3-accent);
 }
 
 .bar-fill.is-warn {
@@ -318,7 +330,7 @@ body.has-native-header .shell {
 }
 
 .bar-fill.is-high {
-  background: var(--danger);
+  background: var(--t3-danger);
 }
 
 .legend {
@@ -326,7 +338,7 @@ body.has-native-header .shell {
   flex-wrap: wrap;
   gap: 10px;
   font-size: 11.5px;
-  color: var(--muted);
+  color: var(--t3-muted);
 }
 
 .legend-item {
@@ -358,8 +370,8 @@ body.has-native-header .shell {
   position: absolute;
   pointer-events: none;
   z-index: 20;
-  background: var(--text);
-  color: var(--bg);
+  background: var(--t3-text);
+  color: var(--t3-bg);
   padding: 6px 9px;
   border-radius: 6px;
   font-size: 11px;
@@ -375,9 +387,9 @@ body.has-native-header .shell {
 }
 
 .chip {
-  border: 1px solid var(--border);
-  background: var(--surface);
-  color: var(--muted);
+  border: 1px solid var(--t3-border);
+  background: var(--t3-surface);
+  color: var(--t3-muted);
   border-radius: 999px;
   padding: 2px 9px;
   font-size: 11.5px;
@@ -385,9 +397,9 @@ body.has-native-header .shell {
 }
 
 .chip.is-active {
-  background: var(--accent);
-  color: var(--accent-fg);
-  border-color: var(--accent);
+  background: var(--t3-accent);
+  color: var(--t3-accent-fg);
+  border-color: var(--t3-accent);
 }
 
 .table-wrap {
@@ -404,14 +416,14 @@ body.has-native-header .shell {
   text-align: left;
   font-weight: 500;
   font-size: 11px;
-  color: var(--muted);
-  border-bottom: 1px solid var(--border);
+  color: var(--t3-muted);
+  border-bottom: 1px solid var(--t3-border);
   padding: 6px 8px;
   white-space: nowrap;
 }
 
 .data-table td {
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid var(--t3-border);
   padding: 7px 8px;
   vertical-align: middle;
 }
@@ -422,17 +434,17 @@ body.has-native-header .shell {
 
 .data-table .num {
   text-align: right;
-  font-family: var(--font-mono);
+  font-family: var(--t3-font-mono);
   white-space: nowrap;
 }
 
 .mono {
-  font-family: var(--font-mono);
+  font-family: var(--t3-font-mono);
 }
 
 .empty-inline,
 .empty-cell {
-  color: var(--muted);
+  color: var(--t3-muted);
   font-size: 12px;
   padding: 16px 0;
   text-align: center;
@@ -444,8 +456,8 @@ body.has-native-header .shell {
   justify-content: space-between;
   gap: 8px;
   font-size: 11px;
-  color: var(--muted);
-  font-family: var(--font-mono);
+  color: var(--t3-muted);
+  font-family: var(--t3-font-mono);
 }
 
 .modal {
@@ -468,9 +480,9 @@ body.has-native-header .shell {
   position: relative;
   width: 100%;
   max-width: 420px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--t3-border);
   border-radius: 12px;
-  background: var(--bg);
+  background: var(--t3-bg);
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.22);
   overflow: hidden;
 }
@@ -480,7 +492,7 @@ body.has-native-header .shell {
   align-items: center;
   justify-content: space-between;
   padding: 12px 14px;
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid var(--t3-border);
 }
 
 .modal-head h3 {
@@ -505,18 +517,18 @@ body.has-native-header .shell {
 
 .field label {
   font-size: 11.5px;
-  color: var(--muted);
+  color: var(--t3-muted);
 }
 
 .field input {
   width: 100%;
-  border: 1px solid var(--border);
-  background: var(--surface);
-  color: var(--text);
+  border: 1px solid var(--t3-border);
+  background: var(--t3-surface);
+  color: var(--t3-text);
   border-radius: 7px;
   padding: 6px 8px;
   font-size: 12.5px;
-  font-family: var(--font-mono);
+  font-family: var(--t3-font-mono);
 }
 
 .field-row {

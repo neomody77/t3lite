@@ -232,8 +232,8 @@
       const ratio = i / 3;
       const y = padT + innerH - innerH * ratio;
       const val = maxVal * ratio;
-      grid += `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${width - padR}" y2="${y.toFixed(1)}" stroke="var(--border)" stroke-width="1" />`;
-      grid += `<text x="${padL - 6}" y="${(y + 3).toFixed(1)}" text-anchor="end" fill="var(--muted)" font-size="10" font-family="var(--font-mono)">${esc(isCost ? fmtUsd(val) : fmtTokens(val))}</text>`;
+      grid += `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${width - padR}" y2="${y.toFixed(1)}" stroke="var(--t3-border)" stroke-width="1" />`;
+      grid += `<text x="${padL - 6}" y="${(y + 3).toFixed(1)}" text-anchor="end" fill="var(--t3-muted)" font-size="10" font-family="var(--t3-font-mono)">${esc(isCost ? fmtUsd(val) : fmtTokens(val))}</text>`;
     }
 
     const labelStep = Math.max(1, Math.ceil(series.length / 10));
@@ -259,7 +259,7 @@
         ${segments.join("")}
       </g>`;
       if (idx % labelStep === 0 || idx === series.length - 1) {
-        bars += `<text x="${(x + barW / 2).toFixed(1)}" y="${height - 8}" text-anchor="middle" fill="var(--muted)" font-size="10" font-family="var(--font-mono)">${esc(entry.label)}</text>`;
+        bars += `<text x="${(x + barW / 2).toFixed(1)}" y="${height - 8}" text-anchor="middle" fill="var(--t3-muted)" font-size="10" font-family="var(--t3-font-mono)">${esc(entry.label)}</text>`;
       }
     });
 
