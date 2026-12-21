@@ -76,6 +76,8 @@ func (m *Manager) Steer(ctx context.Context, runID string, req Request) error {
 		input, err = m.claudeInput(req)
 	case "antigravity":
 		input, err = m.acpPromptBlocks(req)
+	case "pi":
+		input, err = m.piInput(req)
 	default:
 		return fmt.Errorf("%s does not support active steering", s.driver)
 	}

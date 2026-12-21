@@ -73,7 +73,7 @@ func (m *Manager) TerminalEnvironment(ctx context.Context, id string, instance m
 	for name := range configured {
 		value := resolvedEnv[name]
 		switch name {
-		case "CODEX_HOME", "CLAUDE_CONFIG_DIR", "GROK_HOME":
+		case "CODEX_HOME", "CLAUDE_CONFIG_DIR", "GROK_HOME", "PI_CODING_AGENT_DIR":
 			value = expandHome(value)
 		}
 		env[name] = value
@@ -84,6 +84,8 @@ func (m *Manager) TerminalEnvironment(ctx context.Context, id string, instance m
 			env["CODEX_HOME"] = resolved.home
 		case "claudeAgent":
 			env["CLAUDE_CONFIG_DIR"] = resolved.home
+		case "pi":
+			env["PI_CODING_AGENT_DIR"] = resolved.home
 		}
 	}
 	if filepath.IsAbs(resolved.binary) {

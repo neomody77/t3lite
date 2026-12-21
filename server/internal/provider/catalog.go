@@ -117,6 +117,9 @@ func Models(driver string, config map[string]any) []map[string]any {
 			base = append(base, model)
 		}
 	}
+	if driver == "pi" && len(base) == 0 {
+		base = append(base, piDefaultModel())
+	}
 	base = MergeModels(base, config["models"])
 	return MergeModels(base, config["customModels"])
 }
@@ -318,6 +321,10 @@ func (m *Manager) snapshot(ctx context.Context, instances map[string]any, scope 
 					snapshot["models"] = Models(driver, obj(instance["config"]))
 				}
 			}
+			continue
+		}
+		if driver == "pi" {
+			m.probePiSnapshot(ctx, id, cfg, modelCfg, snapshot)
 			continue
 		}
 		probeCtx, cancel := context.WithTimeout(ctx, m.config.ProbeTimeout)

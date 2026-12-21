@@ -4,7 +4,7 @@ import "t3lite.local/server/internal/provider/drivers"
 
 // ACP can continue a known session without a local transcript reader.
 func supportsNativeHistory(driver string) bool {
-	return driver == "codex" || driver == "claudeAgent"
+	return driver == "codex" || driver == "claudeAgent" || driver == "pi"
 }
 
 // Capabilities describes this Go adapter, not everything its underlying CLI can
@@ -71,6 +71,11 @@ func Capabilities(driver string) map[string]any {
 		enable("streaming", "streamsToolOutput")
 		enable("approvals", "supportsApplyPatchApproval")
 		enable("context", "acceptsSystemContext", "acceptsDeveloperContext")
+	} else if driver == "pi" {
+		enable("sessions", "supportsModelSwitchInSession")
+		enable("turns", "supportsActiveSteering", "activeSteeringAcceptsAttachments")
+		enable("streaming", "streamsToolOutput", "emitsMessageCompleted")
+		caps["runtimePolicy"] = map[string]any{"enforcement": "client-boundary"}
 	} else if driver == "antigravity" {
 		enable("streaming", "streamsToolOutput")
 		enable("approvals", "supportsFileReadApproval")

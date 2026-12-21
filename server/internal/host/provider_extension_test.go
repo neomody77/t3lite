@@ -203,6 +203,9 @@ func TestRemovedProviderNotAdvertised(t *testing.T) {
 	if def := orchestration.Obj(instances["antigravity"]); def == nil || def["driver"] != "antigravity" || def["enabled"] != false {
 		t.Fatalf("expected default disabled antigravity slot, got %#v", def)
 	}
+	if def := orchestration.Obj(instances["pi"]); def == nil || def["driver"] != "pi" || def["enabled"] != false {
+		t.Fatalf("expected default disabled pi slot, got %#v", def)
+	}
 	if instances["work_codex"] == nil || instances["codex"] == nil || instances["claudeAgent"] == nil {
 		t.Fatal("unrelated providers removed")
 	}

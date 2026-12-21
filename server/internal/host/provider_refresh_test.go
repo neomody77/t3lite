@@ -71,7 +71,7 @@ esac
 	if calls("codex") != 4 || calls("claudeAgent") != 2 {
 		t.Fatalf("scoped refresh calls: codex=%d claudeAgent=%d", calls("codex"), calls("claudeAgent"))
 	}
-	if len(after) != 3 || !reflect.DeepEqual(before[:2], after[:2]) || after[2]["instanceId"] != "codex" {
+	if len(after) != 4 || !reflect.DeepEqual(before[:2], after[:2]) || after[2]["instanceId"] != "codex" || !reflect.DeepEqual(before[3:], after[3:]) {
 		t.Fatal("scoped refresh must preserve the other sorted snapshots")
 	}
 	if got := refresh(Object{"instanceId": "missing", "refreshModels": true}); !reflect.DeepEqual(got, after) {

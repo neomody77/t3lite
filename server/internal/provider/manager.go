@@ -171,7 +171,7 @@ func (m *Manager) Run(ctx context.Context, req Request, emit func(Event)) (err e
 		m.wg.Done()
 	}()
 	send := func(kind string, data map[string]any) {
-		if kind == "turn.started" && (cfg.driver == "codex" || cfg.driver == "claudeAgent") {
+		if kind == "turn.started" && (cfg.driver == "codex" || cfg.driver == "claudeAgent" || cfg.driver == "pi") {
 			run.steering.ready.Store(true)
 		} else if kind == "turn.completed" || kind == "turn.interrupted" || kind == "error" {
 			run.steering.ready.Store(false)
@@ -235,6 +235,8 @@ func (m *Manager) Run(ctx context.Context, req Request, emit func(Event)) (err e
 		return m.runCodex(ctx, req, cfg, run, send)
 	case "antigravity":
 		return m.runAntigravity(ctx, req, cfg, run, send)
+	case "pi":
+		return m.runPi(ctx, req, cfg, run, send)
 	default:
 		return m.runClaude(ctx, req, cfg, run, send)
 	}

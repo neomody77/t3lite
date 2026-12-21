@@ -55,6 +55,8 @@ func (m *Manager) resolve(id string, instance map[string]any) (instanceConfig, e
 			binary = "codex"
 		case "antigravity":
 			binary = antigravityDefaultBinary(m.config.BaseDir)
+		case "pi":
+			binary = "pi"
 		default:
 			binary = "claude"
 		}
@@ -138,6 +140,8 @@ func (m *Manager) resolve(id string, instance map[string]any) (instanceConfig, e
 			env["CODEX_HOME"] = home
 		case "antigravity":
 			env["GEMINI_HOME"] = home
+		case "pi":
+			env["PI_CODING_AGENT_DIR"] = home
 		default:
 			env["CLAUDE_CONFIG_DIR"] = home
 		}

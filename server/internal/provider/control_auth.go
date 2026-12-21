@@ -91,6 +91,8 @@ func nativeSetupArgs(cfg instanceConfig, command []string) []string {
 	allowed := map[string]bool{"--settings": true, "--setting-sources": true}
 	if cfg.driver == "codex" {
 		allowed = map[string]bool{"--config": true, "-c": true, "--profile": true, "-p": true, "--enable": true, "--disable": true}
+	} else if cfg.driver == "pi" {
+		allowed = map[string]bool{}
 	}
 	prefix := []string{}
 	for index := 0; index < len(cfg.args); index++ {
@@ -120,7 +122,10 @@ func (m *Manager) describeAuth(id string, cfg instanceConfig) map[string]any {
 	if cfg.driver == "antigravity" {
 		methods = append(methods, map[string]any{"id": "oauth-personal", "name": "Google account", "description": "Sign in with Google using the official Antigravity CLI.", "type": "browser", "canRemove": false})
 	}
-	if m.controlConfig().StoreCredentials != nil && supported(cfg.driver) {
+	if cfg.driver == "pi" {
+		methods = append(methods, map[string]any{"id": "native", "name": "Pi auth sign-in", "description": "Sign in with the configured native Pi CLI.", "type": "terminal", "canRemove": false})
+	}
+	if m.controlConfig().StoreCredentials != nil && supported(cfg.driver) && cfg.driver != "pi" {
 		name := "API key"
 		if cfg.driver == "antigravity" {
 			name = "Gemini API key"
@@ -145,8 +150,8 @@ func (m *Manager) startAuth(ctx context.Context, id string, input, instance map[
 			method = "native"
 		}
 	}
-	isCredentialMethod := method == "api-key" || (cfg.driver == "antigravity" && method == "gemini-api-key")
-	if !isCredentialMethod && !(cfg.driver == "codex" && (method == "chatgpt" || method == "chatgpt-change-account")) && !(cfg.driver == "claudeAgent" && method == "native") && !(cfg.driver == "antigravity" && method == "oauth-personal") {
+	isCredentialMethod := (method == "api-key" && cfg.driver != "pi") || (cfg.driver == "antigravity" && method == "gemini-api-key")
+	if !isCredentialMethod && !(cfg.driver == "codex" && (method == "chatgpt" || method == "chatgpt-change-account")) && !(cfg.driver == "claudeAgent" && method == "native") && !(cfg.driver == "pi" && method == "native") && !(cfg.driver == "antigravity" && method == "oauth-personal") {
 		return nil, setupFailure(id, "start", "The requested authentication method is not available on this instance.")
 	}
 	s := m.controls()

@@ -121,8 +121,11 @@ func (m *Manager) startInstall(ctx context.Context, id string, instance map[stri
 		return m.startAntigravityInstall(id, instance, cfg, state, operationID, directory)
 	}
 	executableName, packageName := "claude", "@anthropic-ai/claude-code"
-	if cfg.driver == "codex" {
+	switch cfg.driver {
+	case "codex":
 		executableName, packageName = "codex", "@openai/codex"
+	case "pi":
+		executableName, packageName = "pi", "@earendil-works/pi-coding-agent"
 	}
 	binary := filepath.Join(directory, "node_modules", ".bin", executableName)
 	state["phase"] = "downloading"
