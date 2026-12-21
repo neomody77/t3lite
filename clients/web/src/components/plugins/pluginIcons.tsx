@@ -1,6 +1,7 @@
 import {
   ActivityIcon,
   BookOpenIcon,
+  ChartNoAxesColumnIcon,
   ClockIcon,
   DatabaseIcon,
   FileTextIcon,
@@ -16,6 +17,9 @@ import type { ComponentType } from "react";
 const PLUGIN_ICON_MAP: Readonly<Record<string, ComponentType<{ className?: string }>>> = {
   "book-open": BookOpenIcon,
   book: BookOpenIcon,
+  "chart-bar": ChartNoAxesColumnIcon,
+  "bar-chart": ChartNoAxesColumnIcon,
+  usage: ChartNoAxesColumnIcon,
   clock: ClockIcon,
   timer: TimerIcon,
   puzzle: PuzzleIcon,

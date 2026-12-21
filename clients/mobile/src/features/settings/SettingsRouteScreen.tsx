@@ -230,6 +230,10 @@ function SettingsList(props: { readonly connections: readonly SettingsListRow[] 
 
 function resolveMobilePluginIcon(icon?: string): SettingsListRow["icon"] {
   switch (icon?.trim().toLowerCase()) {
+    case "chart-bar":
+    case "bar-chart":
+    case "usage":
+      return "chart.bar.xaxis";
     case "clock":
     case "timer":
       return "clock";

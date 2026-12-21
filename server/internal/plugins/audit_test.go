@@ -273,11 +273,17 @@ function handle(req, framed) {
 	if len(got) != 2 {
 		t.Fatalf("expected 2 audited tools/call records, got %d: %+v", len(got), got)
 	}
-	if got[0].Action != "ok_tool" || got[0].Status != "ok" || got[0].ThreadID != "thr-1" || got[0].ActorLabel != "codex/gpt-5" {
-		t.Fatalf("unexpected ok_tool audit record: %+v", got[0])
+	byAction := map[string]AuditRecord{}
+	for _, r := range got {
+		byAction[r.Action] = r
 	}
-	if got[1].Action != "fail_tool" || got[1].Status != "error" || got[1].Error != "bad arg" {
-		t.Fatalf("unexpected fail_tool audit record: %+v", got[1])
+	okRec, hasOk := byAction["ok_tool"]
+	if !hasOk || okRec.Status != "ok" || okRec.ThreadID != "thr-1" || okRec.ActorLabel != "codex/gpt-5" {
+		t.Fatalf("unexpected ok_tool audit record: %+v", okRec)
+	}
+	failRec, hasFail := byAction["fail_tool"]
+	if !hasFail || failRec.Status != "error" || failRec.Error != "bad arg" {
+		t.Fatalf("unexpected fail_tool audit record: %+v", failRec)
 	}
 
 	// 2. Test JSONL fallback file when endpoint is unreachable.

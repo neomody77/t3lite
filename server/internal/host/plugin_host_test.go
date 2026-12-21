@@ -126,10 +126,33 @@ func TestPluginHostCallbackAuthAndMethods(t *testing.T) {
 		t.Fatalf("unexpected getThreadStatus result: code=%d body=%#v", code, statusRes)
 	}
 
+	// Verify host usage summary and provider limits endpoints.
+	if err := app.System.RecordUsage(ctx, Object{
+		"timestampMs": time.Date(2026, 12, 22, 2, 0, 0, 0, time.UTC).UnixMilli(),
+		"provider":    "codex",
+		"model":       "offline",
+		"sessionId":   "sess-usage-1",
+		"totals":      Object{"uncachedInputTokens": 1200, "cachedInputTokens": 300, "outputTokens": 400},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	code, usageRes := post(app.pluginHostToken, "host.getUsageSummary", Object{
+		"timeZone": "UTC",
+		"sinceDay": "2026-12-21",
+		"untilDay": "2026-12-22",
+	})
+	if code != http.StatusOK || len(orchestration.Arr(usageRes["buckets"])) != 1 {
+		t.Fatalf("unexpected getUsageSummary result: code=%d body=%#v", code, usageRes)
+	}
+	code, limitsRes := post(app.pluginHostToken, "host.getProviderLimits", Object{"refresh": false})
+	if code != http.StatusOK || len(orchestration.Arr(limitsRes["providers"])) < 1 {
+		t.Fatalf("unexpected getProviderLimits result: code=%d body=%#v", code, limitsRes)
+	}
+
 	// Verify host calls were audited automatically.
 	hostAudit := app.Plugins.QueryAudit(plugins.AuditQuery{Channel: "host", Limit: 20})
-	if len(hostAudit.Records) < 5 {
-		t.Fatalf("expected at least 5 host audit records, got %d: %+v", len(hostAudit.Records), hostAudit.Records)
+	if len(hostAudit.Records) < 7 {
+		t.Fatalf("expected at least 7 host audit records, got %d: %+v", len(hostAudit.Records), hostAudit.Records)
 	}
 
 	// Verify per-plugin HMAC token authentication and anti-spoofing on /internal/plugin/v1/audit.

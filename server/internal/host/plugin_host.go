@@ -17,6 +17,7 @@ import (
 
 	"t3lite.local/server/internal/orchestration"
 	"t3lite.local/server/internal/plugins"
+	"t3lite.local/server/internal/provider"
 )
 
 const maxPluginAssistantExcerptBytes = 4096
@@ -167,9 +168,71 @@ func (s *Server) callInternalPluginMethod(ctx context.Context, method string, ar
 		return s.pluginHostLaunchAgent(ctx, args)
 	case "host.getThreadStatus":
 		return s.pluginHostGetThreadStatus(ctx, args)
+	case "host.getUsageSummary":
+		return s.pluginHostGetUsageSummary(ctx, args)
+	case "host.refreshUsageRates":
+		return s.pluginHostRefreshUsageRates(ctx, args)
+	case "host.getProviderLimits":
+		return s.pluginHostGetProviderLimits(ctx, args)
 	default:
 		return nil, errors.New("unknown plugin host method: " + method)
 	}
+}
+
+func (s *Server) pluginHostGetUsageSummary(ctx context.Context, args Object) (any, error) {
+	v, handled, err := s.System.Dispatch(ctx, "server.getUsageSummary", args)
+	if err != nil {
+		return nil, err
+	}
+	if !handled {
+		return nil, errors.New("usage summary handler unavailable")
+	}
+	return v, nil
+}
+
+func (s *Server) pluginHostRefreshUsageRates(ctx context.Context, args Object) (any, error) {
+	v, handled, err := s.System.Dispatch(ctx, "server.refreshUsageRates", args)
+	if err != nil {
+		return nil, err
+	}
+	if !handled {
+		return nil, errors.New("usage rates handler unavailable")
+	}
+	return v, nil
+}
+
+func (s *Server) pluginHostGetProviderLimits(ctx context.Context, args Object) (Object, error) {
+	usageCtx := provider.WithUsageRead(ctx)
+	var (
+		providers []map[string]any
+		err       error
+	)
+	if args["refresh"] == true {
+		providers, err = s.Providers.RefreshProviders(usageCtx, s.providerInstances(), Object{"refreshUsageLimits": true})
+	} else {
+		providers, err = s.Providers.Snapshot(usageCtx, s.providerInstances())
+	}
+	if err != nil {
+		return nil, err
+	}
+	entries := make([]Object, 0, len(providers))
+	for _, raw := range providers {
+		p := orchestration.Obj(raw)
+		if p["enabled"] == false {
+			continue
+		}
+		entries = append(entries, Object{
+			"instanceId":  p["instanceId"],
+			"driver":      p["driver"],
+			"displayName": p["displayName"],
+			"status":      p["status"],
+			"usageLimits": p["usageLimits"],
+		})
+	}
+	return Object{
+		"checkedAt": orchestration.Now(),
+		"providers": entries,
+	}, nil
 }
 
 func asObjectSlice(v any) []Object {

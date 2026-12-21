@@ -29,6 +29,10 @@ function failureMessage(result: AtomCommandResult<unknown, unknown>) {
 
 function resolveMobilePluginIcon(icon?: string) {
   switch (icon?.trim().toLowerCase()) {
+    case "chart-bar":
+    case "bar-chart":
+    case "usage":
+      return "chart.bar.xaxis" as const;
     case "clock":
     case "timer":
       return "clock" as const;
