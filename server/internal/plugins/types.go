@@ -1,0 +1,124 @@
+package plugins
+
+import "context"
+
+type Manifest struct {
+	ID                string         `json:"id"`
+	Name              string         `json:"name"`
+	Version           string         `json:"version"`
+	Description       string         `json:"description,omitempty"`
+	AgentInstructions string         `json:"agentInstructions,omitempty"`
+	Contributes       Contributes    `json:"contributes,omitempty"`
+	Runtime           *RuntimeSpec   `json:"runtime,omitempty"`
+	MCP               *MCPSpec       `json:"mcp,omitempty"`
+	SettingsSchema    []SettingField `json:"settingsSchema,omitempty"`
+}
+
+type Contributes struct {
+	SidebarPages []SidebarPage `json:"sidebarPages,omitempty"`
+}
+
+type SidebarPage struct {
+	ID    string   `json:"id"`
+	Title string   `json:"title"`
+	Icon  string   `json:"icon,omitempty"`
+	Entry string   `json:"entry"`
+	Order *float64 `json:"order,omitempty"`
+}
+
+type RuntimeSpec struct {
+	Kind       string   `json:"kind"`
+	Command    []string `json:"command"`
+	Activation string   `json:"activation,omitempty"`
+}
+
+type MCPSpec struct {
+	ServerName string   `json:"serverName,omitempty"`
+	Command    []string `json:"command"`
+}
+
+type SettingField struct {
+	Key         string `json:"key"`
+	Label       string `json:"label"`
+	Description string `json:"description,omitempty"`
+	Type        string `json:"type"`
+	Default     any    `json:"default,omitempty"`
+	Placeholder string `json:"placeholder,omitempty"`
+}
+
+type ProjectRef struct {
+	ID            string `json:"id"`
+	Title         string `json:"title"`
+	WorkspaceRoot string `json:"workspaceRoot"`
+}
+
+type ContextFile struct {
+	PluginID  string         `json:"pluginId"`
+	PluginDir string         `json:"pluginDir"`
+	BaseDir   string         `json:"baseDir"`
+	Config    map[string]any `json:"config"`
+	Projects  []ProjectRef   `json:"projects"`
+}
+
+type MCPServerSpec struct {
+	Name              string
+	Command           string
+	Args              []string
+	Env               map[string]string
+	PluginID          string
+	PluginName        string
+	Description       string
+	AgentInstructions string
+}
+
+type Summary struct {
+	ID             string         `json:"id"`
+	Name           string         `json:"name"`
+	Version        string         `json:"version"`
+	Description    string         `json:"description,omitempty"`
+	Enabled        bool           `json:"enabled"`
+	Status         string         `json:"status"`
+	Error          string         `json:"error,omitempty"`
+	HasRuntime     bool           `json:"hasRuntime"`
+	HasMCP         bool           `json:"hasMcp"`
+	MCPServerName  string         `json:"mcpServerName,omitempty"`
+	SidebarPages   []SidebarPage  `json:"sidebarPages"`
+	SettingsSchema []SettingField `json:"settingsSchema"`
+	Config         map[string]any `json:"config"`
+}
+
+type SettingsStore interface {
+	Get() map[string]any
+	Update(patch map[string]any, mutation map[string]any) (map[string]any, error)
+}
+
+type Config struct {
+	BaseDir      string
+	Roots        []string
+	Settings     SettingsStore
+	ListProjects func(context.Context) []ProjectRef
+}
+
+type PluginError struct {
+	PluginID string
+	Message  string
+}
+
+func (e *PluginError) Error() string {
+	return e.Message
+}
+
+func (e *PluginError) Wire() map[string]any {
+	out := map[string]any{
+		"_tag":    "PluginOperationError",
+		"message": e.Message,
+	}
+	if e.PluginID != "" {
+		out["pluginId"] = e.PluginID
+	}
+	return out
+}
+
+func pluginError(pluginID, message string) error {
+	return &PluginError{PluginID: pluginID, Message: message}
+}

@@ -1,0 +1,632 @@
+--- a/go.mod
++++ b/go.mod
+@@ -112,3 +112,5 @@
+ 	golang.zx2c4.com/wireguard/windows v1.0.1 // indirect
+ 	honnef.co/go/tools v0.8.1 // indirect
+ )
++
++replace tailscale.com => ../tailscale
+--- /dev/null
++++ b/packetpath.go
+@@ -0,0 +1,63 @@
++package tailcat
++
++import (
++	"errors"
++
++	"tailscale.com/types/key"
++	"tailscale.com/wgengine/magicsock"
++)
++
++// PacketPath carries encrypted WireGuard datagrams for one admitted peer.
++// Receive copies and queues a packet for WireGuard verification, returning
++// false on overflow or after Close. Close is idempotent and does not wait
++// for in-flight send callbacks.
++type PacketPath = magicsock.PacketPath
++
++// OpenPacketPath attaches an optional transport to the connected server.
++// Concurrent send calls must consume or copy the read-only datagram before
++// returning. Return false to use normal delivery for that datagram.
++func (c *Client) OpenPacketPath(peer key.NodePublic, send func([]byte) bool) (*PacketPath, error) {
++	c.startMu.Lock()
++	defer c.startMu.Unlock()
++	return c.lb.openPacketPath(peer, send)
++}
++
++// OpenPacketPath attaches a transport to an admitted client. The callback
++// contract is the same as for [Client.OpenPacketPath].
++func (s *Server) OpenPacketPath(peer key.NodePublic, send func([]byte) bool) (*PacketPath, error) {
++	s.startMu.Lock()
++	defer s.startMu.Unlock()
++	return s.lb.openPacketPath(peer, send)
++}
++
++// SetSharedRelayBudget limits DERP data sent by this running server across all
++// peers, including peers without an RTC path. It does not limit incoming data,
++// control traffic, or other servers sharing the same relay. Zero/zero disables it.
++func (s *Server) SetSharedRelayBudget(bytesPerSecond, burstBytes int) error {
++	s.startMu.Lock()
++	defer s.startMu.Unlock()
++	if s.lb == nil {
++		return errors.New("tailcat: not started")
++	}
++	mc, ok := s.lb.sys.MagicSock.GetOK()
++	if !ok {
++		return errors.New("tailcat: magicsock unavailable")
++	}
++	return mc.SetSharedRelayBudget(bytesPerSecond, burstBytes)
++}
++
++func (b *locoBackend) openPacketPath(peer key.NodePublic, send func([]byte) bool) (*PacketPath, error) {
++	if b == nil {
++		return nil, errors.New("tailcat: not started")
++	}
++	b.mu.Lock()
++	defer b.mu.Unlock()
++	if peer.IsZero() || peer == b.pub || (peer != b.serverPub && b.clients[peer] == nil) {
++		return nil, errors.New("tailcat: unknown peer")
++	}
++	mc, ok := b.sys.MagicSock.GetOK()
++	if !ok {
++		return nil, errors.New("tailcat: magicsock unavailable")
++	}
++	return mc.OpenPacketPath(peer, send)
++}
+--- /dev/null
++++ b/packetpath_test.go
+@@ -0,0 +1,36 @@
++package tailcat
++
++import (
++	"testing"
++
++	"tailscale.com/tailcfg"
++	"tailscale.com/types/key"
++)
++
++func TestPacketPathPeerGate(t *testing.T) {
++	send := func([]byte) bool { return true }
++	server, client, unknown := key.NewNode().Public(), key.NewNode().Public(), key.NewNode().Public()
++	var c Client
++	var s Server
++	if _, err := c.OpenPacketPath(server, send); err == nil {
++		t.Fatal("unstarted client accepted path")
++	}
++	if _, err := s.OpenPacketPath(client, send); err == nil {
++		t.Fatal("unstarted server accepted path")
++	}
++	c.lb = &locoBackend{pub: client, serverPub: server}
++	s.lb = &locoBackend{pub: server, isServer: true, clients: map[key.NodePublic]*tailcfg.Node{client: {}}}
++	for _, test := range []struct {
++		open         func(key.NodePublic, func([]byte) bool) (*PacketPath, error)
++		self, remote key.NodePublic
++	}{{c.OpenPacketPath, client, server}, {s.OpenPacketPath, server, client}} {
++		for _, peer := range []key.NodePublic{{}, test.self, unknown} {
++			if _, err := test.open(peer, send); err == nil || err.Error() != "tailcat: unknown peer" {
++				t.Fatalf("peer gate returned %v", err)
++			}
++		}
++		if _, err := test.open(test.remote, send); err == nil || err.Error() != "tailcat: magicsock unavailable" {
++			t.Fatalf("known peer did not reach transport check: %v", err)
++		}
++	}
++}
+--- /dev/null
++++ b/web/control_js.go
+@@ -0,0 +1,78 @@
++// SPDX-License-Identifier: BSD-3-Clause
++
++package main
++
++import (
++	"context"
++	"errors"
++	"net"
++	"sync"
++	"syscall/js"
++	"time"
++)
++
++// Control and RPC share the parent peer. Pending dials also count toward
++// the limit, and each port can have only one pending or live connection.
++func exposeControlDial(stream js.Value, dial func(context.Context, uint16) (net.Conn, error)) func() {
++	ctx, cancel := context.WithCancel(context.Background())
++	var mu sync.Mutex
++	type child struct{ conn js.Value }
++	const limit = 2
++	children := make(map[uint16]*child, limit)
++	open := js.FuncOf(func(_ js.Value, args []js.Value) any {
++		if len(args) != 1 || args[0].Type() != js.TypeNumber || args[0].Float() < 1 || args[0].Float() > 65535 || float64(args[0].Int()) != args[0].Float() {
++			return rejectedPromise(errors.New("dialPort requires an integer port from 1 to 65535"))
++		}
++		port := uint16(args[0].Int())
++		mu.Lock()
++		if children == nil || len(children) >= limit || children[port] != nil {
++			mu.Unlock()
++			return rejectedPromise(errors.New("control stream unavailable"))
++		}
++		slot := new(child)
++		children[port] = slot
++		mu.Unlock()
++		clear := func() {
++			mu.Lock()
++			if children[port] == slot {
++				delete(children, port)
++			}
++			mu.Unlock()
++		}
++		return makePromise(func() (any, error) {
++			dialCtx, stop := context.WithTimeout(ctx, 10*time.Second)
++			defer stop()
++			c, err := dial(dialCtx, port)
++			if err != nil {
++				clear()
++				return nil, err
++			}
++			conn := makeJSConn(c, port, clear)
++			mu.Lock()
++			if children[port] != slot || dialCtx.Err() != nil {
++				mu.Unlock()
++				conn.Call("close")
++				return nil, net.ErrClosed
++			}
++			slot.conn = conn
++			mu.Unlock()
++			return conn, nil
++		})
++	})
++	stream.Set("dialPort", open)
++	return sync.OnceFunc(func() {
++		mu.Lock()
++		active := children
++		children = nil
++		mu.Unlock()
++		cancel()
++		stream.Delete("dialPort")
++		open.Release()
++		// Closing a stream synchronously calls clear, so hold no lock here.
++		for _, slot := range active {
++			if slot.conn.Truthy() {
++				slot.conn.Call("close")
++			}
++		}
++	})
++}
+--- /dev/null
++++ b/web/control_js_test.go
+@@ -0,0 +1,152 @@
++// SPDX-License-Identifier: BSD-3-Clause
++
++package main
++
++import (
++	"context"
++	"errors"
++	"io"
++	"net"
++	"syscall/js"
++	"testing"
++)
++
++func TestControlDialLifecycle(t *testing.T) {
++	parent := js.Global().Get("Object").New()
++	var children []net.Conn
++	detach := exposeControlDial(parent, func(ctx context.Context, port uint16) (net.Conn, error) {
++		if _, ok := ctx.Deadline(); !ok || port != 8889 {
++			return nil, errors.New("invalid target or deadline")
++		}
++		a, b := net.Pipe()
++		children = append(children, b)
++		return a, nil
++	})
++	for _, invalid := range []any{0, -1, 65536, 8889.25, "8889", nil, 8888} {
++		if await(parent.Call("dialPort", invalid)) {
++			t.Fatalf("unexpected success dialing %v", invalid)
++		}
++	}
++	for i := range 2 {
++		child := dialChild(t, parent, 8889)
++		if await(parent.Call("dialPort", 8889)) || len(children) != i+1 {
++			t.Fatal("allowed a concurrent control connection")
++		}
++		if i == 0 {
++			child.Call("close")
++		} else {
++			detach()
++		}
++		child.Call("close")
++		if _, err := children[i].Read(make([]byte, 1)); err != io.EOF {
++			t.Fatalf("unexpected status after close: %v", err)
++		}
++		children[i].Close()
++		if await(child.Call("read")) {
++			t.Fatal("closed control connection accepted a read")
++		}
++	}
++	if !parent.Get("dialPort").IsUndefined() {
++		t.Fatal("parent retained dial callback")
++	}
++}
++
++func dialChild(t *testing.T, parent js.Value, port int) js.Value {
++	t.Helper()
++	var child js.Value
++	accept := js.FuncOf(func(_ js.Value, args []js.Value) any {
++		child = args[0]
++		return nil
++	})
++	defer accept.Release()
++	if !await(parent.Call("dialPort", port).Call("then", accept)) || child.Get("port").Int() != port {
++		t.Fatalf("dialPort(%d) failed", port)
++	}
++	return child
++}
++
++func TestControlDialIndependentStreams(t *testing.T) {
++	parent := js.Global().Get("Object").New()
++	peers := make(map[uint16]net.Conn)
++	detach := exposeControlDial(parent, func(ctx context.Context, port uint16) (net.Conn, error) {
++		a, b := net.Pipe()
++		peers[port] = b
++		t.Cleanup(func() { b.Close() })
++		return a, nil
++	})
++	defer detach()
++	old := dialChild(t, parent, 8889)
++	other := dialChild(t, parent, 8890)
++	if await(parent.Call("dialPort", 1)) || len(peers) != 2 {
++		t.Fatal("third live stream allowed")
++	}
++	for range 2 {
++		port := old.Get("port").Int()
++		old.Call("close")
++		if _, err := peers[uint16(port)].Read(make([]byte, 1)); err != io.EOF {
++			t.Fatalf("port %d still open: %v", port, err)
++		}
++		fresh := dialChild(t, parent, port)
++		old.Call("close")
++		if await(parent.Call("dialPort", port)) {
++			t.Fatal("old close cleared the new connection")
++		}
++		for _, stream := range []js.Value{fresh, other} {
++			peer := peers[uint16(stream.Get("port").Int())]
++			go peer.Write([]byte{42})
++			if !await(stream.Call("read")) {
++				t.Fatal("live stream lost during redial")
++			}
++		}
++		old, other = other, fresh
++	}
++	old.Call("close")
++	other.Call("close")
++	dialChild(t, parent, 1)
++	dialChild(t, parent, 65535)
++	detach()
++	for _, peer := range peers {
++		if _, err := peer.Read(make([]byte, 1)); err != io.EOF {
++			t.Fatalf("child survived shutdown: %v", err)
++		}
++	}
++}
++
++func TestControlDialCancelPending(t *testing.T) {
++	parent := js.Global().Get("Object").New()
++	started := make(chan struct{}, 2)
++	late, peer := net.Pipe()
++	defer peer.Close()
++	detach := exposeControlDial(parent, func(ctx context.Context, port uint16) (net.Conn, error) {
++		started <- struct{}{}
++		<-ctx.Done()
++		if port == 8890 {
++			return late, nil // Dial completed concurrently with shutdown.
++		}
++		return nil, ctx.Err()
++	})
++	p := parent.Call("dialPort", 8889)
++	if await(parent.Call("dialPort", 8889)) {
++		t.Fatal("duplicate pending dial allowed")
++	}
++	q := parent.Call("dialPort", 8890)
++	<-started
++	<-started
++	if await(parent.Call("dialPort", 65535)) {
++		t.Fatal("third pending dial allowed")
++	}
++	var results js.Value
++	accept := js.FuncOf(func(_ js.Value, args []js.Value) any {
++		results = args[0]
++		return nil
++	})
++	defer accept.Release()
++	both := js.Global().Get("Promise").Call("allSettled", []any{p, q}).Call("then", accept)
++	detach()
++	if !await(both) || results.Index(0).Get("status").String() != "rejected" || results.Index(1).Get("status").String() != "rejected" {
++		t.Fatal("pending dial survived parent shutdown")
++	}
++	if _, err := peer.Read(make([]byte, 1)); err != io.EOF {
++		t.Fatalf("late connection leaked: %v", err)
++	}
++}
+--- a/web/main_js.go
++++ b/web/main_js.go
+@@ -180,7 +180,26 @@
+ 			cl.Close()
+ 			return nil, fmt.Errorf("DialTCPPort: %w", err)
+ 		}
+-		return makeJSConn(c, port, func() { cl.Close() }), nil
++		var detach, closeControl func()
++		stream := makeJSConn(c, port, func() {
++			if closeControl != nil {
++				closeControl()
++				closeControl = nil
++			}
++			if detach != nil {
++				detach()
++				detach = nil
++			}
++			cl.Close()
++		})
++		closeControl = exposeControlDial(stream, cl.DialTCPPort)
++		// A caller cannot choose a different packet peer from the dialled host.
++		if ci, err := tailcat.ParseAddr(cl.Server); err == nil {
++			detach = exposePacketPath(stream, func(send func([]byte) bool) (packetRoute, error) {
++				return cl.OpenPacketPath(ci.ServerPublic.NodePublic, send)
++			})
++		}
++		return stream, nil
+ 	})
+ }
+ 
+@@ -216,7 +235,9 @@
+ // rather than filling browser memory.
+ func makeJSConn(c net.Conn, port uint16, onClose func()) js.Value {
+ 	buf := make([]byte, 64<<10)
+-	return js.ValueOf(map[string]any{
++	var stream js.Value
++	var callbacks []js.Func
++	methods := map[string]any{
+ 		"port": int(port),
+ 		"read": js.FuncOf(func(this js.Value, args []js.Value) any {
+ 			return makePromise(func() (any, error) {
+@@ -258,14 +279,32 @@
+ 			})
+ 		}),
+ 		"close": js.FuncOf(func(this js.Value, args []js.Value) any {
++			// Repeated upgrades must not retain one Go read buffer per closed stream.
++			stream.Set("close", closedStreamClose)
++			for _, key := range []string{"read", "write", "closeWrite"} {
++				stream.Set(key, closedStreamIO)
++			}
++			for _, cb := range callbacks {
++				cb.Release()
++			}
+ 			c.Close()
+ 			if onClose != nil {
+ 				onClose()
+ 			}
+ 			return nil
+ 		}),
+-	})
+-}
++	}
++	for _, method := range methods {
++		if cb, ok := method.(js.Func); ok {
++			callbacks = append(callbacks, cb)
++		}
++	}
++	stream = js.ValueOf(methods)
++	return stream
++}
++
++var closedStreamClose = js.FuncOf(func(js.Value, []js.Value) any { return nil })
++var closedStreamIO = js.FuncOf(func(js.Value, []js.Value) any { return rejectedPromise(net.ErrClosed) })
+ 
+ func optString(v js.Value, name string) string {
+ 	if p := v.Get(name); p.Type() == js.TypeString {
+--- /dev/null
++++ b/web/packet_js.go
+@@ -0,0 +1,103 @@
++// SPDX-License-Identifier: BSD-3-Clause
++
++package main
++
++import "syscall/js"
++
++// packetRoute carries encrypted datagrams, not the stream's plaintext.
++// The client and its existing WireGuard peer remain the owners of the TCP flow.
++type packetRoute interface {
++	Receive([]byte) bool
++	SetRelayBudget(int, int) error
++	Close()
++}
++
++// A WireGuard datagram must also fit on the original UDP path.
++const maxPacketBytes = 65507
++
++// A failed or congested JS sender declines a datagram synchronously. Never await
++// a JS promise on the Go network stack or expose a borrowed packet buffer.
++func sendDatagram(send js.Value, packet []byte) (accepted bool) {
++	if len(packet) == 0 || len(packet) > maxPacketBytes {
++		return false
++	}
++	defer func() {
++		if r := recover(); r != nil {
++			if _, ok := r.(js.Error); !ok {
++				panic(r)
++			}
++			accepted = false
++		}
++	}()
++	data := js.Global().Get("Uint8Array").New(len(packet))
++	js.CopyBytesToJS(data, packet)
++	result := send.Invoke(data)
++	return result.Type() == js.TypeBoolean && result.Bool()
++}
++
++// exposePacketPath adds a temporary route to a dialled stream. At most one
++// route is live per stream. Closing a route leaves the stream and DERP intact.
++// A rejected open returns null, leaving the caller on its original route.
++func exposePacketPath(stream js.Value, open func(func([]byte) bool) (packetRoute, error)) func() {
++	var active func()
++	attach := js.FuncOf(func(_ js.Value, args []js.Value) any {
++		if active != nil || len(args) != 1 || args[0].Type() != js.TypeFunction {
++			return nil
++		}
++		send := args[0]
++		route, err := open(func(packet []byte) bool { return sendDatagram(send, packet) })
++		if err != nil {
++			return nil
++		}
++		receive := js.FuncOf(func(_ js.Value, args []js.Value) any {
++			if len(args) != 1 || !args[0].InstanceOf(js.Global().Get("Uint8Array")) {
++				return false
++			}
++			n := args[0].Length()
++			if n == 0 || n > maxPacketBytes {
++				return false
++			}
++			packet := make([]byte, n)
++			return js.CopyBytesToGo(packet, args[0]) == n && route.Receive(packet)
++		})
++		setBudget := js.FuncOf(func(_ js.Value, args []js.Value) any {
++			if len(args) != 2 {
++				return false
++			}
++			for _, v := range args {
++				if v.Type() != js.TypeNumber || v.Float() < 0 || v.Float() > 1<<30 || float64(v.Int()) != v.Float() {
++					return false
++				}
++			}
++			return route.SetRelayBudget(args[0].Int(), args[1].Int()) == nil
++		})
++		handle := js.Global().Get("Object").New()
++		handle.Set("setRelayBudget", setBudget)
++		var closePath js.Func
++		closePath = js.FuncOf(func(_ js.Value, _ []js.Value) any {
++			active()
++			return nil
++		})
++		active = func() {
++			active = nil
++			handle.Delete("setRelayBudget")
++			setBudget.Release()
++			handle.Delete("receive")
++			handle.Delete("close")
++			receive.Release()
++			closePath.Release()
++			route.Close()
++		}
++		handle.Set("receive", receive)
++		handle.Set("close", closePath)
++		return handle
++	})
++	stream.Set("openPacketPath", attach)
++	return func() {
++		stream.Delete("openPacketPath")
++		attach.Release()
++		if active != nil {
++			active()
++		}
++	}
++}
+--- /dev/null
++++ b/web/packet_js_test.go
+@@ -0,0 +1,98 @@
++// SPDX-License-Identifier: BSD-3-Clause
++
++package main
++
++import (
++	"bytes"
++	"errors"
++	"syscall/js"
++	"testing"
++)
++
++type testRoute struct {
++	closed int
++	last   []byte
++}
++
++func (r *testRoute) SetRelayBudget(bps, burst int) error {
++	if bps != 524288 || burst != 32768 {
++		return errors.New("unexpected budget")
++	}
++	return nil
++}
++func (r *testRoute) Close() { r.closed++ }
++func (r *testRoute) Receive(b []byte) bool {
++	r.last = b
++	return true
++}
++
++func TestPacketRouteLifecycle(t *testing.T) {
++	stream := js.Global().Get("Object").New()
++	var outbound func([]byte) bool
++	var routes []*testRoute
++	detach := exposePacketPath(stream, func(send func([]byte) bool) (packetRoute, error) {
++		r := new(testRoute)
++		routes = append(routes, r)
++		outbound = send
++		return r, nil
++	})
++	var sent js.Value
++	accept := true
++	sender := js.FuncOf(func(_ js.Value, args []js.Value) any {
++		sent = args[0]
++		return accept
++	})
++	defer sender.Release()
++	if !stream.Call("openPacketPath", 42).IsNull() {
++		t.Fatal("invalid sender attached")
++	}
++	handle := stream.Call("openPacketPath", sender)
++	if handle.IsNull() || !stream.Call("openPacketPath", sender).IsNull() || len(routes) != 1 {
++		t.Fatal("expected exactly one active path")
++	}
++	if !handle.Call("setRelayBudget", 524288, 32768).Bool() || handle.Call("setRelayBudget", 524288.1, 32768).Bool() || handle.Call("setRelayBudget", "524288", 32768).Bool() || handle.Call("setRelayBudget", 524288, 0).Bool() {
++		t.Fatal("unexpected relay budget acceptance")
++	}
++	b := []byte{1, 2, 3, 4}
++	if !outbound(b) {
++		t.Fatal("datagram was declined")
++	}
++	b[0] = 0
++	if sent.Index(0).Int() != 1 || !handle.Call("receive", sent).Bool() {
++		t.Fatal("outbound buffer aliased or rejected")
++	}
++	sent.SetIndex(1, 0)
++	if !bytes.Equal(routes[0].last, []byte{1, 2, 3, 4}) {
++		t.Fatal("inbound buffer aliased")
++	}
++	for _, v := range []js.Value{js.Null(), js.ValueOf("not bytes"), js.Global().Get("Uint8Array").New(0), js.Global().Get("Uint8Array").New(maxPacketBytes + 1)} {
++		if handle.Call("receive", v).Bool() {
++			t.Fatal("invalid datagram accepted")
++		}
++	}
++	accept = false
++	if outbound(b) || outbound(nil) || outbound(make([]byte, maxPacketBytes+1)) {
++		t.Fatal("blocked send should request fallback")
++	}
++	handle.Call("close")
++	second := stream.Call("openPacketPath", sender)
++	detach()
++	if !handle.Get("receive").IsUndefined() || !second.Get("receive").IsUndefined() || !stream.Get("openPacketPath").IsUndefined() || len(routes) != 2 || routes[0].closed != 1 || routes[1].closed != 1 {
++		t.Fatal("stale path or callbacks after close")
++	}
++}
++
++func TestPacketRouteUnavailable(t *testing.T) {
++	stream := js.Global().Get("Object").New()
++	detach := exposePacketPath(stream, func(func([]byte) bool) (packetRoute, error) {
++		return nil, errors.New("no peer")
++	})
++	defer detach()
++	if !stream.Call("openPacketPath", js.Global().Get("Boolean")).IsNull() {
++		t.Fatal("unexpected handle on failure")
++	}
++	// Uint8Array requires new, so invoking it as a plain function throws a JS exception.
++	if sendDatagram(js.Global().Get("Uint8Array"), []byte{1}) {
++		t.Fatal("throwing sender should request fallback")
++	}
++}

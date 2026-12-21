@@ -1,0 +1,31 @@
+{
+  "tailcat": {
+    "module": "github.com/tailscale/tailcat",
+    "version": "v0.8.1-0.20261212033556-4b79d11c8ee9",
+    "goSum": "h1:C1Coaq3QaHYsT1yFoEcd10012r0gI5pw/Vf9Yd5zgbc=",
+    "patchSHA256": "1f616300628f6e5f585eecd21b72f0e86ad98552568382daa1bc359353415352",
+    "sources": {
+      "go.mod": "8c7de03ebab27ffc47c27b0e175c8f7ebbe07a31c6c7b42b8a1abe5d31e60dfe",
+      "packetpath.go": "f9a8c2db8990e6f0f1ef8e55e73dc9187dc8ec1c55f970123561d8469225a9e5",
+      "packetpath_test.go": "2b026f0e1da5a80e8e61234d0042507c3eaf464365f9f8f9c3f7d34f02c08176",
+      "web/control_js.go": "3201faf95f50445ebd95d97724c175b993ae969a38a306abe3d63c1a3cad6048",
+      "web/control_js_test.go": "70e8307ef8853a4f6bfc0f1226e618fadddcb0a681db9225a3fa6ac04d0cd01e",
+      "web/main_js.go": "72e9c85ebb87fbae2c058411722676477adda34a82e7e522befdcc6dc6878141",
+      "web/packet_js.go": "ee2c17cdda959cb04c0c92e3a92a321dab4a1db126c85d186ac5e07329fff524",
+      "web/packet_js_test.go": "aba6fd5795b3d7dee07891261541cf40e11cd9f27ac6b6d5116e1fdc032c4d1d"
+    }
+  },
+  "tailscale": {
+    "module": "tailscale.com",
+    "version": "v1.107.0-pre.0.20261201224323-cd4f62139953",
+    "goSum": "h1:tdv9m40ehE2Dqu+TqLsf/DyMW239ZbBwKnxIxsebphQ=",
+    "patchSHA256": "1abd188c9ef83b8cc58708a4aaac07ef72186c7e59ea961c491ca2a736980d26",
+    "sources": {
+      "wgengine/magicsock/derp.go": "ddbf37d48c121ec8e49d9c8cb8225086972e7f30d87f16ae3de5f593055bb95c",
+      "wgengine/magicsock/endpoint.go": "cf723c60ce7b7cce92cbed188456b690d2d9fed28182421610a6c595a52d705c",
+      "wgengine/magicsock/magicsock.go": "6a5326fa66c698df12dd585659e73c4b6cd319483473c3fb40c18278a029d228",
+      "wgengine/magicsock/packetpath.go": "a329497381efc2f51616849f5afaa42e7be20b4b7c2951a2548a0be735327b8a",
+      "wgengine/magicsock/packetpath_test.go": "597bf515b1ac2cc06300d6080dd18ffb0761616473b8b9bd87515ae7e7a7abbf"
+    }
+  }
+}

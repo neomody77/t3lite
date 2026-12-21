@@ -1,0 +1,1058 @@
+{
+  "agentFeedback.answerRequest": {
+    "kind": "unary",
+    "stream": false
+  },
+  "agentSessions.import": {
+    "kind": "unary",
+    "stream": false
+  },
+  "agentSessions.scan": {
+    "kind": "unary",
+    "stream": false
+  },
+  "assets.createUrl": {
+    "kind": "unary",
+    "stream": false
+  },
+  "assets.persistChatAttachments": {
+    "kind": "unary",
+    "stream": false
+  },
+  "attachments.createUploadUrl": {
+    "kind": "unary",
+    "stream": false
+  },
+  "attachments.delete": {
+    "kind": "unary",
+    "stream": false
+  },
+  "cloud.getRelayClientStatus": {
+    "kind": "unary",
+    "stream": false
+  },
+  "cloud.installRelayClient": {
+    "kind": "stream",
+    "stream": true
+  },
+  "device.action": {
+    "kind": "unary",
+    "stream": false
+  },
+  "device.close": {
+    "kind": "unary",
+    "stream": false
+  },
+  "device.configure": {
+    "kind": "unary",
+    "stream": false
+  },
+  "device.detail": {
+    "kind": "unary",
+    "stream": false
+  },
+  "device.easAccount": {
+    "kind": "unary",
+    "stream": false
+  },
+  "device.list": {
+    "kind": "unary",
+    "stream": false
+  },
+  "device.open": {
+    "kind": "unary",
+    "stream": false
+  },
+  "device.shutdown": {
+    "kind": "unary",
+    "stream": false
+  },
+  "device.simlockIdentity": {
+    "kind": "unary",
+    "stream": false
+  },
+  "device.testHost": {
+    "kind": "unary",
+    "stream": false
+  },
+  "filesystem.browse": {
+    "kind": "unary",
+    "stream": false
+  },
+  "filesystem.getMetadata": {
+    "kind": "unary",
+    "stream": false
+  },
+  "git.preparePullRequestThread": {
+    "kind": "unary",
+    "stream": false
+  },
+  "git.resolvePullRequest": {
+    "kind": "unary",
+    "stream": false
+  },
+  "git.runStackedAction": {
+    "kind": "stream",
+    "stream": true
+  },
+  "guestShare.create": {
+    "kind": "unary",
+    "stream": false
+  },
+  "issueTrackers.bindProject": {
+    "kind": "unary",
+    "stream": false
+  },
+  "issueTrackers.connect": {
+    "kind": "unary",
+    "stream": false
+  },
+  "issueTrackers.list": {
+    "kind": "unary",
+    "stream": false
+  },
+  "issues.candidates": {
+    "kind": "unary",
+    "stream": false
+  },
+  "issues.comment": {
+    "kind": "unary",
+    "stream": false
+  },
+  "issues.comments": {
+    "kind": "unary",
+    "stream": false
+  },
+  "issues.create": {
+    "kind": "unary",
+    "stream": false
+  },
+  "issues.detail": {
+    "kind": "unary",
+    "stream": false
+  },
+  "issues.linkedThreads": {
+    "kind": "unary",
+    "stream": false
+  },
+  "issues.list": {
+    "kind": "unary",
+    "stream": false
+  },
+  "issues.react": {
+    "kind": "unary",
+    "stream": false
+  },
+  "issues.setState": {
+    "kind": "unary",
+    "stream": false
+  },
+  "issues.templates": {
+    "kind": "unary",
+    "stream": false
+  },
+  "issues.update": {
+    "kind": "unary",
+    "stream": false
+  },
+  "mcpApps.callTool": {
+    "kind": "unary",
+    "stream": false
+  },
+  "mcpApps.readResource": {
+    "kind": "unary",
+    "stream": false
+  },
+  "mcpApps.toolInfo": {
+    "kind": "unary",
+    "stream": false
+  },
+  "mcpApps.updateModelContext": {
+    "kind": "unary",
+    "stream": false
+  },
+  "orchestration.dispatchCommand": {
+    "kind": "unary",
+    "stream": false
+  },
+  "orchestration.forceStopThread": {
+    "kind": "unary",
+    "stream": false
+  },
+  "orchestration.getArchivedShellSnapshot": {
+    "kind": "unary",
+    "stream": false
+  },
+  "orchestration.getFullThreadDiff": {
+    "kind": "unary",
+    "stream": false
+  },
+  "orchestration.getNativeChildWork": {
+    "kind": "unary",
+    "stream": false
+  },
+  "orchestration.getOlderSettledThreads": {
+    "kind": "unary",
+    "stream": false
+  },
+  "orchestration.getThreadFamily": {
+    "kind": "unary",
+    "stream": false
+  },
+  "orchestration.getThreadLinkMetadata": {
+    "kind": "unary",
+    "stream": false
+  },
+  "orchestration.getThreadProjection": {
+    "kind": "unary",
+    "stream": false
+  },
+  "orchestration.getThreadTitles": {
+    "kind": "unary",
+    "stream": false
+  },
+  "orchestration.getTurnDiff": {
+    "kind": "unary",
+    "stream": false
+  },
+  "orchestration.getTurnItem": {
+    "kind": "unary",
+    "stream": false
+  },
+  "orchestration.getWorkflowScript": {
+    "kind": "unary",
+    "stream": false
+  },
+  "orchestration.getWorktreeThreadIds": {
+    "kind": "unary",
+    "stream": false
+  },
+  "orchestration.launchThread": {
+    "kind": "unary",
+    "stream": false
+  },
+  "orchestration.searchThread": {
+    "kind": "unary",
+    "stream": false
+  },
+  "orchestration.searchThreadStream": {
+    "kind": "stream",
+    "stream": true
+  },
+  "orchestration.searchThreads": {
+    "kind": "unary",
+    "stream": false
+  },
+  "orchestration.stopWorkflow": {
+    "kind": "unary",
+    "stream": false
+  },
+  "orchestration.subscribeCommandOutput": {
+    "kind": "stream",
+    "stream": true
+  },
+  "orchestration.subscribePromptSuggestion": {
+    "kind": "stream",
+    "stream": true
+  },
+  "orchestration.subscribeShell": {
+    "kind": "stream",
+    "stream": true
+  },
+  "orchestration.subscribeThread": {
+    "kind": "stream",
+    "stream": true
+  },
+  "peerLinks.answerRequest": {
+    "kind": "unary",
+    "stream": false
+  },
+  "peerLinks.link": {
+    "kind": "unary",
+    "stream": false
+  },
+  "peerLinks.list": {
+    "kind": "unary",
+    "stream": false
+  },
+  "peerLinks.names": {
+    "kind": "unary",
+    "stream": false
+  },
+  "peerLinks.pairClient": {
+    "kind": "unary",
+    "stream": false
+  },
+  "peerLinks.pairLink": {
+    "kind": "unary",
+    "stream": false
+  },
+  "peerLinks.subscribeThread": {
+    "kind": "stream",
+    "stream": true
+  },
+  "peerLinks.threadHistoryPage": {
+    "kind": "unary",
+    "stream": false
+  },
+  "peerLinks.threadItem": {
+    "kind": "unary",
+    "stream": false
+  },
+  "peerLinks.unlink": {
+    "kind": "unary",
+    "stream": false
+  },
+  "plugins.call": {
+    "kind": "unary",
+    "stream": false
+  },
+  "plugins.list": {
+    "kind": "unary",
+    "stream": false
+  },
+  "plugins.readPage": {
+    "kind": "unary",
+    "stream": false
+  },
+  "plugins.reload": {
+    "kind": "unary",
+    "stream": false
+  },
+  "plugins.setEnabled": {
+    "kind": "unary",
+    "stream": false
+  },
+  "plugins.updateConfig": {
+    "kind": "unary",
+    "stream": false
+  },
+  "preview.adjust": {
+    "kind": "unary",
+    "stream": false
+  },
+  "preview.clearProfile": {
+    "kind": "unary",
+    "stream": false
+  },
+  "preview.close": {
+    "kind": "unary",
+    "stream": false
+  },
+  "preview.list": {
+    "kind": "unary",
+    "stream": false
+  },
+  "preview.open": {
+    "kind": "unary",
+    "stream": false
+  },
+  "preview.reportProfiles": {
+    "kind": "unary",
+    "stream": false
+  },
+  "preview.reportStatus": {
+    "kind": "unary",
+    "stream": false
+  },
+  "preview.resize": {
+    "kind": "unary",
+    "stream": false
+  },
+  "preview.stopLocalServer": {
+    "kind": "unary",
+    "stream": false
+  },
+  "projectClone.cancel": {
+    "kind": "unary",
+    "stream": false
+  },
+  "projectClone.retry": {
+    "kind": "unary",
+    "stream": false
+  },
+  "projectClone.start": {
+    "kind": "unary",
+    "stream": false
+  },
+  "projects.createFromThread": {
+    "kind": "unary",
+    "stream": false
+  },
+  "projects.createNew": {
+    "kind": "unary",
+    "stream": false
+  },
+  "projects.ensureScratch": {
+    "kind": "unary",
+    "stream": false
+  },
+  "projects.listEntries": {
+    "kind": "unary",
+    "stream": false
+  },
+  "projects.listIgnoredFiles": {
+    "kind": "unary",
+    "stream": false
+  },
+  "projects.mutate": {
+    "kind": "unary",
+    "stream": false
+  },
+  "projects.readFile": {
+    "kind": "unary",
+    "stream": false
+  },
+  "projects.searchContents": {
+    "kind": "unary",
+    "stream": false
+  },
+  "projects.searchEntries": {
+    "kind": "unary",
+    "stream": false
+  },
+  "projects.writeFile": {
+    "kind": "unary",
+    "stream": false
+  },
+  "provider.auth.cancel": {
+    "kind": "unary",
+    "stream": false
+  },
+  "provider.auth.complete": {
+    "kind": "unary",
+    "stream": false
+  },
+  "provider.auth.logout": {
+    "kind": "unary",
+    "stream": false
+  },
+  "provider.auth.removeMethod": {
+    "kind": "unary",
+    "stream": false
+  },
+  "provider.auth.respond": {
+    "kind": "unary",
+    "stream": false
+  },
+  "provider.auth.start": {
+    "kind": "unary",
+    "stream": false
+  },
+  "provider.auth.subscribe": {
+    "kind": "stream",
+    "stream": true
+  },
+  "provider.chatgpt.handoff.subscribe": {
+    "kind": "stream",
+    "stream": true
+  },
+  "provider.chatgpt.import-profile": {
+    "kind": "unary",
+    "stream": false
+  },
+  "provider.chatgpt.reconnect-profile": {
+    "kind": "unary",
+    "stream": false
+  },
+  "provider.consumeResetCredit": {
+    "kind": "unary",
+    "stream": false
+  },
+  "provider.install.cancel": {
+    "kind": "unary",
+    "stream": false
+  },
+  "provider.install.remove": {
+    "kind": "unary",
+    "stream": false
+  },
+  "provider.install.start": {
+    "kind": "unary",
+    "stream": false
+  },
+  "provider.install.subscribe": {
+    "kind": "stream",
+    "stream": true
+  },
+  "provider.mcpSignIn.complete": {
+    "kind": "unary",
+    "stream": false
+  },
+  "provider.mcpSignIn.start": {
+    "kind": "unary",
+    "stream": false
+  },
+  "provider.uploadFeedback": {
+    "kind": "unary",
+    "stream": false
+  },
+  "pullRequests.activity": {
+    "kind": "unary",
+    "stream": false
+  },
+  "pullRequests.changeBreakdown": {
+    "kind": "unary",
+    "stream": false
+  },
+  "pullRequests.checks": {
+    "kind": "unary",
+    "stream": false
+  },
+  "pullRequests.comment": {
+    "kind": "unary",
+    "stream": false
+  },
+  "pullRequests.detail": {
+    "kind": "unary",
+    "stream": false
+  },
+  "pullRequests.diffFileContents": {
+    "kind": "unary",
+    "stream": false
+  },
+  "pullRequests.filesViewed": {
+    "kind": "unary",
+    "stream": false
+  },
+  "pullRequests.filterOptions": {
+    "kind": "unary",
+    "stream": false
+  },
+  "pullRequests.generateReviewGuide": {
+    "kind": "unary",
+    "stream": false
+  },
+  "pullRequests.invalidate": {
+    "kind": "unary",
+    "stream": false
+  },
+  "pullRequests.labelCandidates": {
+    "kind": "unary",
+    "stream": false
+  },
+  "pullRequests.linkedThreads": {
+    "kind": "unary",
+    "stream": false
+  },
+  "pullRequests.list": {
+    "kind": "unary",
+    "stream": false
+  },
+  "pullRequests.listStats": {
+    "kind": "unary",
+    "stream": false
+  },
+  "pullRequests.preview": {
+    "kind": "unary",
+    "stream": false
+  },
+  "pullRequests.replyToThread": {
+    "kind": "unary",
+    "stream": false
+  },
+  "pullRequests.reportState": {
+    "kind": "unary",
+    "stream": false
+  },
+  "pullRequests.requestReviewers": {
+    "kind": "unary",
+    "stream": false
+  },
+  "pullRequests.reviewGuide": {
+    "kind": "unary",
+    "stream": false
+  },
+  "pullRequests.reviewerCandidates": {
+    "kind": "unary",
+    "stream": false
+  },
+  "pullRequests.routing": {
+    "kind": "unary",
+    "stream": false
+  },
+  "pullRequests.routingIdentity": {
+    "kind": "unary",
+    "stream": false
+  },
+  "pullRequests.runAction": {
+    "kind": "unary",
+    "stream": false
+  },
+  "pullRequests.setFilesViewed": {
+    "kind": "unary",
+    "stream": false
+  },
+  "pullRequests.setLabels": {
+    "kind": "unary",
+    "stream": false
+  },
+  "pullRequests.setReaction": {
+    "kind": "unary",
+    "stream": false
+  },
+  "pullRequests.setThreadResolution": {
+    "kind": "unary",
+    "stream": false
+  },
+  "pullRequests.stack": {
+    "kind": "unary",
+    "stream": false
+  },
+  "pullRequests.submitReview": {
+    "kind": "unary",
+    "stream": false
+  },
+  "pullRequests.subscribeLinkedThreadRefreshes": {
+    "kind": "stream",
+    "stream": true
+  },
+  "pullRequests.subscribeRefreshes": {
+    "kind": "stream",
+    "stream": true
+  },
+  "pullRequests.summary": {
+    "kind": "unary",
+    "stream": false
+  },
+  "pullRequests.threadComments": {
+    "kind": "unary",
+    "stream": false
+  },
+  "pullRequests.update": {
+    "kind": "unary",
+    "stream": false
+  },
+  "pullRequests.updateComment": {
+    "kind": "unary",
+    "stream": false
+  },
+  "review.getBranchCommits": {
+    "kind": "unary",
+    "stream": false
+  },
+  "review.getDiffFileContents": {
+    "kind": "unary",
+    "stream": false
+  },
+  "review.getDiffPreview": {
+    "kind": "unary",
+    "stream": false
+  },
+  "scheduledTasks.delete": {
+    "kind": "unary",
+    "stream": false
+  },
+  "scheduledTasks.getWebhookDelivery": {
+    "kind": "unary",
+    "stream": false
+  },
+  "scheduledTasks.listWebhookDeliveries": {
+    "kind": "unary",
+    "stream": false
+  },
+  "scheduledTasks.rotateWebhookToken": {
+    "kind": "unary",
+    "stream": false
+  },
+  "scheduledTasks.runNow": {
+    "kind": "unary",
+    "stream": false
+  },
+  "scheduledTasks.setEnabled": {
+    "kind": "unary",
+    "stream": false
+  },
+  "scheduledTasks.subscribe": {
+    "kind": "stream",
+    "stream": true
+  },
+  "scheduledTasks.upsert": {
+    "kind": "unary",
+    "stream": false
+  },
+  "secrets.answerRequest": {
+    "kind": "unary",
+    "stream": false
+  },
+  "server.acceptAcpRegistryUrlAuth": {
+    "kind": "unary",
+    "stream": false
+  },
+  "server.checkOtlpEndpoint": {
+    "kind": "unary",
+    "stream": false
+  },
+  "server.checkSecretSource": {
+    "kind": "unary",
+    "stream": false
+  },
+  "server.clientDiagnostics": {
+    "kind": "unary",
+    "stream": false
+  },
+  "server.commitDesktopUpdate": {
+    "kind": "unary",
+    "stream": false
+  },
+  "server.deleteAcpRegistrySession": {
+    "kind": "unary",
+    "stream": false
+  },
+  "server.disableAcpRegistryProvider": {
+    "kind": "unary",
+    "stream": false
+  },
+  "server.discoverSourceControl": {
+    "kind": "unary",
+    "stream": false
+  },
+  "server.getConfig": {
+    "kind": "unary",
+    "stream": false
+  },
+  "server.getDatabaseStorage": {
+    "kind": "stream",
+    "stream": true
+  },
+  "server.getHostResources": {
+    "kind": "unary",
+    "stream": false
+  },
+  "server.getNpmRelease": {
+    "kind": "unary",
+    "stream": false
+  },
+  "server.getProcessDiagnostics": {
+    "kind": "unary",
+    "stream": false
+  },
+  "server.getProcessResourceHistory": {
+    "kind": "unary",
+    "stream": false
+  },
+  "server.getResourceTelemetryHistory": {
+    "kind": "unary",
+    "stream": false
+  },
+  "server.getSettings": {
+    "kind": "unary",
+    "stream": false
+  },
+  "server.getStorageCleanupReport": {
+    "kind": "stream",
+    "stream": true
+  },
+  "server.getTraceDiagnostics": {
+    "kind": "unary",
+    "stream": false
+  },
+  "server.getUsageSummary": {
+    "kind": "unary",
+    "stream": false
+  },
+  "server.importAcpRegistrySession": {
+    "kind": "unary",
+    "stream": false
+  },
+  "server.listAcpRegistryProviders": {
+    "kind": "unary",
+    "stream": false
+  },
+  "server.listAcpRegistrySessions": {
+    "kind": "unary",
+    "stream": false
+  },
+  "server.listTextGeneratorModels": {
+    "kind": "unary",
+    "stream": false
+  },
+  "server.logoutAcpRegistry": {
+    "kind": "unary",
+    "stream": false
+  },
+  "server.prepareAcpRegistryAgent": {
+    "kind": "unary",
+    "stream": false
+  },
+  "server.prepareTriage": {
+    "kind": "unary",
+    "stream": false
+  },
+  "server.probe": {
+    "kind": "unary",
+    "stream": false
+  },
+  "server.reclaimDatabaseSpace": {
+    "kind": "unary",
+    "stream": false
+  },
+  "server.refreshProviders": {
+    "kind": "unary",
+    "stream": false
+  },
+  "server.refreshUsageRates": {
+    "kind": "unary",
+    "stream": false
+  },
+  "server.removeKeybinding": {
+    "kind": "unary",
+    "stream": false
+  },
+  "server.reportClientActivity": {
+    "kind": "unary",
+    "stream": false
+  },
+  "server.retryResourceTelemetry": {
+    "kind": "unary",
+    "stream": false
+  },
+  "server.runStorageCleanup": {
+    "kind": "unary",
+    "stream": false
+  },
+  "server.searchAcpRegistry": {
+    "kind": "unary",
+    "stream": false
+  },
+  "server.setAcpRegistryProvider": {
+    "kind": "unary",
+    "stream": false
+  },
+  "server.signalProcess": {
+    "kind": "unary",
+    "stream": false
+  },
+  "server.uninstallAcpRegistryManagedBinary": {
+    "kind": "unary",
+    "stream": false
+  },
+  "server.updateProvider": {
+    "kind": "unary",
+    "stream": false
+  },
+  "server.updateServer": {
+    "kind": "unary",
+    "stream": false
+  },
+  "server.updateServerWithProgress": {
+    "kind": "stream",
+    "stream": true
+  },
+  "server.updateSettings": {
+    "kind": "unary",
+    "stream": false
+  },
+  "server.upsertKeybinding": {
+    "kind": "unary",
+    "stream": false
+  },
+  "shell.openInEditor": {
+    "kind": "unary",
+    "stream": false
+  },
+  "sourceControl.appAccess": {
+    "kind": "unary",
+    "stream": false
+  },
+  "sourceControl.cloneRepository": {
+    "kind": "unary",
+    "stream": false
+  },
+  "sourceControl.lookupRepository": {
+    "kind": "unary",
+    "stream": false
+  },
+  "sourceControl.publishRepository": {
+    "kind": "unary",
+    "stream": false
+  },
+  "sourceControl.signInCancel": {
+    "kind": "unary",
+    "stream": false
+  },
+  "sourceControl.signInStart": {
+    "kind": "unary",
+    "stream": false
+  },
+  "sourceControl.signInWait": {
+    "kind": "unary",
+    "stream": false
+  },
+  "sourceControl.star": {
+    "kind": "unary",
+    "stream": false
+  },
+  "sourceControl.starred": {
+    "kind": "unary",
+    "stream": false
+  },
+  "subscribeAuthAccess": {
+    "kind": "stream",
+    "stream": true
+  },
+  "subscribeDeviceState": {
+    "kind": "stream",
+    "stream": true
+  },
+  "subscribeDiscoveredLocalServers": {
+    "kind": "stream",
+    "stream": true
+  },
+  "subscribePreviewEvents": {
+    "kind": "stream",
+    "stream": true
+  },
+  "subscribeProjectClones": {
+    "kind": "stream",
+    "stream": true
+  },
+  "subscribeResourceTelemetry": {
+    "kind": "stream",
+    "stream": true
+  },
+  "subscribeServerConfig": {
+    "kind": "stream",
+    "stream": true
+  },
+  "subscribeServerLifecycle": {
+    "kind": "stream",
+    "stream": true
+  },
+  "subscribeTerminalMetadata": {
+    "kind": "stream",
+    "stream": true
+  },
+  "subscribeVcsBranch": {
+    "kind": "stream",
+    "stream": true
+  },
+  "subscribeVcsStatus": {
+    "kind": "stream",
+    "stream": true
+  },
+  "subscribeWorktreeSetup": {
+    "kind": "stream",
+    "stream": true
+  },
+  "terminal.attach": {
+    "kind": "stream",
+    "stream": true
+  },
+  "terminal.clear": {
+    "kind": "unary",
+    "stream": false
+  },
+  "terminal.close": {
+    "kind": "unary",
+    "stream": false
+  },
+  "terminal.observe": {
+    "kind": "stream",
+    "stream": true
+  },
+  "terminal.open": {
+    "kind": "unary",
+    "stream": false
+  },
+  "terminal.resize": {
+    "kind": "unary",
+    "stream": false
+  },
+  "terminal.write": {
+    "kind": "unary",
+    "stream": false
+  },
+  "vcs.createRef": {
+    "kind": "unary",
+    "stream": false
+  },
+  "vcs.createWorktree": {
+    "kind": "unary",
+    "stream": false
+  },
+  "vcs.init": {
+    "kind": "unary",
+    "stream": false
+  },
+  "vcs.listRefs": {
+    "kind": "unary",
+    "stream": false
+  },
+  "vcs.pull": {
+    "kind": "unary",
+    "stream": false
+  },
+  "vcs.refreshBranch": {
+    "kind": "unary",
+    "stream": false
+  },
+  "vcs.refreshStatus": {
+    "kind": "unary",
+    "stream": false
+  },
+  "vcs.removeWorktree": {
+    "kind": "unary",
+    "stream": false
+  },
+  "vcs.switchRef": {
+    "kind": "unary",
+    "stream": false
+  },
+  "workflows.answer": {
+    "kind": "unary",
+    "stream": false
+  },
+  "workflows.cancel": {
+    "kind": "unary",
+    "stream": false
+  },
+  "workflows.counts": {
+    "kind": "stream",
+    "stream": true
+  },
+  "workflows.deleteDefinition": {
+    "kind": "unary",
+    "stream": false
+  },
+  "workflows.get": {
+    "kind": "unary",
+    "stream": false
+  },
+  "workflows.getDefinition": {
+    "kind": "unary",
+    "stream": false
+  },
+  "workflows.resume": {
+    "kind": "unary",
+    "stream": false
+  },
+  "workflows.saveDefinition": {
+    "kind": "unary",
+    "stream": false
+  },
+  "workflows.subscribe": {
+    "kind": "stream",
+    "stream": true
+  },
+  "workspace.addTaskFolderRepository": {
+    "kind": "unary",
+    "stream": false
+  },
+  "workspace.listFolders": {
+    "kind": "unary",
+    "stream": false
+  },
+  "workspace.scanFolders": {
+    "kind": "unary",
+    "stream": false
+  },
+  "workspace.taskFolder": {
+    "kind": "unary",
+    "stream": false
+  },
+  "worktreeSetup.cancel": {
+    "kind": "unary",
+    "stream": false
+  }
+}

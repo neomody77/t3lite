@@ -1,0 +1,91 @@
+import { useGT } from "gt-react";
+import { ChevronDownIcon, ChevronUpIcon } from "lucide-react";
+import { use } from "react";
+import { WorkLogBlock } from "./WorkLog";
+import { V2LifecycleRow } from "./V2LifecycleRow";
+import { FeedbackRequestCard } from "./FeedbackRequestCard";
+import { LinkRequestCard } from "./LinkRequestCard";
+import { SecretRequestCard } from "./SecretRequestCard";
+import { TimelineRowCtx, type TimelineRow } from "./timelineRowContext";
+
+export function V2EventTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "event" }> }) {
+  const ctx = use(TimelineRowCtx);
+  const gt = useGT();
+  const { item, visibility } = row.projectedItem;
+  if (item.type === "subagent") {
+    const disclosure = row.agentDisclosure;
+    const Chevron = disclosure?.expanded ? ChevronUpIcon : ChevronDownIcon;
+    return (
+      <WorkLogBlock continues={row.continuesWorkLog}>
+        {(row.subagents ?? [row.projectedItem]).map(
+          ({ item: child, visibility: childVisibility }) => (
+            <V2LifecycleRow
+              key={child.id}
+              environmentId={ctx.activeThreadEnvironmentId}
+              item={child}
+              local={childVisibility === "local"}
+              runs={ctx.runs}
+              onOpenThread={ctx.onOpenThread}
+            />
+          ),
+        )}
+        {disclosure ? (
+          <button
+            type="button"
+            aria-expanded={disclosure.expanded}
+            data-scroll-anchor-ignore
+            onClick={() => ctx.onToggleWorkGroup(disclosure.groupId, row.id)}
+            className="ms-7 flex min-h-6 cursor-pointer select-none items-center gap-1 rounded-md px-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
+          >
+            {disclosure.expanded
+              ? gt("Show less")
+              : gt("Show {count} more", { count: disclosure.count })}
+            <Chevron aria-hidden className="size-3.5 shrink-0" />
+          </button>
+        ) : null}
+      </WorkLogBlock>
+    );
+  }
+  if (item.type === "secret_request") {
+    return (
+      <SecretRequestCard
+        environmentId={ctx.activeThreadEnvironmentId}
+        item={item}
+        visibility={visibility}
+      />
+    );
+  }
+  if (item.type === "feedback_request") {
+    return (
+      <FeedbackRequestCard
+        environmentId={ctx.activeThreadEnvironmentId}
+        item={item}
+        visibility={visibility}
+      />
+    );
+  }
+  if (item.type === "link_request") {
+    return (
+      <LinkRequestCard
+        environmentId={ctx.activeThreadEnvironmentId}
+        item={item}
+        visibility={visibility}
+      />
+    );
+  }
+  const lifecycleRow = (
+    <V2LifecycleRow
+      environmentId={ctx.activeThreadEnvironmentId}
+      item={item}
+      local={visibility === "local"}
+      resourceSummary={row.resourceSummary}
+      runs={ctx.runs}
+      onOpenThread={ctx.onOpenThread}
+    />
+  );
+  return item.type === "run_interrupt_result" ? (
+    <WorkLogBlock continues={row.continuesWorkLog}>{lifecycleRow}</WorkLogBlock>
+  ) : (
+    lifecycleRow
+  );
+}

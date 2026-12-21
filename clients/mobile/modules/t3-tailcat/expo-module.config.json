@@ -1,0 +1,5 @@
+{
+  "platforms": ["apple", "android"],
+  "apple": { "modules": ["T3TailcatModule"] },
+  "android": { "modules": ["expo.modules.t3tailcat.T3TailcatModule"] }
+}

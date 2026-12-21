@@ -1,0 +1,37 @@
+{
+  "name": "t3lite",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "prepare": "git config core.hooksPath .githooks || true; vp config --no-agent",
+    "dev:web": "vp run --filter @t3tools/web dev",
+    "build:web": "vp run --filter @t3tools/web build",
+    "build:server": "go -C server build ./cmd/t3lite",
+    "build:macos": "bash clients/macos/build.sh",
+    "build:macos:install": "bash clients/macos/build.sh --install",
+    "typecheck": "vp run -r --cache --concurrency-limit 4 typecheck",
+    "test:server": "go -C server test ./...",
+    "test:macos-helper": "go -C clients/macos/helper test ./...",
+    "test:tailcat": "go -C packages/tailcat test ./...",
+    "test:web": "vp run --filter @t3tools/web test",
+    "test:mobile": "vp run --filter @t3tools/mobile test",
+    "test:runtime": "vp run --filter @t3tools/client-runtime test",
+    "test:wiki": "node --test plugins/wiki/*.test.mjs",
+    "test:security": "node --test scripts/pre-push-security-check.test.mjs",
+    "security:check": "node scripts/pre-push-security-check.mjs --all",
+    "security:check:staged": "node scripts/pre-push-security-check.mjs --staged",
+    "lint": "vp lint --report-unused-disable-directives",
+    "fmt": "vp fmt",
+    "fmt:check": "vp fmt --check"
+  },
+  "devDependencies": {
+    "@effect/tsgo": "0.67.1",
+    "@shadcn/lint": "0.1.5",
+    "@types/node": "catalog:",
+    "vite-plus": "catalog:"
+  },
+  "engines": {
+    "node": "26.13.1"
+  },
+  "packageManager": "pnpm@12.21.0"
+}

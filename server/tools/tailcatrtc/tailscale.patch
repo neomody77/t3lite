@@ -1,0 +1,528 @@
+--- a/wgengine/magicsock/derp.go
++++ b/wgengine/magicsock/derp.go
+@@ -721,7 +721,19 @@
+ }
+ 
+ func (c *connBind) receiveDERP(slab []byte, packets []conn.ReceivedPacket) (int, error) {
+-	for dm := range c.derpRecvCh {
++	for {
++		var dm derpReadResult
++		select {
++		case pkt := <-c.pathRecvCh:
++			// Share the WireGuard reader, but keep these datagrams out of
++			// DERP control processing, accounting and its shutdown channel.
++			if !pkt.path.active() || len(pkt.data) > len(slab) {
++				continue
++			}
++			packets[0] = conn.ReceivedPacket{Size: copy(slab, pkt.data), Endpoint: pkt.path.ep}
++			return 1, nil
++		case dm = <-c.derpRecvCh:
++		}
+ 		if c.isClosed() {
+ 			break
+ 		}
+--- a/wgengine/magicsock/endpoint.go
++++ b/wgengine/magicsock/endpoint.go
+@@ -102,9 +102,11 @@
+ 	heartbeatDisabled bool
+ 	probeUDPLifetime  *probeUDPLifetime // UDP path lifetime probing; nil if disabled
+ 
+-	expired         bool // whether the node has expired
+-	isWireguardOnly bool // whether the endpoint is WireGuard only. Must not be changed after initializing the endpont.
+-	relayCapable    bool // whether the node is capable of speaking via a [tailscale.com/net/udprelay.Server]
++	packetPath      *PacketPath  // optional datagram transport, guarded by mu
++	relayBudget     *relayBucket // per-peer DERP budget, guarded by mu
++	expired         bool         // whether the node has expired
++	isWireguardOnly bool         // whether the endpoint is WireGuard only. Must not be changed after initializing the endpont.
++	relayCapable    bool         // whether the node is capable of speaking via a [tailscale.com/net/udprelay.Server]
+ }
+ 
+ // udpRelayEndpointReady determines whether the given relay [addrQuality] should
+@@ -1133,8 +1135,15 @@
+ 	}
+ 	de.noteTxActivityExtTriggerLocked(now)
+ 	de.lastSendAny = now
++	path := de.packetPath
+ 	de.mu.Unlock()
+ 
++	if path != nil {
++		buffs = path.sendBatch(buffs, offset)
++		if len(buffs) == 0 {
++			return nil
++		}
++	}
+ 	if !udpAddr.ap.IsValid() && !derpAddr.IsValid() {
+ 		// Make a last ditch effort to see if we have a DERP route for them. If
+ 		// they contacted us over DERP and we don't know their UDP endpoints or
+@@ -1187,10 +1196,34 @@
+ 		}
+ 	}
+ 	if derpAddr.IsValid() {
++		de.mu.Lock()
++		budget := de.relayBudget
++		de.mu.Unlock()
++		// Pace the original sender rather than queueing copies of WG buffers.
++		// Bound the wait per batch, and never stall UDP for a redundant mirror.
++		mirror := hasUDPTransport && udpAddr.ap.IsValid() && err == nil
++		ctx := de.c.connCtx
++		shared := de.c.sharedRelayBudget.Load()
++		if (budget != nil || shared != nil) && !mirror {
++			var cancel context.CancelFunc
++			ctx, cancel = context.WithTimeout(ctx, 250*time.Millisecond)
++			defer cancel()
++		}
+ 		allOk := true
+-		var txBytes int
++		var txBytes, attempted int
+ 		for _, buff := range buffs {
+ 			buff = buff[offset:]
++			if budget != nil || shared != nil {
++				allowed, waitErr := paceRelay(ctx, budget, shared, mirror, len(buff))
++				if waitErr != nil {
++					allOk, err = false, waitErr
++					break
++				}
++				if !allowed {
++					continue
++				}
++			}
++			attempted++
+ 			const isDisco = false
+ 			const isGeneveEncap = false
+ 			ok, _ := de.c.sendAddr(derpAddr, de.publicKey, buff, isDisco, isGeneveEncap)
+@@ -1201,7 +1234,7 @@
+ 		}
+ 
+ 		if update := de.c.connCounter.Load(); update != nil {
+-			update(0, netip.AddrPortFrom(de.nodeAddr, 0), derpAddr, len(buffs), txBytes, false)
++			update(0, netip.AddrPortFrom(de.nodeAddr, 0), derpAddr, attempted, txBytes, false)
+ 		}
+ 		if allOk {
+ 			return nil
+@@ -1742,10 +1775,15 @@
+ 		}
+ 	}
+ 	de.expired = n.Expired()
++	if de.expired {
++		de.packetPath = nil
++	}
+ 
+ 	discoKey := de.disco.Load().keyFromControl()
+ 
+ 	if discoKey != n.DiscoKey() {
++		// A new client instance may reuse the same WireGuard key.
++		de.packetPath = nil
+ 		de.c.logf("[v1] magicsock: disco: node %s changed control learned key from %s to %s",
+ 			de.publicKey.ShortString(), discoKey, n.DiscoKey())
+ 		key := n.DiscoKey()
+@@ -2287,6 +2325,7 @@
+ func (de *endpoint) stopAndReset() {
+ 	atomic.AddInt64(&de.numStopAndResetAtomic, 1)
+ 	de.mu.Lock()
++	de.packetPath = nil
+ 	defer de.mu.Unlock()
+ 
+ 	if closing := de.c.closing.Load(); !closing {
+--- a/wgengine/magicsock/magicsock.go
++++ b/wgengine/magicsock/magicsock.go
+@@ -213,7 +213,9 @@
+ 
+ 	// derpRecvCh is used by receiveDERP to read DERP messages.
+ 	// It must have buffer size > 0; see issue 3736.
+-	derpRecvCh chan derpReadResult
++	derpRecvCh        chan derpReadResult
++	pathRecvCh        chan pathPacket
++	sharedRelayBudget atomic.Pointer[relayBucket] // optional outbound DERP cap across all endpoints
+ 
+ 	// bind is the wireguard-go conn.Bind for Conn.
+ 	bind *connBind
+@@ -597,6 +599,7 @@
+ 	discoPrivate := key.NewDisco()
+ 	c := &Conn{
+ 		logf:          logf,
++		pathRecvCh:    make(chan pathPacket, 128),
+ 		derpRecvCh:    make(chan derpReadResult, 1), // must be buffered, see issue 3736
+ 		derpStarted:   make(chan struct{}),
+ 		peerLastDerp:  make(map[key.NodePublic]tailcfg.DERPRegionID),
+--- /dev/null
++++ b/wgengine/magicsock/packetpath.go
+@@ -0,0 +1,174 @@
++// SPDX-License-Identifier: BSD-3-Clause
++
++package magicsock
++
++import (
++	"bytes"
++	"context"
++	"errors"
++	"net"
++	"time"
++
++	"golang.org/x/time/rate"
++
++	"github.com/tailscale/wireguard-go/device"
++	"tailscale.com/types/key"
++)
++
++// PacketPath is an optional datagram transport bound to one endpoint lifetime.
++type PacketPath struct {
++	ep   *endpoint
++	send func([]byte) bool
++}
++
++type pathPacket struct {
++	path *PacketPath
++	data []byte
++}
++
++// OpenPacketPath attaches send to an existing peer. The callback may run
++// concurrently and must consume or copy the read-only packet before returning.
++// Returning false requests normal magicsock delivery for that packet.
++func (c *Conn) OpenPacketPath(peer key.NodePublic, send func([]byte) bool) (*PacketPath, error) {
++	if send == nil {
++		return nil, errors.New("magicsock: nil packet sender")
++	}
++	c.mu.Lock()
++	defer c.mu.Unlock()
++	if c.closed || c.closing.Load() {
++		return nil, net.ErrClosed
++	}
++	ep, ok := c.peerMap.endpointForNodeKey(peer)
++	if !ok {
++		return nil, errors.New("magicsock: unknown peer")
++	}
++	ep.mu.Lock()
++	defer ep.mu.Unlock()
++	if ep.expired {
++		return nil, errExpired
++	}
++	if ep.packetPath != nil {
++		return nil, errors.New("magicsock: peer already has a packet path")
++	}
++	p := &PacketPath{ep: ep, send: send}
++	ep.packetPath = p
++	return p, nil
++}
++
++func (p *PacketPath) active() bool {
++	p.ep.mu.Lock()
++	defer p.ep.mu.Unlock()
++	return p.ep.packetPath == p && !p.ep.c.closing.Load()
++}
++
++// sendBatch returns only the packets needing normal delivery. Never rearrange
++// WireGuard's buffer slice or hold an endpoint lock across a user callback.
++func (p *PacketPath) sendBatch(buffs [][]byte, offset int) [][]byte {
++	var fallback [][]byte
++	for i, b := range buffs {
++		if !p.active() {
++			return append(fallback, buffs[i:]...)
++		}
++		if !p.send(b[offset:len(b):len(b)]) {
++			fallback = append(fallback, b)
++		}
++	}
++	return fallback
++}
++
++// Receive copies one datagram into the bounded WireGuard input queue. A true
++// result indicates admission only. WireGuard authenticates the packet later.
++func (p *PacketPath) Receive(packet []byte) bool {
++	if len(packet) < device.MinMessageSize || len(packet) > device.MaxMessageSize {
++		return false
++	}
++	p.ep.mu.Lock()
++	defer p.ep.mu.Unlock()
++	if p.ep.packetPath != p || p.ep.c.closing.Load() {
++		return false
++	}
++	select {
++	case p.ep.c.pathRecvCh <- pathPacket{p, bytes.Clone(packet)}:
++		return true
++	default:
++		return false
++	}
++}
++
++// SetRelayBudget limits this peer's outbound WireGuard bytes carried by DERP.
++// The budget belongs to the endpoint, NOT the path: losing or replacing the
++// path must not remove the limit or refill the bucket. Configure both ends.
++// Zero/zero explicitly removes a budget. Discovery and direct UDP are unchanged.
++func (p *PacketPath) SetRelayBudget(bytesPerSecond, burstBytes int) error {
++	de := p.ep
++	de.mu.Lock()
++	defer de.mu.Unlock()
++	if de.packetPath != p || de.c.closing.Load() {
++		return net.ErrClosed
++	}
++	b, err := configureRelayBucket(de.relayBudget, bytesPerSecond, burstBytes)
++	if err == nil {
++		de.relayBudget = b
++	}
++	return err
++}
++
++type relayBucket = rate.Limiter
++
++func configureRelayBucket(b *relayBucket, bytesPerSecond, burstBytes int) (*relayBucket, error) {
++	if bytesPerSecond == 0 && burstBytes == 0 {
++		return nil, nil
++	}
++	if bytesPerSecond < 8192 || burstBytes < 2048 {
++		return nil, errors.New("magicsock: relay budget needs at least 8192 bytes/s and 2048 burst bytes")
++	}
++	limit := rate.Limit(bytesPerSecond)
++	if b == nil {
++		return rate.NewLimiter(limit, burstBytes), nil
++	}
++	b.SetLimit(limit)
++	b.SetBurst(burstBytes)
++	return b, nil
++}
++
++// SetSharedRelayBudget caps aggregate outbound WireGuard payload sent via DERP
++// by this Conn, including before any peer upgrades. Zero/zero disables the cap.
++func (c *Conn) SetSharedRelayBudget(bytesPerSecond, burstBytes int) error {
++	c.mu.Lock()
++	defer c.mu.Unlock()
++	if c.closed || c.closing.Load() {
++		return net.ErrClosed
++	}
++	b, err := configureRelayBucket(c.sharedRelayBudget.Load(), bytesPerSecond, burstBytes)
++	if err == nil {
++		c.sharedRelayBudget.Store(b)
++	}
++	return err
++}
++
++// Apply the per-peer budget first so slow peers cannot reserve global capacity
++// while sleeping. Both waits use one deadline for the whole send batch.
++func paceRelay(ctx context.Context, peer, shared *relayBucket, mirror bool, n int) (bool, error) {
++	for _, b := range [2]*relayBucket{peer, shared} {
++		if b == nil {
++			continue
++		}
++		if mirror {
++			if !b.AllowN(time.Now(), n) {
++				return false, nil
++			}
++		} else if err := b.WaitN(ctx, n); err != nil {
++			return false, err
++		}
++	}
++	return true, nil
++}
++
++// Close detaches the path. In-flight callbacks may finish after Close returns.
++func (p *PacketPath) Close() {
++	p.ep.mu.Lock()
++	defer p.ep.mu.Unlock()
++	if p.ep.packetPath == p {
++		p.ep.packetPath = nil
++	}
++}
+--- /dev/null
++++ b/wgengine/magicsock/packetpath_test.go
+@@ -0,0 +1,202 @@
++// SPDX-License-Identifier: BSD-3-Clause
++
++package magicsock
++
++import (
++	"bytes"
++	"context"
++	"sync"
++	"testing"
++	"testing/synctest"
++	"time"
++
++	"github.com/tailscale/wireguard-go/conn"
++	"github.com/tailscale/wireguard-go/device"
++	"tailscale.com/types/key"
++)
++
++func packetPathFixture() (*Conn, *endpoint) {
++	c := &Conn{peerMap: newPeerMap(), pathRecvCh: make(chan pathPacket, 2)}
++	ep := &endpoint{c: c, publicKey: key.NewNode().Public()}
++	c.peerMap.byNodeKey[ep.publicKey] = &peerInfo{ep: ep}
++	return c, ep
++}
++
++func TestPacketPathRelayBudget(t *testing.T) {
++	synctest.Test(t, func(t *testing.T) {
++		c, ep := packetPathFixture()
++		attach := func() *PacketPath {
++			p, err := c.OpenPacketPath(ep.publicKey, func([]byte) bool { return true })
++			if err != nil {
++				t.Fatal(err)
++			}
++			return p
++		}
++		p := attach()
++		if ep.relayBudget != nil || p.SetRelayBudget(8192, 0) == nil || p.SetRelayBudget(-1, 2048) == nil {
++			t.Fatal("expected disabled default and rejection of invalid budgets")
++		}
++		if err := p.SetRelayBudget(8192, 2048); err != nil {
++			t.Fatal(err)
++		}
++		if !ep.relayBudget.AllowN(time.Now(), 2048) {
++			t.Fatal("initial burst unavailable")
++		}
++		p.Close()
++		if ep.relayBudget.Allow() || p.SetRelayBudget(0, 0) == nil {
++			t.Fatal("closing a path must not reset the budget")
++		}
++		next := attach()
++		defer next.Close()
++		if next.SetRelayBudget(8192, 2048) != nil || ep.relayBudget.Allow() {
++			t.Fatal("reattaching must not refill bucket")
++		}
++		start := time.Now()
++		if err := ep.relayBudget.WaitN(t.Context(), 1024); err != nil || time.Since(start) != 125*time.Millisecond {
++			t.Fatalf("unexpected pacing: %v, %v", err, time.Since(start))
++		}
++		if next.SetRelayBudget(0, 0) != nil || ep.relayBudget != nil {
++			t.Fatal("active owner could not disable budget")
++		}
++	})
++}
++
++func TestPacketPathSharedRelayBudget(t *testing.T) {
++	synctest.Test(t, func(t *testing.T) {
++		c, _ := packetPathFixture()
++		if c.sharedRelayBudget.Load() != nil || c.SetSharedRelayBudget(8192, 2048) != nil {
++			t.Fatal("unexpected initial budget")
++		}
++		shared := c.sharedRelayBudget.Load()
++		start := time.Now()
++		var wg sync.WaitGroup
++		for range 2 {
++			peer, err := configureRelayBucket(nil, 8192, 2048)
++			if err != nil {
++				t.Fatal(err)
++			}
++			wg.Go(func() {
++				for range 4 {
++					ok, err := paceRelay(t.Context(), peer, shared, false, 1024)
++					if !ok || err != nil {
++						t.Errorf("failed to admit packet: %v", err)
++					}
++				}
++			})
++		}
++		wg.Wait()
++		// 8 KiB total minus the one shared 2 KiB burst, at 8 KiB/s.
++		if elapsed := time.Since(start); elapsed != 750*time.Millisecond {
++			t.Fatalf("shared pacing took %v", elapsed)
++		}
++		if c.SetSharedRelayBudget(8192, 2048) != nil || c.SetSharedRelayBudget(-1, 2048) == nil || shared != c.sharedRelayBudget.Load() {
++			t.Fatal("budget reset on reconfiguration")
++		}
++		if ok, err := paceRelay(t.Context(), nil, shared, true, 1024); ok || err != nil {
++			t.Fatal("redundant mirror must not wait for credit")
++		}
++		ctx, cancel := context.WithTimeout(t.Context(), time.Millisecond)
++		defer cancel()
++		if ok, err := paceRelay(ctx, nil, shared, false, 1024); ok || err == nil {
++			t.Fatal("over-budget batch should respect the deadline")
++		}
++		if c.SetSharedRelayBudget(0, 0) != nil || c.sharedRelayBudget.Load() != nil {
++			t.Fatal("budget still enabled")
++		}
++	})
++}
++
++func TestPacketPathAdmission(t *testing.T) {
++	c, ep := packetPathFixture()
++	send := func([]byte) bool { return true }
++	if _, err := c.OpenPacketPath(key.NewNode().Public(), send); err == nil {
++		t.Fatal("unknown peer accepted")
++	}
++	if _, err := c.OpenPacketPath(ep.publicKey, nil); err == nil {
++		t.Fatal("nil sender accepted")
++	}
++	ep.expired = true
++	if _, err := c.OpenPacketPath(ep.publicKey, send); err != errExpired {
++		t.Fatalf("expired peer: %v", err)
++	}
++	ep.expired = false
++	p, err := c.OpenPacketPath(ep.publicKey, send)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if _, err := c.OpenPacketPath(ep.publicKey, send); err == nil {
++		t.Fatal("duplicate path accepted")
++	}
++	if p.Receive(nil) || p.Receive(make([]byte, device.MaxMessageSize+1)) {
++		t.Fatal("invalid size accepted")
++	}
++	data := make([]byte, device.MinMessageSize)
++	if !p.Receive(data) {
++		t.Fatal("queue rejected packet")
++	}
++	p.Close()
++	next, err := c.OpenPacketPath(ep.publicKey, send)
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer next.Close()
++	p.Close()
++	data[0] = device.MessageTransportType
++	if p.Receive(data) || !next.Receive(data) || next.Receive(data) {
++		t.Fatal("close or queue bound failed")
++	}
++	data[0] = 0
++	slab := make([]byte, 128)
++	var meta [1]conn.ReceivedPacket
++	bind := &connBind{Conn: c}
++	n, err := bind.receiveDERP(slab, meta[:])
++	if err != nil || n != 1 || meta[0].Endpoint != ep || meta[0].Size != len(data) || slab[0] != device.MessageTransportType || len(c.pathRecvCh) != 0 {
++		t.Fatalf("unexpected delivery n=%d err=%v", n, err)
++	}
++	c.closing.Store(true)
++	if next.Receive(data) {
++		t.Fatal("received while closing")
++	}
++}
++
++func TestPacketPathBatch(t *testing.T) {
++	c, ep := packetPathFixture()
++	var p *PacketPath
++	var seen []byte
++	var err error
++	p, err = c.OpenPacketPath(ep.publicKey, func(b []byte) bool {
++		seen = append(seen, b...)
++		if b[0] == 3 {
++			p.Close()
++		}
++		return b[0] != 2
++	})
++	if err != nil {
++		t.Fatal(err)
++	}
++	batch := [][]byte{{0, 1}, {0, 2}, {0, 3}, {0, 4}}
++	got := p.sendBatch(batch, 1)
++	if !bytes.Equal(seen, []byte{1, 2, 3}) || len(got) != 2 || !bytes.Equal(got[0], []byte{0, 2}) || !bytes.Equal(got[1], []byte{0, 4}) || batch[0][1] != 1 {
++		t.Fatalf("seen %v fallback %v batch %v", seen, got, batch)
++	}
++}
++
++func TestPacketPathConcurrentClose(t *testing.T) {
++	c, ep := packetPathFixture()
++	data := make([]byte, device.MinMessageSize)
++	for range 100 {
++		p, err := c.OpenPacketPath(ep.publicKey, func([]byte) bool { return true })
++		if err != nil {
++			t.Fatal(err)
++		}
++		var wg sync.WaitGroup
++		wg.Go(func() { p.sendBatch([][]byte{data}, 0) })
++		wg.Go(func() { p.Receive(data) })
++		wg.Go(p.Close)
++		p.Close()
++		wg.Wait()
++		if p.Receive(data) || p.active() {
++			t.Fatal("closed path active")
++		}
++	}
++}

@@ -1,0 +1,4 @@
+/android/libs/*.aar
+/android/libs/*-sources.jar
+/android/build/
+/ios/Frameworks/

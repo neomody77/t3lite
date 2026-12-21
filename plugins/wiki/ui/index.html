@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Wiki</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <div id="app" class="app">
+      <aside id="sidebar" class="sidebar">
+        <div class="sidebar-top">
+          <div class="brand-row">
+            <span class="brand-title">Wiki</span>
+            <div class="icon-actions">
+              <button id="btn-refresh" class="btn-icon" title="Refresh" aria-label="Refresh">↻</button>
+              <button id="btn-new" class="btn btn-primary btn-sm">+ New</button>
+            </div>
+          </div>
+          <select id="space-select" class="select" aria-label="Wiki space"></select>
+          <input
+            id="search-input"
+            class="input"
+            type="search"
+            placeholder="Search pages or tags…"
+            aria-label="Search wiki"
+          />
+          <div id="tag-filter-bar" class="tag-filter-bar hidden"></div>
+        </div>
+        <div id="sidebar-list" class="sidebar-list" role="navigation" aria-label="Wiki pages"></div>
+      </aside>
+      <div id="sidebar-backdrop" class="sidebar-backdrop hidden"></div>
+
+      <main class="main">
+        <header id="doc-header" class="doc-header">
+          <div class="doc-header-left">
+            <button id="btn-toggle-sidebar" class="btn-icon mobile-only" aria-label="Toggle pages">☰</button>
+            <div class="doc-title-block">
+              <div id="doc-path" class="doc-path"></div>
+              <h1 id="doc-title" class="doc-title">Wiki</h1>
+              <input
+                id="doc-title-input"
+                class="doc-title-input hidden"
+                type="text"
+                placeholder="Untitled page"
+                aria-label="Page title"
+              />
+            </div>
+          </div>
+          <div id="doc-actions" class="doc-actions"></div>
+        </header>
+
+        <div id="doc-meta" class="doc-meta hidden"></div>
+
+        <section id="preview-pane" class="doc-scroll">
+          <div class="doc-body-wrap">
+            <article id="preview-content" class="markdown"></article>
+            <div id="live-editor-host" class="live-editor-host markdown hidden"></div>
+            <nav id="toc-panel" class="toc hidden" aria-label="On this page"></nav>
+          </div>
+        </section>
+
+        <section id="editor-pane" class="editor-pane hidden">
+          <div class="editor-fields">
+            <input id="editor-title" class="input editor-title-input" type="text" placeholder="Page title" />
+            <input id="editor-tags" class="input editor-tags-input" type="text" placeholder="tags (comma separated)" />
+          </div>
+          <textarea
+            id="editor-textarea"
+            class="editor-textarea"
+            spellcheck="false"
+            placeholder="Write Markdown here…"
+          ></textarea>
+          <div class="editor-footer">
+            <span id="editor-status" class="muted"></span>
+            <div class="editor-footer-actions">
+              <button id="btn-cancel-edit" class="btn btn-sm">Cancel</button>
+              <button id="btn-save" class="btn btn-primary btn-sm">Save</button>
+            </div>
+          </div>
+        </section>
+
+        <div id="empty-state" class="empty-state hidden">
+          <p class="empty-title">No page selected</p>
+          <p class="muted">Select a page on the left or create a new Markdown note.</p>
+          <button id="btn-empty-new" class="btn btn-primary btn-sm">+ Create page</button>
+        </div>
+      </main>
+    </div>
+
+    <div id="selection-toolbar" class="floating-toolbar hidden" role="toolbar" aria-label="Formatting"></div>
+    <div id="table-toolbar" class="floating-toolbar table-toolbar hidden" role="toolbar" aria-label="Table actions"></div>
+
+    <div id="modal-backdrop" class="modal-backdrop hidden">
+      <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+        <h2 id="modal-title" class="modal-title"></h2>
+        <div id="modal-body" class="modal-body"></div>
+        <div id="modal-footer" class="modal-footer"></div>
+      </div>
+    </div>
+
+    <script src="./editor-bundle.js"></script>
+    <script src="./app.js"></script>
+  </body>
+</html>

@@ -1,0 +1,236 @@
+package plugins
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+type memorySettings struct {
+	data map[string]any
+}
+
+func (m *memorySettings) Get() map[string]any {
+	if m.data == nil {
+		return map[string]any{}
+	}
+	return m.data
+}
+
+func (m *memorySettings) Update(patch map[string]any, _ map[string]any) (map[string]any, error) {
+	if m.data == nil {
+		m.data = map[string]any{}
+	}
+	for k, v := range patch {
+		if existing, ok := m.data[k].(map[string]any); ok {
+			if next, ok := v.(map[string]any); ok {
+				merged := map[string]any{}
+				for ek, ev := range existing {
+					merged[ek] = ev
+				}
+				for nk, nv := range next {
+					merged[nk] = nv
+				}
+				m.data[k] = merged
+				continue
+			}
+		}
+		m.data[k] = v
+	}
+	return m.data, nil
+}
+
+func writeFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDiscoverReadPageAndTraversalProtection(t *testing.T) {
+	base := t.TempDir()
+	root := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "secret.html")
+	writeFile(t, outside, "<h1>secret</h1>")
+
+	pluginDir := filepath.Join(root, "demo")
+	writeFile(t, filepath.Join(pluginDir, "ui/index.html"), `<!doctype html><html><head><link rel="stylesheet" href="./styles.css"></head><body><h1>Hello</h1><script src="./app.js"></script><script src="../../secret.js"></script></body></html>`)
+	writeFile(t, filepath.Join(pluginDir, "ui/styles.css"), `body { color: var(--t3-text); }`)
+	writeFile(t, filepath.Join(pluginDir, "ui/app.js"), `window.__loaded = true;`)
+	if err := os.Symlink(outside, filepath.Join(pluginDir, "ui/escape.html")); err != nil {
+		t.Fatal(err)
+	}
+	manifest := map[string]any{
+		"id":                "demo",
+		"name":              "Demo",
+		"version":           "1.0.0",
+		"agentInstructions": "Use t3lite_demo tools for demo tasks.",
+		"contributes": map[string]any{
+			"sidebarPages": []any{
+				map[string]any{"id": "home", "title": "Home", "icon": "puzzle", "entry": "ui/index.html"},
+				map[string]any{"id": "bad", "title": "Bad", "entry": "../secret.html"},
+				map[string]any{"id": "sym", "title": "Sym", "entry": "ui/escape.html"},
+			},
+		},
+		"mcp": map[string]any{
+			"command": []string{"node", "mcp.mjs"},
+		},
+		"settingsSchema": []any{
+			map[string]any{"key": "greeting", "label": "Greeting", "type": "string", "default": "hi"},
+		},
+	}
+	raw, _ := json.Marshal(manifest)
+	writeFile(t, filepath.Join(pluginDir, "plugin.json"), string(raw))
+	writeFile(t, filepath.Join(pluginDir, "mcp.mjs"), "// noop\n")
+
+	settings := &memorySettings{}
+	svc, err := New(Config{
+		BaseDir:  base,
+		Roots:    []string{root},
+		Settings: settings,
+		ListProjects: func(context.Context) []ProjectRef {
+			return []ProjectRef{{ID: "p1", Title: "Proj", WorkspaceRoot: "/tmp/proj"}}
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+
+	list := svc.List()
+	if len(list) != 1 {
+		t.Fatalf("expected 1 plugin, got %d", len(list))
+	}
+	if len(list[0].SidebarPages) != 1 || list[0].SidebarPages[0].ID != "home" {
+		t.Fatalf("expected traversal and symlink pages filtered out, got %+v", list[0].SidebarPages)
+	}
+	if list[0].Config["greeting"] != "hi" {
+		t.Fatalf("expected schema default applied, got %+v", list[0].Config)
+	}
+
+	title, html, err := svc.ReadPage("demo", "home")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if title != "Home" {
+		t.Fatalf("unexpected title: %s", title)
+	}
+	if !strings.Contains(html, "body { color: var(--t3-text); }") {
+		t.Fatalf("expected CSS inlined in HTML")
+	}
+	if !strings.Contains(html, "window.__loaded = true;") {
+		t.Fatalf("expected JS inlined in HTML")
+	}
+	if !strings.Contains(html, "window.t3Plugin") {
+		t.Fatalf("expected bootstrap shim injected")
+	}
+	if !strings.Contains(html, "setHeader") || !strings.Contains(html, "onHeaderAction") {
+		t.Fatalf("expected header bridge injected in bootstrap shim")
+	}
+	if !strings.Contains(html, "setRoute") || !strings.Contains(html, "onRouteChange") {
+		t.Fatalf("expected route bridge injected in bootstrap shim")
+	}
+	if strings.Contains(html, "<h1>secret</h1>") {
+		t.Fatalf("unexpected secret inclusion")
+	}
+
+	specs := svc.MCPServers(context.Background(), "thread-1", "/tmp/proj")
+	if len(specs) != 1 {
+		t.Fatalf("expected 1 MCP spec, got %d", len(specs))
+	}
+	if specs[0].Name != "t3lite_demo" || specs[0].Env["T3LITE_THREAD_ID"] != "thread-1" {
+		t.Fatalf("unexpected MCP spec: %+v", specs[0])
+	}
+	if specs[0].PluginName != "Demo" || specs[0].AgentInstructions != "Use t3lite_demo tools for demo tasks." {
+		t.Fatalf("expected plugin metadata and agentInstructions on MCP spec, got %+v", specs[0])
+	}
+	if !filepath.IsAbs(specs[0].Command) || !filepath.IsAbs(specs[0].Args[0]) {
+		t.Fatalf("expected absolute MCP command and script path: %+v", specs[0])
+	}
+	ctxBytes, err := os.ReadFile(specs[0].Env["T3LITE_PLUGIN_CONTEXT_FILE"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ctxFile ContextFile
+	if err := json.Unmarshal(ctxBytes, &ctxFile); err != nil {
+		t.Fatal(err)
+	}
+	if len(ctxFile.Projects) != 1 || ctxFile.Projects[0].ID != "p1" {
+		t.Fatalf("expected project written to context file, got %+v", ctxFile)
+	}
+
+	if _, _, err := svc.SetEnabled("demo", false); err != nil {
+		t.Fatal(err)
+	}
+	if specs := svc.MCPServers(context.Background(), "thread-1", "/tmp/proj"); len(specs) != 0 {
+		t.Fatalf("expected disabled plugin omitted from MCP servers, got %+v", specs)
+	}
+	if _, _, err := svc.ReadPage("demo", "home"); err == nil {
+		t.Fatal("expected disabled plugin page read to fail")
+	}
+}
+
+func TestStdioRPCCallAndConfigUpdate(t *testing.T) {
+	base := t.TempDir()
+	root := t.TempDir()
+	pluginDir := filepath.Join(root, "echo")
+	serverScript := `
+import readline from "node:readline";
+import fs from "node:fs";
+const rl = readline.createInterface({ input: process.stdin });
+rl.on("line", (line) => {
+  const req = JSON.parse(line);
+  if (req.method === "echo") {
+    const ctx = JSON.parse(fs.readFileSync(process.env.T3LITE_PLUGIN_CONTEXT_FILE, "utf8"));
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: req.id, result: { params: req.params, label: ctx.config.label } }) + "\n");
+  } else {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: req.id, error: { code: -32601, message: "not found" } }) + "\n");
+  }
+});
+`
+	writeFile(t, filepath.Join(pluginDir, "server.mjs"), serverScript)
+	manifest := map[string]any{
+		"id":      "echo",
+		"name":    "Echo",
+		"version": "1.0.0",
+		"runtime": map[string]any{"kind": "stdio", "command": []string{"node", "server.mjs"}},
+		"settingsSchema": []any{
+			map[string]any{"key": "label", "label": "Label", "type": "string", "default": "default-label"},
+		},
+	}
+	raw, _ := json.Marshal(manifest)
+	writeFile(t, filepath.Join(pluginDir, "plugin.json"), string(raw))
+
+	svc, err := New(Config{BaseDir: base, Roots: []string{root}, Settings: &memorySettings{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+
+	res, err := svc.Call(context.Background(), "echo", "echo", map[string]any{"msg": "hello"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, ok := res.(map[string]any)
+	if !ok || m["label"] != "default-label" {
+		t.Fatalf("unexpected RPC result: %+v", res)
+	}
+
+	if _, _, err := svc.UpdateConfig("echo", map[string]any{"label": "updated"}); err != nil {
+		t.Fatal(err)
+	}
+	res, err = svc.Call(context.Background(), "echo", "echo", map[string]any{"msg": "again"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, ok = res.(map[string]any)
+	if !ok || m["label"] != "updated" {
+		t.Fatalf("expected updated config after restart, got %+v", res)
+	}
+}

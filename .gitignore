@@ -1,0 +1,71 @@
+# Dependencies & package manager
+node_modules/
+.pnpm-store/
+
+# Build caches, logs & metadata
+*.tsbuildinfo
+*.log
+.DS_Store
+.idea/
+.vite-plus/
+.tanstack/
+.logs/
+.turbo/
+.bun/
+build/
+release/
+dist/
+dist-electron/
+
+# Web client artifacts
+clients/web/dist/
+clients/web/.playwright/
+clients/web/playwright-report/
+clients/web/src/components/__screenshots__/
+
+# macOS client artifacts
+clients/macos/.build/
+clients/macos/dist/
+
+# Mobile client generated & native artifacts
+clients/mobile/ios/
+clients/mobile/android/
+clients/mobile/.expo/
+clients/mobile/.generated/
+clients/mobile/.android-cache/
+clients/mobile/.showcase/
+clients/mobile/dist/
+clients/mobile/web-build/
+
+# Package build outputs & Go helper binaries
+packages/*/dist/
+packages/providers/*/dist/
+packages/secret-providers/*/dist/
+packages/source-control/*/dist/
+packages/tailcat/bin/
+packages/tailcat/.tools/
+
+# Local-only security hook deny patterns (never commit private patterns)
+.githooks/local-deny-patterns.txt
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+rtc-web.json
+.t3/
+
+# Databases & cryptographic keys
+*.sqlite
+*.sqlite3
+*.db
+*.db-wal
+*.db-shm
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+*.p8
+*.mobileprovision

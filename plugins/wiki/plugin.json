@@ -1,0 +1,50 @@
+{
+  "id": "wiki",
+  "name": "Wiki",
+  "version": "0.1.0",
+  "description": "Local Markdown knowledge base readable and writable by both you and agents.",
+  "agentInstructions": "Use the t3lite_wiki MCP tools (wiki_list, wiki_search, wiki_read, wiki_write, wiki_append, wiki_delete) to browse, search, read, and save local Markdown Wiki pages (Global Wiki plus connected project docs/wiki folders). Call wiki_list before writing to reuse folder naming, and use wiki_write or wiki_append to record session conclusions, specs, or structured notes with tags (sourceThreadId is attached automatically). When a user references a Wiki page as [Title](t3-wiki://<space>/<path>), read it with wiki_read (passing URL-decoded space and path, or the t3-wiki:// URI directly as path). You may also emit [Title](t3-wiki://<encodedSpace>/<encodedPath>) links when citing Wiki documents back to the user.",
+  "contributes": {
+    "sidebarPages": [
+      {
+        "id": "wiki",
+        "title": "Wiki",
+        "icon": "book-open",
+        "entry": "ui/index.html",
+        "order": 10
+      }
+    ]
+  },
+  "runtime": {
+    "kind": "stdio",
+    "command": ["node", "server.mjs"],
+    "activation": "onDemand"
+  },
+  "mcp": {
+    "serverName": "t3lite_wiki",
+    "command": ["node", "mcp.mjs"]
+  },
+  "settingsSchema": [
+    {
+      "key": "rootDir",
+      "label": "Wiki directory",
+      "description": "Local folder storing global Markdown notes (default: ~/.local/share/t3lite/wiki).",
+      "type": "string",
+      "placeholder": "~/.local/share/t3lite/wiki"
+    },
+    {
+      "key": "includeProjectDocs",
+      "label": "Include project docs",
+      "description": "Also browse and search docs/ or wiki/ folders inside connected projects.",
+      "type": "boolean",
+      "default": true
+    },
+    {
+      "key": "projectSubdirs",
+      "label": "Project doc folders",
+      "description": "Subdirectories checked inside each project.",
+      "type": "stringList",
+      "default": ["docs", "wiki"]
+    }
+  ]
+}
