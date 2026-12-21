@@ -1601,6 +1601,25 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       : primaryAction.swipeSnoozeHint;
 
   const titleTextInset = props.project ? projectIconSize + 8 : 0;
+  const hasBottomRowContent = Boolean(
+    ((rawStatus === "failed" || rawStatus === "limited") && thread.runtime?.lastError) ||
+      props.environmentLabel ||
+      pr ||
+      providerNameLabel ||
+      providerDrivers.length > 1,
+  );
+  const inlineProviderIcon =
+    !hasBottomRowContent && providerInstance ? (
+      <ProviderInstanceIcon
+        iconUrl={providerIconUrl}
+        provider={providerInstance.driverKind}
+        size={14}
+        displayName={providerInstance.displayName}
+        accentColor={providerInstance.accentColor}
+        showBadge={providerInstance.showBadge}
+        surfaceColor={rowAppearance.providerIconSurfaceColor}
+      />
+    ) : null;
   const cardContent = (
     <>
       <View className="flex-row items-start gap-2">
@@ -1725,6 +1744,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
               {timeLabel}
             </Text>
           )}
+          {inlineProviderIcon}
         </View>
       </View>
       {props.searchMatch ? (
@@ -1742,7 +1762,8 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
           {tagBadges}
         </View>
       ) : null}
-      <View className="mt-1 flex-row items-center gap-2" style={{ paddingLeft: titleTextInset }}>
+      {hasBottomRowContent ? (
+        <View className="mt-1 flex-row items-center gap-2" style={{ paddingLeft: titleTextInset }}>
         {(rawStatus === "failed" || rawStatus === "limited") && thread.runtime?.lastError ? (
           <ErrorText
             threadId={thread.id}
@@ -1864,7 +1885,8 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
             ) : null}
           </View>
         ) : null}
-      </View>
+        </View>
+      ) : null}
     </>
   );
 

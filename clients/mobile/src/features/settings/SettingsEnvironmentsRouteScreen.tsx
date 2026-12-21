@@ -119,6 +119,7 @@ export function SettingsEnvironmentsRouteScreen() {
         className="flex-1"
         contentContainerClassName="px-5 pt-4"
         contentContainerStyle={{
+          paddingTop: 16,
           paddingBottom: Math.max(insets.bottom, 18) + 18,
         }}
         refreshControl={

@@ -224,7 +224,7 @@ function PairingForm({
         className="flex-1"
         contentContainerStyle={{
           paddingHorizontal: 16,
-          paddingTop: 4,
+          paddingTop: 16,
           paddingBottom: Math.max(insets.bottom, 18) + 18,
         }}
       >

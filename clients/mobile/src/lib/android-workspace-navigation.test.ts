@@ -261,14 +261,20 @@ describe("Android Settings tab", () => {
     expect(list.routes[0]?.key).toBe(previous.routes[0]?.key);
   });
 
-  it("hides Settings tab selection while PluginPage is pushed on top and restores it on pop", () => {
+  it("keeps Settings tab selection while PluginPage is pushed over Settings", () => {
     const settings = openTab(legacyHistory(), "settings");
     expect(androidWorkspaceSettingsOpen(settings)).toBe(true);
     const plugins = apply(settings, StackActions.push("SettingsPlugins"));
     expect(androidWorkspaceSettingsOpen(plugins)).toBe(true);
     const pluginPage = apply(plugins, StackActions.push("PluginPage"));
-    expect(androidWorkspaceSettingsOpen(pluginPage)).toBe(false);
+    expect(androidWorkspaceSettingsOpen(pluginPage)).toBe(true);
     const back = apply(pluginPage, StackActions.pop());
     expect(androidWorkspaceSettingsOpen(back)).toBe(true);
+  });
+
+  it("does not select Settings tab when PluginPage is pushed from Home", () => {
+    const home = router.getInitialState(options);
+    const pluginPage = apply(home, StackActions.push("PluginPage"));
+    expect(androidWorkspaceSettingsOpen(pluginPage)).toBe(false);
   });
 });

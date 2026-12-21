@@ -89,6 +89,7 @@ import {
   type ThreadListV2ListItem,
 } from "./threadListV2";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
+import { useAdaptiveWorkspaceLayout } from "../layout/adaptive-workspace-context";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 
 function buildEnvLabelCatalogByEnv(
@@ -166,6 +167,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
   const drawerColor = materialTheme["--color-drawer"];
 
   const insets = useSafeAreaInsets();
+  const { layout } = useAdaptiveWorkspaceLayout();
   const { fabClearance, fabSize } = useAndroidControlSizing();
   const projects = useProjects();
   const threads = useAtomValue(steadyNavigationThreadShellsAtom);
@@ -695,7 +697,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
                 ? gt("No threads in {project}", { project: selectedProjectScope.title })
                 : gt("No threads yet")}
       </ErrorText>
-      {showAddEnvironment ? (
+      {showAddEnvironment && !layout.usesSplitView ? (
         <View className={Platform.OS === "android" ? "self-center" : "px-2"}>
           <Button
             tone="primary"
