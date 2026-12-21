@@ -126,7 +126,7 @@ func resolveCommand(pluginDir string, spec []string) (string, []string, error) {
 	return exe, args, nil
 }
 
-func startPluginProcess(pluginID, pluginDir, baseDir, contextFile string, spec []string) (*pluginProcess, error) {
+func startPluginProcess(pluginID, pluginDir, baseDir, contextFile, hostEndpoint, hostToken string, spec []string, onExit func()) (*pluginProcess, error) {
 	exe, args, err := resolveCommand(pluginDir, spec)
 	if err != nil {
 		return nil, err
@@ -140,6 +140,12 @@ func startPluginProcess(pluginID, pluginDir, baseDir, contextFile string, spec [
 		"T3LITE_BASE_DIR="+baseDir,
 		"T3LITE_PLUGIN_CONTEXT_FILE="+contextFile,
 	)
+	if hostEndpoint != "" && hostToken != "" {
+		env = append(env,
+			"T3LITE_HOST_ENDPOINT="+hostEndpoint,
+			"T3LITE_HOST_TOKEN="+hostToken,
+		)
+	}
 	cmd.Env = env
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -163,13 +169,16 @@ func startPluginProcess(pluginID, pluginDir, baseDir, contextFile string, spec [
 		pending:  map[int64]rpcPending{},
 		done:     make(chan struct{}),
 	}
-	go p.readLoop(stdout)
+	go p.readLoop(stdout, onExit)
 	return p, nil
 }
 
-func (p *pluginProcess) readLoop(stdout io.ReadCloser) {
+func (p *pluginProcess) readLoop(stdout io.ReadCloser, onExit func()) {
 	defer close(p.done)
 	defer stdout.Close()
+	if onExit != nil {
+		defer onExit()
+	}
 	scanner := bufio.NewScanner(stdout)
 	scanner.Buffer(make([]byte, 0, 64<<10), maxRPCLineBytes)
 	var readErr error

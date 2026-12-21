@@ -57,6 +57,10 @@ func (s *Service) MCPServers(ctx context.Context, threadID, cwd string) []MCPSer
 			"T3LITE_BASE_DIR":            s.baseDir,
 			"T3LITE_PLUGIN_CONTEXT_FILE": contextFile,
 		}
+		if s.hostEndpoint != "" && s.hostToken != "" {
+			env["T3LITE_HOST_ENDPOINT"] = s.hostEndpoint
+			env["T3LITE_HOST_TOKEN"] = s.hostToken
+		}
 		if threadID != "" {
 			env["T3LITE_THREAD_ID"] = threadID
 		}

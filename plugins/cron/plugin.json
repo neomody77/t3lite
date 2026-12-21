@@ -1,0 +1,64 @@
+{
+  "id": "cron",
+  "name": "Crontab",
+  "version": "0.1.0",
+  "description": "Local crontab-style scheduler supporting both shell scripts and T3Lite agent tasks.",
+  "agentInstructions": "Use the t3lite_cron MCP tools (cron_list, cron_get, cron_upsert, cron_delete, cron_set_enabled, cron_run_now, cron_runs, cron_read_run, cron_preview_schedule) to manage local scheduled jobs. Jobs can be either kind='script' (shell command with optional cwd/shell/timeoutSec/env) or kind='agent' (launches a T3Lite agent thread or reuses an existing thread with prompt/projectId/providerInstanceId/model/runtimeMode/threadMode). Always call cron_preview_schedule before saving unfamiliar cron expressions, and call cron_list to avoid duplicate jobs.",
+  "contributes": {
+    "sidebarPages": [
+      {
+        "id": "cron",
+        "title": "Crontab",
+        "icon": "clock",
+        "entry": "ui/index.html",
+        "order": 20
+      }
+    ]
+  },
+  "runtime": {
+    "kind": "stdio",
+    "command": ["node", "server.mjs"],
+    "activation": "onStartup"
+  },
+  "mcp": {
+    "serverName": "t3lite_cron",
+    "command": ["node", "mcp.mjs"]
+  },
+  "settingsSchema": [
+    {
+      "key": "dataDir",
+      "label": "Data directory",
+      "description": "Local folder storing jobs.json and execution logs (default: ~/.local/share/t3lite/cron).",
+      "type": "string",
+      "placeholder": "~/.local/share/t3lite/cron"
+    },
+    {
+      "key": "defaultShell",
+      "label": "Default shell",
+      "description": "Shell used to run script jobs (defaults to $SHELL or /bin/zsh).",
+      "type": "string",
+      "placeholder": "/bin/zsh"
+    },
+    {
+      "key": "maxConcurrentRuns",
+      "label": "Max concurrent runs",
+      "description": "Maximum number of scheduled runs executing at once (default: 4).",
+      "type": "string",
+      "default": "4"
+    },
+    {
+      "key": "defaultTimeoutSec",
+      "label": "Default script timeout (seconds)",
+      "description": "Default timeout before terminating script jobs (default: 300).",
+      "type": "string",
+      "default": "300"
+    },
+    {
+      "key": "maxRunsPerJob",
+      "label": "Max retained logs per job",
+      "description": "Number of recent run logs kept per job (default: 50).",
+      "type": "string",
+      "default": "50"
+    }
+  ]
+}

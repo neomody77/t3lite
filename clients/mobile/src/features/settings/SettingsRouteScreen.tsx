@@ -228,6 +228,18 @@ function SettingsList(props: { readonly connections: readonly SettingsListRow[] 
   );
 }
 
+function resolveMobilePluginIcon(icon?: string): SettingsListRow["icon"] {
+  switch (icon?.trim().toLowerCase()) {
+    case "clock":
+    case "timer":
+      return "clock";
+    case "terminal":
+      return "terminal";
+    default:
+      return "doc.text";
+  }
+}
+
 function useSettingsIndexSections(): SettingsListSection[] {
   const gt = useGT();
   const navigation = useNavigation();
@@ -240,7 +252,7 @@ function useSettingsIndexSections(): SettingsListSection[] {
         .flatMap((plugin) =>
           plugin.sidebarPages.map((page) => ({
             id: `plugin:${environmentId}:${plugin.id}:${page.id}`,
-            icon: "doc.text" as const,
+            icon: resolveMobilePluginIcon(page.icon),
             label: page.title,
             onPress: () =>
               navigation.navigate("PluginPage", {

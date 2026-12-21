@@ -1,12 +1,14 @@
 import {
   ActivityIcon,
   BookOpenIcon,
+  ClockIcon,
   DatabaseIcon,
   FileTextIcon,
   FolderIcon,
   PuzzleIcon,
   SparklesIcon,
   TerminalIcon,
+  TimerIcon,
   WrenchIcon,
 } from "lucide-react";
 import type { ComponentType } from "react";
@@ -14,6 +16,8 @@ import type { ComponentType } from "react";
 const PLUGIN_ICON_MAP: Readonly<Record<string, ComponentType<{ className?: string }>>> = {
   "book-open": BookOpenIcon,
   book: BookOpenIcon,
+  clock: ClockIcon,
+  timer: TimerIcon,
   puzzle: PuzzleIcon,
   "file-text": FileTextIcon,
   database: DatabaseIcon,

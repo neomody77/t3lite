@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 )
 
 var pluginIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
@@ -30,10 +31,14 @@ func Methods() []string {
 }
 
 type pluginRecord struct {
-	manifest Manifest
-	dir      string
-	proc     *pluginProcess
-	lastErr  string
+	manifest  Manifest
+	dir       string
+	proc      *pluginProcess
+	lastErr   string
+	startedAt time.Time
+	crashes   int
+	retrying  bool
+	stopped   bool
 }
 
 type Service struct {
@@ -41,6 +46,12 @@ type Service struct {
 	roots        []string
 	settings     SettingsStore
 	listProjects func(context.Context) []ProjectRef
+	hostEndpoint string
+	hostToken    string
+
+	ctx    context.Context
+	cancel context.CancelFunc
+	wg     sync.WaitGroup
 
 	mu        sync.Mutex
 	records   map[string]*pluginRecord
@@ -64,15 +75,21 @@ func New(cfg Config) (*Service, error) {
 			roots = append(roots, filepath.Join(home, ".local", "share", "t3lite", "plugins"))
 		}
 	}
+	ctx, cancel := context.WithCancel(context.Background())
 	s := &Service{
 		baseDir:      baseAbs,
 		roots:        roots,
 		settings:     cfg.Settings,
 		listProjects: cfg.ListProjects,
+		hostEndpoint: cfg.HostEndpoint,
+		hostToken:    cfg.HostToken,
+		ctx:          ctx,
+		cancel:       cancel,
 		records:      map[string]*pluginRecord{},
 		listeners:    map[chan struct{}]struct{}{},
 	}
 	s.discover()
+	s.startOnStartupPlugins()
 	return s, nil
 }
 
@@ -104,10 +121,12 @@ func (s *Service) notify() {
 }
 
 func (s *Service) Close() {
+	s.cancel()
 	s.mu.Lock()
 	s.closed = true
 	procs := make([]*pluginProcess, 0, len(s.records))
 	for _, rec := range s.records {
+		rec.stopped = true
 		if rec.proc != nil {
 			procs = append(procs, rec.proc)
 			rec.proc = nil
@@ -117,6 +136,105 @@ func (s *Service) Close() {
 	for _, p := range procs {
 		p.close()
 	}
+	s.wg.Wait()
+}
+
+func isOnStartup(m Manifest) bool {
+	return m.Runtime != nil && m.Runtime.Kind == "stdio" && len(m.Runtime.Command) > 0 && m.Runtime.Activation == "onStartup"
+}
+
+func (s *Service) startOnStartupPlugins() {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	var targets []*pluginRecord
+	for _, id := range s.order {
+		rec := s.records[id]
+		if rec == nil || !isOnStartup(rec.manifest) {
+			continue
+		}
+		enabled, _ := s.effectiveState(rec.manifest)
+		if !enabled {
+			continue
+		}
+		if rec.proc != nil && rec.proc.isAlive() {
+			continue
+		}
+		rec.stopped = false
+		targets = append(targets, rec)
+	}
+	s.mu.Unlock()
+
+	for _, rec := range targets {
+		enabled, cfg := s.effectiveState(rec.manifest)
+		if !enabled {
+			continue
+		}
+		s.wg.Add(1)
+		go func(r *pluginRecord, c map[string]any) {
+			defer s.wg.Done()
+			if s.ctx.Err() != nil {
+				return
+			}
+			_, _ = s.ensureProcess(s.ctx, r, c)
+			s.notify()
+		}(rec, cfg)
+	}
+}
+
+func (s *Service) handleProcessExit(rec *pluginRecord) {
+	s.mu.Lock()
+	if s.closed || rec.stopped || !isOnStartup(rec.manifest) || s.records[rec.manifest.ID] != rec {
+		s.mu.Unlock()
+		return
+	}
+	ranFor := time.Since(rec.startedAt)
+	if ranFor > 60*time.Second {
+		rec.crashes = 0
+	} else {
+		rec.crashes++
+	}
+	if rec.crashes > 5 || rec.retrying {
+		s.mu.Unlock()
+		return
+	}
+	delay := time.Second << (rec.crashes - 1)
+	if delay > 16*time.Second {
+		delay = 16 * time.Second
+	}
+	rec.retrying = true
+	rec.proc = nil
+	s.mu.Unlock()
+
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		timer := time.NewTimer(delay)
+		defer timer.Stop()
+		select {
+		case <-s.ctx.Done():
+			s.mu.Lock()
+			rec.retrying = false
+			s.mu.Unlock()
+			return
+		case <-timer.C:
+		}
+		s.mu.Lock()
+		rec.retrying = false
+		if s.closed || rec.stopped || s.records[rec.manifest.ID] != rec {
+			s.mu.Unlock()
+			return
+		}
+		enabled, cfg := s.effectiveState(rec.manifest)
+		s.mu.Unlock()
+		if !enabled {
+			return
+		}
+		_, _ = s.ensureProcess(s.ctx, rec, cfg)
+		s.notify()
+	}()
 }
 
 func (s *Service) discover() {
@@ -318,6 +436,7 @@ func (s *Service) List() []Summary {
 
 func (s *Service) Reload() []Summary {
 	s.discover()
+	s.startOnStartupPlugins()
 	s.notify()
 	return s.List()
 }
@@ -349,8 +468,15 @@ func (s *Service) SetEnabled(pluginID string, enabled bool) (Summary, []Summary,
 	}
 	s.mu.Lock()
 	rec.lastErr = ""
+	if enabled {
+		rec.stopped = false
+		rec.crashes = 0
+	}
 	summary := s.summaryOf(rec)
 	s.mu.Unlock()
+	if enabled {
+		s.startOnStartupPlugins()
+	}
 	s.notify()
 	return summary, s.List(), nil
 }
@@ -381,8 +507,11 @@ func (s *Service) UpdateConfig(pluginID string, config map[string]any) (Summary,
 	s.stopPlugin(pluginID)
 	s.mu.Lock()
 	rec.lastErr = ""
+	rec.stopped = false
+	rec.crashes = 0
 	summary := s.summaryOf(rec)
 	s.mu.Unlock()
+	s.startOnStartupPlugins()
 	s.notify()
 	return summary, s.List(), nil
 }
@@ -401,9 +530,12 @@ func (s *Service) stopPlugin(pluginID string) {
 	s.mu.Lock()
 	rec := s.records[pluginID]
 	var proc *pluginProcess
-	if rec != nil && rec.proc != nil {
-		proc = rec.proc
-		rec.proc = nil
+	if rec != nil {
+		rec.stopped = true
+		if rec.proc != nil {
+			proc = rec.proc
+			rec.proc = nil
+		}
 	}
 	s.mu.Unlock()
 	if proc != nil {
@@ -480,12 +612,18 @@ func (s *Service) ensureProcess(ctx context.Context, rec *pluginRecord, cfg map[
 	if rec.proc != nil && rec.proc.isAlive() {
 		return rec.proc, nil
 	}
-	proc, err := startPluginProcess(rec.manifest.ID, rec.dir, s.baseDir, contextFile, rec.manifest.Runtime.Command)
+	var onExit func()
+	if isOnStartup(rec.manifest) {
+		onExit = func() { s.handleProcessExit(rec) }
+	}
+	proc, err := startPluginProcess(rec.manifest.ID, rec.dir, s.baseDir, contextFile, s.hostEndpoint, s.hostToken, rec.manifest.Runtime.Command, onExit)
 	if err != nil {
 		rec.lastErr = err.Error()
 		return nil, pluginError(rec.manifest.ID, err.Error())
 	}
 	rec.proc = proc
+	rec.startedAt = time.Now()
+	rec.stopped = false
 	rec.lastErr = ""
 	return proc, nil
 }

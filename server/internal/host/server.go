@@ -70,10 +70,12 @@ type Server struct {
 	Peer       *peer.Service
 	Plugins    *plugins.Service
 	Workbench  *workbench.Service
-	mcpServer  *http.Server
-	mcpURL     string
-	mcpMu      sync.Mutex
-	mcpTokens  map[string]mcpRunScope
+	mcpServer       *http.Server
+	mcpURL          string
+	pluginHostURL   string
+	pluginHostToken string
+	mcpMu           sync.Mutex
+	mcpTokens       map[string]mcpRunScope
 	handler    http.Handler
 	ctx        context.Context
 	cancel     context.CancelFunc
@@ -157,18 +159,22 @@ func New(ctx context.Context, c Config) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err = s.startInternalMCPServer(); err != nil {
+		return nil, err
+	}
 	s.Plugins, err = plugins.New(plugins.Config{
-		BaseDir:  c.BaseDir,
-		Settings: s.Settings,
+		BaseDir:      c.BaseDir,
+		Settings:     s.Settings,
+		HostEndpoint: s.pluginHostURL,
+		HostToken:    s.pluginHostToken,
 		ListProjects: func(ctx context.Context) []plugins.ProjectRef {
 			snap, err := s.Engine.Projects(ctx)
 			if err != nil {
 				return nil
 			}
-			raw := orchestration.Arr(snap["projects"])
+			raw := asObjectSlice(snap["projects"])
 			out := make([]plugins.ProjectRef, 0, len(raw))
-			for _, item := range raw {
-				obj := orchestration.Obj(item)
+			for _, obj := range raw {
 				id := orchestration.Text(obj["id"])
 				if id == "" {
 					continue
@@ -203,9 +209,6 @@ func New(ctx context.Context, c Config) (*Server, error) {
 	}
 	s.Engine.StopSubagent = s.Providers.StopSubagent
 	s.Engine.Responder = s.Providers.Respond
-	if err = s.startInternalMCPServer(); err != nil {
-		return nil, err
-	}
 	s.Engine.Runner = func(ctx context.Context, r orchestration.RunRequest, emit func(orchestration.RunEvent) error) error {
 		var eventErr error
 		var mu sync.Mutex

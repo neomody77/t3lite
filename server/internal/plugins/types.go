@@ -97,6 +97,8 @@ type Config struct {
 	Roots        []string
 	Settings     SettingsStore
 	ListProjects func(context.Context) []ProjectRef
+	HostEndpoint string
+	HostToken    string
 }
 
 type PluginError struct {

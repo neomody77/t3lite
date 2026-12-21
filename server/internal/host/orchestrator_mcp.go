@@ -37,8 +37,14 @@ func (s *Server) startInternalMCPServer() error {
 	if err != nil {
 		return err
 	}
+	tokenBytes := make([]byte, 32)
+	if _, err := rand.Read(tokenBytes); err != nil {
+		_ = ln.Close()
+		return err
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /internal/mcp/v1/call", s.handleInternalMCPCall)
+	mux.HandleFunc("POST /internal/plugin/v1/call", s.handleInternalPluginCall)
 	srv := &http.Server{
 		Handler:           mux,
 		ReadHeaderTimeout: 10 * time.Second,
@@ -46,6 +52,8 @@ func (s *Server) startInternalMCPServer() error {
 	}
 	s.mcpTokens = make(map[string]mcpRunScope)
 	s.mcpURL = "http://" + ln.Addr().String() + "/internal/mcp/v1/call"
+	s.pluginHostURL = "http://" + ln.Addr().String() + "/internal/plugin/v1/call"
+	s.pluginHostToken = hex.EncodeToString(tokenBytes)
 	s.mcpServer = srv
 	s.closers = append(s.closers, func() {
 		_ = srv.Close()

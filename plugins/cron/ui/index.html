@@ -1,0 +1,258 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Crontab</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <div id="app" class="app">
+      <aside id="sidebar" class="sidebar">
+        <div class="sidebar-top">
+          <div class="brand-row">
+            <span class="brand-title">Crontab</span>
+            <div class="icon-actions">
+              <button id="btn-refresh" class="btn-icon" title="Refresh" aria-label="Refresh">↻</button>
+              <button id="btn-new" class="btn btn-primary btn-sm">+ New</button>
+            </div>
+          </div>
+          <input
+            id="search-input"
+            class="input"
+            type="search"
+            placeholder="Search jobs…"
+            aria-label="Search jobs"
+          />
+          <div class="filter-pills" role="tablist" aria-label="Filter jobs by kind">
+            <button class="pill active" data-kind="all">All</button>
+            <button class="pill" data-kind="script">Script</button>
+            <button class="pill" data-kind="agent">Agent</button>
+          </div>
+        </div>
+        <div id="job-list" class="sidebar-list" role="navigation" aria-label="Scheduled jobs"></div>
+      </aside>
+      <div id="sidebar-backdrop" class="sidebar-backdrop hidden"></div>
+
+      <main class="main">
+        <div id="detail-pane" class="detail-pane hidden">
+          <header class="detail-header">
+            <div class="detail-header-left">
+              <button id="btn-toggle-sidebar" class="btn-icon mobile-only" aria-label="Toggle jobs">☰</button>
+              <div class="detail-title-block">
+                <div class="detail-badges">
+                  <span id="detail-kind" class="kind-badge"></span>
+                  <span id="detail-status-badge" class="status-badge"></span>
+                </div>
+                <h1 id="detail-title" class="detail-title"></h1>
+                <div id="detail-desc" class="muted"></div>
+              </div>
+            </div>
+            <div class="detail-actions">
+              <button id="btn-run-now" class="btn btn-primary btn-sm">Run Now</button>
+              <button id="btn-toggle-enabled" class="btn btn-sm">Disable</button>
+              <button id="btn-edit" class="btn btn-sm">Edit</button>
+              <button id="btn-delete" class="btn btn-danger btn-sm">Delete</button>
+            </div>
+          </header>
+
+          <section class="detail-scroll">
+            <div class="card">
+              <div class="card-title">Schedule</div>
+              <div class="schedule-row">
+                <code id="detail-schedule-expr" class="mono-chip"></code>
+                <span id="detail-schedule-desc" class="muted"></span>
+              </div>
+              <div id="detail-next-runs" class="next-runs"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-title" id="detail-spec-title">Configuration</div>
+              <div id="detail-spec-meta" class="spec-meta"></div>
+              <pre id="detail-spec-body" class="code-block"></pre>
+            </div>
+
+            <div class="card">
+              <div class="card-header-row">
+                <div class="card-title">Run History</div>
+                <button id="btn-refresh-runs" class="btn btn-sm">Refresh Logs</button>
+              </div>
+              <div id="runs-list" class="runs-list"></div>
+              <div id="run-viewer" class="run-viewer hidden">
+                <div class="run-viewer-head">
+                  <div class="run-viewer-meta">
+                    <span id="viewer-status" class="status-badge"></span>
+                    <code id="viewer-id" class="muted"></code>
+                    <span id="viewer-timing" class="muted"></span>
+                  </div>
+                  <div class="run-viewer-actions">
+                    <button id="btn-open-thread" class="btn btn-primary btn-sm hidden">Open Thread ↗</button>
+                    <button id="btn-cancel-run" class="btn btn-danger btn-sm hidden">Cancel</button>
+                    <button id="btn-copy-log" class="btn btn-sm">Copy</button>
+                  </div>
+                </div>
+                <div id="viewer-error" class="viewer-error hidden"></div>
+                <div id="viewer-agent-excerpt" class="viewer-section hidden">
+                  <div class="viewer-label">Assistant Summary</div>
+                  <pre id="viewer-excerpt-text" class="log-pre"></pre>
+                </div>
+                <div id="viewer-stdout-wrap" class="viewer-section hidden">
+                  <div class="viewer-label">stdout</div>
+                  <pre id="viewer-stdout" class="log-pre"></pre>
+                </div>
+                <div id="viewer-stderr-wrap" class="viewer-section hidden">
+                  <div class="viewer-label">stderr</div>
+                  <pre id="viewer-stderr" class="log-pre log-stderr"></pre>
+                </div>
+              </div>
+            </div>
+          </section>
+        </div>
+
+        <div id="empty-state" class="empty-state">
+          <p class="empty-title">No scheduled job selected</p>
+          <p class="muted">Create a crontab job to run shell scripts or launch T3Lite agents automatically.</p>
+          <button id="btn-empty-new" class="btn btn-primary btn-sm">+ Create job</button>
+        </div>
+      </main>
+    </div>
+
+    <div id="modal-backdrop" class="modal-backdrop hidden">
+      <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+        <h2 id="modal-title" class="modal-title">New Scheduled Job</h2>
+        <div class="modal-body">
+          <div class="field-row">
+            <div class="field">
+              <label for="f-name">Name</label>
+              <input id="f-name" class="input" type="text" placeholder="Daily repo check" />
+            </div>
+            <div class="field">
+              <label for="f-concurrency">Concurrency</label>
+              <select id="f-concurrency" class="select">
+                <option value="skip">Skip if still running</option>
+                <option value="allow">Allow overlap</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="f-desc">Description</label>
+            <input id="f-desc" class="input" type="text" placeholder="Optional notes" />
+          </div>
+
+          <div class="field">
+            <label>Execution Type</label>
+            <div class="segmented" role="tablist">
+              <button type="button" class="seg-btn active" data-form-kind="script">Shell Script</button>
+              <button type="button" class="seg-btn" data-form-kind="agent">T3Lite Agent</button>
+            </div>
+          </div>
+
+          <div class="field-row">
+            <div class="field">
+              <label for="f-schedule">Schedule (cron or @every)</label>
+              <input id="f-schedule" class="input mono" type="text" placeholder="0 9 * * 1-5" />
+            </div>
+            <div class="field">
+              <label for="f-timezone">Timezone (optional)</label>
+              <input id="f-timezone" class="input" type="text" placeholder="Asia/Shanghai" />
+            </div>
+          </div>
+          <div class="preset-row">
+            <button type="button" class="preset" data-preset="*/5 * * * *">Every 5m</button>
+            <button type="button" class="preset" data-preset="0 * * * *">Hourly</button>
+            <button type="button" class="preset" data-preset="0 9 * * *">Daily 09:00</button>
+            <button type="button" class="preset" data-preset="0 9 * * 1-5">Weekdays 09:00</button>
+            <button type="button" class="preset" data-preset="0 9 * * 1">Weekly Mon</button>
+            <button type="button" class="preset" data-preset="@every 30m">@every 30m</button>
+          </div>
+          <div id="f-schedule-preview" class="schedule-preview muted"></div>
+
+          <div id="form-script-section" class="form-section">
+            <div class="field">
+              <label for="f-command">Command</label>
+              <textarea id="f-command" class="textarea mono" rows="4" placeholder="echo hello world"></textarea>
+            </div>
+            <div class="field-row">
+              <div class="field">
+                <label for="f-script-project">Project (cwd fallback)</label>
+                <select id="f-script-project" class="select"></select>
+              </div>
+              <div class="field">
+                <label for="f-cwd">Custom cwd (optional)</label>
+                <input id="f-cwd" class="input mono" type="text" placeholder="~/work/app" />
+              </div>
+            </div>
+            <div class="field-row">
+              <div class="field">
+                <label for="f-shell">Shell (optional)</label>
+                <input id="f-shell" class="input mono" type="text" placeholder="/bin/zsh" />
+              </div>
+              <div class="field">
+                <label for="f-timeout">Timeout (seconds)</label>
+                <input id="f-timeout" class="input" type="number" min="5" max="86400" value="300" />
+              </div>
+            </div>
+          </div>
+
+          <div id="form-agent-section" class="form-section hidden">
+            <div class="field">
+              <label for="f-prompt">Prompt</label>
+              <textarea id="f-prompt" class="textarea" rows="4" placeholder="Summarize overnight errors and save key findings to Wiki."></textarea>
+            </div>
+            <div class="field-row">
+              <div class="field">
+                <label for="f-agent-project">Project</label>
+                <select id="f-agent-project" class="select"></select>
+              </div>
+              <div class="field">
+                <label for="f-runtime-mode">Permission Mode</label>
+                <select id="f-runtime-mode" class="select">
+                  <option value="full-access">Full access</option>
+                  <option value="auto-accept-edits">Auto-accept edits</option>
+                  <option value="auto">Auto</option>
+                  <option value="approval-required">Approval required</option>
+                </select>
+              </div>
+            </div>
+            <div class="field-row">
+              <div class="field">
+                <label for="f-provider">Provider</label>
+                <select id="f-provider" class="select"></select>
+              </div>
+              <div class="field">
+                <label for="f-model">Model</label>
+                <select id="f-model" class="select"></select>
+              </div>
+            </div>
+            <div class="field-row">
+              <div class="field">
+                <label for="f-thread-mode">Thread Mode</label>
+                <select id="f-thread-mode" class="select">
+                  <option value="new">New thread each run</option>
+                  <option value="reuse">Reuse existing thread</option>
+                </select>
+              </div>
+              <div class="field" id="f-thread-id-wrap">
+                <label for="f-thread-id">Reuse Thread ID (optional)</label>
+                <input id="f-thread-id" class="input mono" type="text" placeholder="Auto-created on first run" />
+              </div>
+            </div>
+          </div>
+
+          <label class="checkbox-row">
+            <input id="f-enabled" type="checkbox" checked />
+            <span>Enable immediately after saving</span>
+          </label>
+          <div id="f-error" class="viewer-error hidden"></div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" id="btn-modal-cancel" class="btn btn-sm">Cancel</button>
+          <button type="button" id="btn-modal-save" class="btn btn-primary btn-sm">Save Job</button>
+        </div>
+      </div>
+    </div>
+
+    <script src="./app.js"></script>
+  </body>
+</html>

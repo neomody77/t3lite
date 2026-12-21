@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 type memorySettings struct {
@@ -233,4 +234,74 @@ rl.on("line", (line) => {
 	if !ok || m["label"] != "updated" {
 		t.Fatalf("expected updated config after restart, got %+v", res)
 	}
+}
+
+func TestOnStartupActivationAndHostEnv(t *testing.T) {
+	base := t.TempDir()
+	root := t.TempDir()
+	pluginDir := filepath.Join(root, "daemon")
+	marker := filepath.Join(base, "started.json")
+	serverScript := `
+import fs from "node:fs";
+import readline from "node:readline";
+fs.writeFileSync(` + "`" + marker + "`" + `, JSON.stringify({
+  endpoint: process.env.T3LITE_HOST_ENDPOINT || "",
+  token: process.env.T3LITE_HOST_TOKEN || "",
+  ctx: JSON.parse(fs.readFileSync(process.env.T3LITE_PLUGIN_CONTEXT_FILE, "utf8")),
+}));
+const rl = readline.createInterface({ input: process.stdin });
+rl.on("line", (line) => {
+  const req = JSON.parse(line);
+  process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: req.id, result: { ok: true } }) + "\n");
+});
+`
+	writeFile(t, filepath.Join(pluginDir, "server.mjs"), serverScript)
+	manifest := map[string]any{
+		"id":      "daemon",
+		"name":    "Daemon",
+		"version": "1.0.0",
+		"runtime": map[string]any{"kind": "stdio", "command": []string{"node", "server.mjs"}, "activation": "onStartup"},
+	}
+	raw, _ := json.Marshal(manifest)
+	writeFile(t, filepath.Join(pluginDir, "plugin.json"), string(raw))
+
+	svc, err := New(Config{
+		BaseDir:      base,
+		Roots:        []string{root},
+		Settings:     &memorySettings{},
+		HostEndpoint: "http://127.0.0.1:9999/internal/plugin/v1/call",
+		HostToken:    "secret-host-token",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	var data []byte
+	for time.Now().Before(deadline) {
+		data, err = os.ReadFile(marker)
+		if err == nil {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if err != nil {
+		svc.Close()
+		t.Fatalf("expected onStartup plugin to start automatically: %v", err)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(data, &payload); err != nil {
+		svc.Close()
+		t.Fatal(err)
+	}
+	if payload["endpoint"] != "http://127.0.0.1:9999/internal/plugin/v1/call" || payload["token"] != "secret-host-token" {
+		svc.Close()
+		t.Fatalf("expected host env vars injected, got %+v", payload)
+	}
+	ctxBytes, _ := json.Marshal(payload["ctx"])
+	if strings.Contains(string(ctxBytes), "secret-host-token") {
+		svc.Close()
+		t.Fatalf("host token must not be written into context file: %s", string(ctxBytes))
+	}
+	svc.Close()
 }

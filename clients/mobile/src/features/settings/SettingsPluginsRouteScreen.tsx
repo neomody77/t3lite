@@ -27,6 +27,18 @@ function failureMessage(result: AtomCommandResult<unknown, unknown>) {
   return err instanceof Error && err.message.trim() ? err.message : "Operation failed.";
 }
 
+function resolveMobilePluginIcon(icon?: string) {
+  switch (icon?.trim().toLowerCase()) {
+    case "clock":
+    case "timer":
+      return "clock" as const;
+    case "terminal":
+      return "terminal" as const;
+    default:
+      return "doc.text" as const;
+  }
+}
+
 function PluginMobileCard(props: {
   readonly environmentId: EnvironmentId;
   readonly plugin: PluginSummary;
@@ -90,7 +102,7 @@ function PluginMobileCard(props: {
         ? props.plugin.sidebarPages.map((page) => (
             <ListRow
               key={page.id}
-              icon="doc.text"
+              icon={resolveMobilePluginIcon(page.icon)}
               label={page.title}
               description={gt("Open plugin page")}
               onPress={() =>
