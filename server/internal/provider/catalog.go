@@ -117,8 +117,17 @@ func Models(driver string, config map[string]any) []map[string]any {
 			base = append(base, model)
 		}
 	}
-	if driver == "pi" && len(base) == 0 {
-		base = append(base, piDefaultModel())
+	if len(base) == 0 {
+		switch driver {
+		case "pi":
+			base = append(base, piDefaultModel())
+		case "grok":
+			base = append(base, grokDefaultModel())
+		case "kiro":
+			base = append(base, kiroDefaultModel())
+		case "fx":
+			base = append(base, fxDefaultModel())
+		}
 	}
 	base = MergeModels(base, config["models"])
 	return MergeModels(base, config["customModels"])
@@ -254,7 +263,7 @@ func (m *Manager) snapshot(ctx context.Context, instances map[string]any, scope 
 			"skills":                       []any{},
 			"supportsConversationRollback": false,
 			"showInteractionModeToggle":    false,
-			"setup":                        map[string]any{"canAuthenticate": supported(driver), "canInstall": supported(driver)},
+			"setup":                        map[string]any{"canAuthenticate": supported(driver), "canInstall": hasManagedInstaller(driver)},
 			"nativeSessions":               map[string]any{"canList": canList, "canLoad": canLoad, "canResume": supportsNativeHistory(driver)},
 		}
 		for _, key := range []string{"displayName", "accentColor"} {
@@ -325,6 +334,34 @@ func (m *Manager) snapshot(ctx context.Context, instances map[string]any, scope 
 		}
 		if driver == "pi" {
 			m.probePiSnapshot(ctx, id, cfg, modelCfg, snapshot)
+			continue
+		}
+		if driver == "grok" {
+			m.probeGrokSnapshot(ctx, id, cfg, modelCfg, snapshot)
+			continue
+		}
+		if driver == "kiro" {
+			m.probeKiroSnapshot(ctx, id, cfg, modelCfg, snapshot)
+			continue
+		}
+		if driver == "fx" {
+			m.probeFxSnapshot(ctx, id, cfg, modelCfg, snapshot)
+			continue
+		}
+		if driver == "acpRegistry" {
+			m.probeACPRegistrySnapshot(ctx, id, cfg, modelCfg, snapshot)
+			continue
+		}
+		if driver == "opencode" {
+			m.probeOpenCodeSnapshot(ctx, id, cfg, modelCfg, snapshot)
+			continue
+		}
+		if driver == "muse" {
+			m.probeMuseSnapshot(ctx, id, cfg, modelCfg, snapshot)
+			continue
+		}
+		if driver == "cursor" {
+			m.probeCursorSnapshot(ctx, id, cfg, modelCfg, snapshot)
 			continue
 		}
 		probeCtx, cancel := context.WithTimeout(ctx, m.config.ProbeTimeout)

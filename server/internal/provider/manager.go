@@ -171,7 +171,7 @@ func (m *Manager) Run(ctx context.Context, req Request, emit func(Event)) (err e
 		m.wg.Done()
 	}()
 	send := func(kind string, data map[string]any) {
-		if kind == "turn.started" && (cfg.driver == "codex" || cfg.driver == "claudeAgent" || cfg.driver == "pi") {
+		if kind == "turn.started" && (cfg.driver == "codex" || cfg.driver == "claudeAgent" || cfg.driver == "pi" || cfg.driver == "opencode" || cfg.driver == "muse" || cfg.driver == "cursor") {
 			run.steering.ready.Store(true)
 		} else if kind == "turn.completed" || kind == "turn.interrupted" || kind == "error" {
 			run.steering.ready.Store(false)
@@ -182,9 +182,11 @@ func (m *Manager) Run(ctx context.Context, req Request, emit func(Event)) (err e
 		data["providerInstanceId"] = req.ProviderInstanceID
 		if kind == "session.started" {
 			caps := Capabilities(cfg.driver)
-			if cfg.driver == "antigravity" && run.steering.acpSupported.Load() {
+			if (cfg.driver == "antigravity" || cfg.driver == "grok" || cfg.driver == "kiro") && run.steering.acpSupported.Load() {
 				obj(caps["turns"])["supportsActiveSteering"] = true
-				obj(caps["turns"])["activeSteeringAcceptsAttachments"] = true
+				if cfg.driver == "antigravity" {
+					obj(caps["turns"])["activeSteeringAcceptsAttachments"] = true
+				}
 			}
 			data["capabilities"] = caps
 			data["driver"] = cfg.driver
@@ -237,6 +239,20 @@ func (m *Manager) Run(ctx context.Context, req Request, emit func(Event)) (err e
 		return m.runAntigravity(ctx, req, cfg, run, send)
 	case "pi":
 		return m.runPi(ctx, req, cfg, run, send)
+	case "grok":
+		return m.runGrok(ctx, req, cfg, run, send)
+	case "kiro":
+		return m.runKiro(ctx, req, cfg, run, send)
+	case "fx":
+		return m.runFx(ctx, req, cfg, run, send)
+	case "acpRegistry":
+		return m.runACPRegistry(ctx, req, cfg, run, send)
+	case "opencode":
+		return m.runOpenCode(ctx, req, cfg, run, send)
+	case "muse":
+		return m.runMuse(ctx, req, cfg, run, send)
+	case "cursor":
+		return m.runCursor(ctx, req, cfg, run, send)
 	default:
 		return m.runClaude(ctx, req, cfg, run, send)
 	}

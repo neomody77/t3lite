@@ -30,10 +30,11 @@ type acpOption struct {
 }
 
 type acpPendingRequest struct {
-	rawID      any
-	isQuestion bool
-	toolCallID string
-	options    []acpOption
+	rawID       any
+	isQuestion  bool
+	toolCallID  string
+	options     []acpOption
+	customReply func(result map[string]any) map[string]any
 }
 
 type acpSessionSetup struct {
@@ -52,18 +53,30 @@ type acpFlavor struct {
 	driver                string
 	displayName           string
 	startArgs             func(cfg instanceConfig) []string
+	startArgsForMode      func(cfg instanceConfig, runtimeMode string) []string
 	clientCapabilities    map[string]any
 	clientInfo            map[string]any
+	initializeMeta        map[string]any
+	sessionMeta           map[string]any
+	cancelMeta            map[string]any
 	supportsLoadSession   bool
 	supportsResumeSession bool
 	preferAuthMethod      func(cfg instanceConfig, available []string) string
 	resolveMode           func(runtimeMode, interactionMode string, availableModes []string) (string, bool)
+	configureSession      func(s *acpSession, req Request, mode string) error
 	autoApprove           func(runtimeMode string, toolCall map[string]any, options []acpOption) (string, bool)
 	parseQuestion         func(toolCall map[string]any, options []acpOption) (map[string]any, bool)
+	handleExtRequest      func(s *acpSession, id any, method string, params map[string]any) (bool, error)
+	handleCustomPrompt    func(s *acpSession, req Request) (bool, error)
+	steerSupported        func(agentVersion string, initRes map[string]any) bool
+	steerMethod           string
+	steerBuildParams      func(s *acpSession, raw json.RawMessage) map[string]any
+	steerResponseOK       func(res map[string]any) bool
 }
 
 type acpSession struct {
 	agentVersion    string
+	initResult      map[string]any
 	quota           *quotaResponse
 	ctx             context.Context
 	p               *cliProcess
@@ -177,6 +190,24 @@ func (m *Manager) runACP(ctx context.Context, req Request, cfg instanceConfig, r
 	if s.turnID == "" {
 		s.turnID = "turn-1"
 	}
+	if s.flavor.handleCustomPrompt != nil {
+		handled, customErr := s.flavor.handleCustomPrompt(s, req)
+		if handled {
+			if customErr != nil {
+				return customErr
+			}
+			s.finishMessage()
+			if s.subagents != nil {
+				s.subagents.settle()
+			}
+			settleTools(s.tools, nil, emit)
+			emit("turn.completed", map[string]any{
+				"nativeTurnId":   s.turnID,
+				"nativeThreadId": s.sessionID,
+			})
+			return nil
+		}
+	}
 	promptRes, err := s.call("session/prompt", map[string]any{
 		"sessionId": s.sessionID,
 		"prompt":    blocks,
@@ -225,10 +256,15 @@ func startACPSessionWithMCP(ctx context.Context, cfg instanceConfig, cwd string,
 }
 
 func initializeACP(ctx context.Context, cfg instanceConfig, cwd string, flavor acpFlavor, mode string, run *activeRun, emit eventSink) (*acpSession, error) {
-	if flavor.startArgs == nil {
+	var args []string
+	switch {
+	case flavor.startArgsForMode != nil:
+		args = flavor.startArgsForMode(cfg, mode)
+	case flavor.startArgs != nil:
+		args = flavor.startArgs(cfg)
+	default:
 		return nil, fmt.Errorf("%s: missing ACP start arguments", flavor.displayName)
 	}
-	args := flavor.startArgs(cfg)
 	p, err := startProcess(ctx, cfg, cwd, args)
 	if err != nil {
 		return nil, err
@@ -272,14 +308,19 @@ func (s *acpSession) initialize() error {
 			"version": "0.1.0",
 		}
 	}
-	res, err := s.call("initialize", map[string]any{
+	initParams := map[string]any{
 		"protocolVersion":    1,
 		"clientCapabilities": caps,
 		"clientInfo":         info,
-	})
+	}
+	if len(s.flavor.initializeMeta) > 0 {
+		initParams["_meta"] = cloneMap(s.flavor.initializeMeta)
+	}
+	res, err := s.call("initialize", initParams)
 	if err != nil {
 		return err
 	}
+	s.initResult = cloneMap(res)
 	if pv, ok := asInt(res["protocolVersion"]); ok && pv > 0 {
 		s.setup.ProtocolVersion = pv
 	} else {
@@ -288,8 +329,13 @@ func (s *acpSession) initialize() error {
 	s.agentVersion = str(obj(res["agentInfo"])["version"])
 	s.setup.SupportsLogout = obj(obj(obj(res["agentCapabilities"])["auth"])["logout"]) != nil
 	s.setup.AuthMethods = extractACPAuthMethods(res["authMethods"])
-	if s.run != nil && s.flavor.driver == "antigravity" {
-		s.run.steering.acpSupported.Store(antigravityPromptSteering(str(obj(res["agentInfo"])["version"])))
+	if s.run != nil {
+		switch {
+		case s.flavor.steerSupported != nil:
+			s.run.steering.acpSupported.Store(s.flavor.steerSupported(s.agentVersion, res))
+		case s.flavor.driver == "antigravity":
+			s.run.steering.acpSupported.Store(antigravityPromptSteering(s.agentVersion))
+		}
 	}
 	return nil
 }
@@ -326,6 +372,12 @@ func (s *acpSession) openSession(cwd, resumeID string) error {
 		preferredAuth = s.flavor.preferAuthMethod(s.cfg, s.setup.AuthMethods)
 	}
 
+	withSessionMeta := func(params map[string]any) map[string]any {
+		if len(s.flavor.sessionMeta) > 0 {
+			params["_meta"] = deepMerge(obj(params["_meta"]), s.flavor.sessionMeta)
+		}
+		return params
+	}
 	mcpPayload := acpMCPServersPayload(s.mcpServers, s.setup.ProtocolVersion)
 	tryResumeOrLoad := func() (map[string]any, string, error) {
 		if resumeID == "" {
@@ -333,17 +385,17 @@ func (s *acpSession) openSession(cwd, resumeID string) error {
 		}
 		if s.flavor.supportsResumeSession {
 			s.inHistoryReplay = true
-			res, err := s.call("session/resume", map[string]any{
+			res, err := s.call("session/resume", withSessionMeta(map[string]any{
 				"sessionId":  resumeID,
 				"cwd":        cwd,
 				"mcpServers": mcpPayload,
-			})
+			}))
 			if err != nil && len(mcpPayload) > 0 && isACPMCPRejectedError(err) {
-				res, err = s.call("session/resume", map[string]any{
+				res, err = s.call("session/resume", withSessionMeta(map[string]any{
 					"sessionId":  resumeID,
 					"cwd":        cwd,
 					"mcpServers": []any{},
-				})
+				}))
 			}
 			s.inHistoryReplay = false
 			if err == nil {
@@ -362,17 +414,17 @@ func (s *acpSession) openSession(cwd, resumeID string) error {
 		}
 		if s.flavor.supportsLoadSession {
 			s.inHistoryReplay = true
-			res, err := s.call("session/load", map[string]any{
+			res, err := s.call("session/load", withSessionMeta(map[string]any{
 				"sessionId":  resumeID,
 				"cwd":        cwd,
 				"mcpServers": mcpPayload,
-			})
+			}))
 			if err != nil && len(mcpPayload) > 0 && isACPMCPRejectedError(err) {
-				res, err = s.call("session/load", map[string]any{
+				res, err = s.call("session/load", withSessionMeta(map[string]any{
 					"sessionId":  resumeID,
 					"cwd":        cwd,
 					"mcpServers": []any{},
-				})
+				}))
 			}
 			s.inHistoryReplay = false
 			if err == nil {
@@ -408,25 +460,25 @@ func (s *acpSession) openSession(cwd, resumeID string) error {
 	}
 
 	if res == nil {
-		res, err = s.call("session/new", map[string]any{
+		res, err = s.call("session/new", withSessionMeta(map[string]any{
 			"cwd":        cwd,
 			"mcpServers": mcpPayload,
-		})
+		}))
 		if err != nil && len(mcpPayload) > 0 && isACPMCPRejectedError(err) {
 			mcpPayload = []any{}
-			res, err = s.call("session/new", map[string]any{
+			res, err = s.call("session/new", withSessionMeta(map[string]any{
 				"cwd":        cwd,
 				"mcpServers": mcpPayload,
-			})
+			}))
 		}
 		if err != nil && isACPAuthRequiredError(err) && preferredAuth != "" {
 			if authErr := s.authenticate(preferredAuth); authErr != nil {
 				return authErr
 			}
-			res, err = s.call("session/new", map[string]any{
+			res, err = s.call("session/new", withSessionMeta(map[string]any{
 				"cwd":        cwd,
 				"mcpServers": mcpPayload,
-			})
+			}))
 		}
 		if err != nil {
 			return err
@@ -442,10 +494,14 @@ func (s *acpSession) openSession(cwd, resumeID string) error {
 	s.setup.Models, s.setup.CurrentModelID = extractACPModels(res)
 	s.setup.AvailableModes, s.setup.CurrentModeID = extractACPModes(res)
 	s.setup.ConfigOptions = extractACPConfigOptions(res)
+	cancelParams := map[string]any{"sessionId": s.sessionID}
+	if len(s.flavor.cancelMeta) > 0 {
+		cancelParams["_meta"] = cloneMap(s.flavor.cancelMeta)
+	}
 	s.p.setInterrupt(map[string]any{
 		"jsonrpc": "2.0",
 		"method":  "session/cancel",
-		"params":  map[string]any{"sessionId": s.sessionID},
+		"params":  cancelParams,
 	})
 	return nil
 }
@@ -456,6 +512,9 @@ func (s *acpSession) authenticate(methodID string) error {
 }
 
 func (s *acpSession) configureSession(req Request, mode string) error {
+	if s.flavor.configureSession != nil {
+		return s.flavor.configureSession(s, req, mode)
+	}
 	if model := modelID(req.Model); model != "" && model != s.setup.CurrentModelID {
 		if err := s.setModel(model); err != nil {
 			return err
@@ -475,29 +534,85 @@ func (s *acpSession) configureSession(req Request, mode string) error {
 	return nil
 }
 
+func (s *acpSession) findConfigOption(keys ...string) (map[string]any, bool) {
+	for _, opt := range s.setup.ConfigOptions {
+		id := strings.ToLower(str(opt["id"]))
+		cat := strings.ToLower(str(opt["category"]))
+		for _, key := range keys {
+			k := strings.ToLower(key)
+			if id == k || cat == k {
+				return opt, true
+			}
+		}
+	}
+	return nil, false
+}
+
+func (s *acpSession) configOptionValues(opt map[string]any) []string {
+	var out []string
+	if vals, ok := opt["options"].([]any); ok {
+		for _, entry := range vals {
+			switch v := entry.(type) {
+			case string:
+				if v != "" {
+					out = append(out, v)
+				}
+			case map[string]any:
+				if val := str(v["value"]); val != "" {
+					out = append(out, val)
+				} else if val := str(v["id"]); val != "" {
+					out = append(out, val)
+				}
+			}
+		}
+	}
+	return out
+}
+
+func (s *acpSession) setConfigOption(configID, value string) error {
+	res, err := s.call("session/set_config_option", map[string]any{
+		"sessionId": s.sessionID,
+		"configId":  configID,
+		"value":     value,
+	})
+	if err != nil {
+		return err
+	}
+	if opts := extractACPConfigOptions(res); opts != nil {
+		s.setup.ConfigOptions = opts
+	}
+	return nil
+}
+
 func (s *acpSession) setModel(model string) error {
+	return s.setModelWithMeta(model, nil)
+}
+
+func (s *acpSession) setModelWithMeta(model string, meta map[string]any) error {
 	if IsDisallowedModelSlug(model) {
 		return fmt.Errorf("model %q is not supported in t3lite", model)
 	}
-	for _, opt := range s.setup.ConfigOptions {
-		cat := strings.ToLower(str(opt["category"]))
-		id := str(opt["id"])
-		if cat == "model" || strings.EqualFold(id, "model") {
-			if _, err := s.call("session/set_config_option", map[string]any{
-				"sessionId": s.sessionID,
-				"configId":  id,
-				"value":     model,
-			}); err != nil {
-				return err
+	if len(meta) == 0 {
+		for _, opt := range s.setup.ConfigOptions {
+			cat := strings.ToLower(str(opt["category"]))
+			id := str(opt["id"])
+			if cat == "model" || strings.EqualFold(id, "model") {
+				if err := s.setConfigOption(id, model); err != nil {
+					return err
+				}
+				s.setup.CurrentModelID = model
+				return nil
 			}
-			s.setup.CurrentModelID = model
-			return nil
 		}
 	}
-	if _, err := s.call("session/set_model", map[string]any{
+	params := map[string]any{
 		"sessionId": s.sessionID,
 		"modelId":   model,
-	}); err != nil {
+	}
+	if len(meta) > 0 {
+		params["_meta"] = cloneMap(meta)
+	}
+	if _, err := s.call("session/set_model", params); err != nil {
 		if isACPMethodNotFoundError(err) && s.setup.CurrentModelID == model {
 			return nil
 		}
@@ -538,6 +653,7 @@ func (s *acpSession) call(method string, params map[string]any) (map[string]any,
 	// Each prompt has a terminal response. The older end_turn is not a steer
 	// acknowledgement, and a caller timing out doesn't stop the new prompt.
 	outstanding := map[string]int{strconv.Itoa(id): id}
+	steerRPC := map[string]bool{}
 	var latest int
 	var result map[string]any
 	for len(outstanding) != 0 {
@@ -547,7 +663,16 @@ func (s *acpSession) call(method string, params map[string]any) (map[string]any,
 		case <-steer.cancelled:
 			steer.pruneCancelled()
 		case r := <-steer.inbox():
-			if steer.send(s.p, r, map[string]any{
+			if s.flavor.steerMethod != "" && s.flavor.steerBuildParams != nil {
+				if steer.send(s.p, r, map[string]any{
+					"jsonrpc": "2.0", "id": r.id, "method": s.flavor.steerMethod,
+					"params": s.flavor.steerBuildParams(s, r.input),
+				}) {
+					s.seq++
+					outstanding[r.id] = s.seq
+					steerRPC[r.id] = true
+				}
+			} else if steer.send(s.p, r, map[string]any{
 				"jsonrpc": "2.0", "id": r.id, "method": "session/prompt",
 				"params": map[string]any{"sessionId": s.sessionID, "prompt": r.input},
 			}) {
@@ -558,6 +683,7 @@ func (s *acpSession) call(method string, params map[string]any) (map[string]any,
 		case err := <-steer.written:
 			if err != nil {
 				delete(outstanding, steer.writingID)
+				delete(steerRPC, steer.writingID)
 			}
 			steer.wrote(err)
 		case reply := <-respCh:
@@ -566,11 +692,16 @@ func (s *acpSession) call(method string, params map[string]any) (map[string]any,
 				continue
 			}
 			delete(s.requests, reply.id)
-			outcome := acpPermissionOutcome(pending, reply.result)
+			var responseResult map[string]any
+			if pending.customReply != nil {
+				responseResult = pending.customReply(reply.result)
+			} else {
+				responseResult = map[string]any{"outcome": acpPermissionOutcome(pending, reply.result)}
+			}
 			if err := s.p.write(map[string]any{
 				"jsonrpc": "2.0",
 				"id":      pending.rawID,
-				"result":  map[string]any{"outcome": outcome},
+				"result":  responseResult,
 			}); err != nil {
 				return nil, err
 			}
@@ -594,6 +725,23 @@ func (s *acpSession) call(method string, params map[string]any) (map[string]any,
 				continue
 			}
 			delete(outstanding, key)
+			if steerRPC[key] {
+				delete(steerRPC, key)
+				if e := obj(msg["error"]); e != nil {
+					steer.finish(key, fmt.Errorf("%s %s: %s", s.flavor.displayName, s.flavor.steerMethod, formatProtocolError(e)))
+					continue
+				}
+				res := obj(msg["result"])
+				if res == nil {
+					res = map[string]any{}
+				}
+				if s.flavor.steerResponseOK != nil && !s.flavor.steerResponseOK(res) {
+					steer.finish(key, fmt.Errorf("%w: %s %s rejected steer", ErrSteerUnconfirmed, s.flavor.displayName, s.flavor.steerMethod))
+					continue
+				}
+				steer.finish(key, nil)
+				continue
+			}
 			res, err := s.callResult(method, msg, seq != id)
 			if seq != id {
 				steer.finish(key, err)
@@ -672,6 +820,12 @@ func (s *acpSession) handle(msg map[string]any) error {
 
 func (s *acpSession) handleClientRequest(id any, method string, params map[string]any) error {
 	if method != "session/request_permission" {
+		if s.flavor.handleExtRequest != nil {
+			handled, err := s.flavor.handleExtRequest(s, id, method, params)
+			if handled {
+				return err
+			}
+		}
 		return s.p.write(map[string]any{
 			"jsonrpc": "2.0",
 			"id":      id,

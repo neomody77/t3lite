@@ -47,8 +47,8 @@ func (m *Manager) Steer(ctx context.Context, runID string, req Request) error {
 	if req.RunID != "" && req.RunID != runID || req.ThreadID != "" && req.ThreadID != s.thread || req.ProviderInstanceID != "" && req.ProviderInstanceID != s.instance {
 		return errors.New("provider steer target mismatch")
 	}
-	if s.driver == "antigravity" && !s.acpSupported.Load() {
-		return errors.New("this Antigravity session cannot steer this input")
+	if (s.driver == "antigravity" || s.driver == "grok" || s.driver == "kiro") && !s.acpSupported.Load() {
+		return fmt.Errorf("this %s session cannot steer this input", s.driver)
 	}
 	if !s.ready.Load() {
 		return errors.New("provider turn is not ready for steering")
@@ -58,9 +58,10 @@ func (m *Manager) Steer(ctx context.Context, runID string, req Request) error {
 	}
 	dispatch, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	// Only Codex acknowledges the request separately. ACP and Claude may
-	// correlate it only in the final response, after long-running tools.
-	if s.driver == "codex" {
+	// Codex, Grok, Kiro, OpenCode, Muse, and Cursor acknowledge steering
+	// separately from turn completion.
+	switch s.driver {
+	case "codex", "grok", "kiro", "opencode", "muse", "cursor":
 		ctx = dispatch
 	}
 	if err := ctx.Err(); err != nil {
@@ -78,6 +79,12 @@ func (m *Manager) Steer(ctx context.Context, runID string, req Request) error {
 		input, err = m.acpPromptBlocks(req)
 	case "pi":
 		input, err = m.piInput(req)
+	case "grok", "kiro", "opencode", "muse", "cursor":
+		var prompt string
+		prompt, err = m.promptWithAttachments(req)
+		if err == nil {
+			input = map[string]any{"text": prompt}
+		}
 	default:
 		return fmt.Errorf("%s does not support active steering", s.driver)
 	}

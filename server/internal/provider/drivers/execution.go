@@ -2,5 +2,10 @@
 package drivers
 
 func SupportsExecution(driver string) bool {
-	return driver == "codex" || driver == "claudeAgent" || driver == "antigravity" || driver == "pi"
+	switch driver {
+	case "codex", "claudeAgent", "antigravity", "pi", "grok", "kiro", "fx", "acpRegistry", "opencode", "muse", "cursor":
+		return true
+	default:
+		return false
+	}
 }

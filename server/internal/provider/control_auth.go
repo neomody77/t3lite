@@ -91,7 +91,7 @@ func nativeSetupArgs(cfg instanceConfig, command []string) []string {
 	allowed := map[string]bool{"--settings": true, "--setting-sources": true}
 	if cfg.driver == "codex" {
 		allowed = map[string]bool{"--config": true, "-c": true, "--profile": true, "-p": true, "--enable": true, "--disable": true}
-	} else if cfg.driver == "pi" {
+	} else if cfg.driver == "pi" || cfg.driver == "grok" || cfg.driver == "kiro" || cfg.driver == "fx" {
 		allowed = map[string]bool{}
 	}
 	prefix := []string{}
@@ -125,10 +125,24 @@ func (m *Manager) describeAuth(id string, cfg instanceConfig) map[string]any {
 	if cfg.driver == "pi" {
 		methods = append(methods, map[string]any{"id": "native", "name": "Pi auth sign-in", "description": "Sign in with the configured native Pi CLI.", "type": "terminal", "canRemove": false})
 	}
-	if m.controlConfig().StoreCredentials != nil && supported(cfg.driver) && cfg.driver != "pi" {
+	if cfg.driver == "grok" {
+		methods = append(methods, map[string]any{"id": "native", "name": "Grok sign-in", "description": "Sign in with the configured native Grok CLI.", "type": "terminal", "canRemove": false})
+	}
+	if cfg.driver == "kiro" {
+		methods = append(methods, map[string]any{"id": "native", "name": "Kiro sign-in", "description": "Sign in with the configured native Kiro CLI.", "type": "terminal", "canRemove": false})
+	}
+	if cfg.driver == "fx" {
+		methods = append(methods, map[string]any{"id": "native", "name": "fx sign-in", "description": "Sign in with the configured native fx CLI.", "type": "terminal", "canRemove": false})
+	}
+	if m.controlConfig().StoreCredentials != nil && supportsAPIKeyAuth(cfg.driver) {
 		name := "API key"
-		if cfg.driver == "antigravity" {
+		switch cfg.driver {
+		case "antigravity":
 			name = "Gemini API key"
+		case "grok":
+			name = "xAI API key"
+		case "cursor":
+			name = "Cursor API key"
 		}
 		methods = append(methods, map[string]any{"id": "api-key", "name": name, "description": "Store an API key through this environment's secure vault store.", "type": "creden" + "tials", "canRemove": false})
 	}
@@ -150,8 +164,9 @@ func (m *Manager) startAuth(ctx context.Context, id string, input, instance map[
 			method = "native"
 		}
 	}
-	isCredentialMethod := (method == "api-key" && cfg.driver != "pi") || (cfg.driver == "antigravity" && method == "gemini-api-key")
-	if !isCredentialMethod && !(cfg.driver == "codex" && (method == "chatgpt" || method == "chatgpt-change-account")) && !(cfg.driver == "claudeAgent" && method == "native") && !(cfg.driver == "pi" && method == "native") && !(cfg.driver == "antigravity" && method == "oauth-personal") {
+	isCredentialMethod := method == "api-key" && supportsAPIKeyAuth(cfg.driver) || (cfg.driver == "antigravity" && method == "gemini-api-key")
+	isNativeMethod := method == "native" && (cfg.driver == "claudeAgent" || cfg.driver == "pi" || cfg.driver == "grok" || cfg.driver == "kiro" || cfg.driver == "fx")
+	if !isCredentialMethod && !(cfg.driver == "codex" && (method == "chatgpt" || method == "chatgpt-change-account")) && !isNativeMethod && !(cfg.driver == "antigravity" && method == "oauth-personal") {
 		return nil, setupFailure(id, "start", "The requested authentication method is not available on this instance.")
 	}
 	s := m.controls()
@@ -238,8 +253,11 @@ func (m *Manager) startAuth(ctx context.Context, id string, input, instance map[
 		}
 	} else {
 		args := []string{"auth", "login"}
-		if cfg.driver == "codex" {
+		switch cfg.driver {
+		case "codex":
 			args = []string{"login", "--device-auth"}
+		case "grok", "kiro", "fx":
+			args = []string{"login"}
 		}
 		args = nativeSetupArgs(cfg, args)
 		command = controlCommand(cfg, m.config.BaseDir, args...)
@@ -462,6 +480,10 @@ func (m *Manager) respondAuth(ctx context.Context, id string, input map[string]a
 			name = "OPENAI_API_KEY"
 		case "antigravity":
 			name = "GEMINI_API_KEY"
+		case "grok":
+			name = "XAI_API_KEY"
+		case "cursor":
+			name = "CURSOR_API_KEY"
 		}
 		flow.state["phase"] = "verifying"
 		s.publish("auth:"+id, flow.state)
@@ -631,7 +653,8 @@ func (m *Manager) removeAuth(ctx context.Context, id, method string, input, inst
 		return nil, setupFailure(id, "removeMethod", "This CLI account has no independently removable authentication method.")
 	}
 	args := []string{"auth", "logout"}
-	if cfg.driver == "codex" {
+	switch cfg.driver {
+	case "codex", "grok", "kiro", "fx":
 		args = []string{"logout"}
 	}
 	args = nativeSetupArgs(cfg, args)
@@ -687,5 +710,14 @@ func (m *Manager) clearAntigravityInstanceAuth(instance map[string]any) {
 		nextEnv := cloneMap(entries)
 		delete(nextEnv, "GEMINI_API_KEY")
 		instance["environment"] = nextEnv
+	}
+}
+
+func supportsAPIKeyAuth(driver string) bool {
+	switch driver {
+	case "codex", "claudeAgent", "antigravity", "grok", "cursor":
+		return true
+	default:
+		return false
 	}
 }

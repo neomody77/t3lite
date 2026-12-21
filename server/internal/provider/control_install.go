@@ -90,9 +90,18 @@ func (m *Manager) installationDirectory(id string, cfg instanceConfig) (string, 
 	}
 	return "", false
 }
+func hasManagedInstaller(driver string) bool {
+	switch driver {
+	case "claudeAgent", "codex", "antigravity", "pi":
+		return true
+	default:
+		return false
+	}
+}
+
 func (m *Manager) startInstall(ctx context.Context, id string, instance map[string]any, cfg instanceConfig) (map[string]any, error) {
-	if !supported(cfg.driver) {
-		return nil, setupFailure(id, "install", "This driver has no owning installer configured.")
+	if !hasManagedInstaller(cfg.driver) {
+		return nil, setupFailure(id, "install", "Install this CLI with its vendor installer or configure binaryPath.")
 	}
 	state := m.inspectInstall(ctx, id, cfg)
 	if state["installedVersion"] != nil {

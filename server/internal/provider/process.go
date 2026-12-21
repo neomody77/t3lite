@@ -57,6 +57,20 @@ func (m *Manager) resolve(id string, instance map[string]any) (instanceConfig, e
 			binary = antigravityDefaultBinary(m.config.BaseDir)
 		case "pi":
 			binary = "pi"
+		case "grok":
+			binary = "grok"
+		case "kiro":
+			binary = "kiro-cli"
+		case "fx":
+			binary = "fx"
+		case "acpRegistry":
+			binary = str(raw["commandPath"])
+		case "opencode":
+			binary = "opencode"
+		case "muse":
+			binary = "muse"
+		case "cursor":
+			binary = cursorDefaultBinary()
 		default:
 			binary = "claude"
 		}
@@ -100,6 +114,15 @@ func (m *Manager) resolve(id string, instance map[string]any) (instanceConfig, e
 	if driver == "claudeAgent" {
 		env["CLAUDE_CODE_ENTRYPOINT"] = "t3-code"
 	}
+	if driver == "grok" && env["GROK_OAUTH2_REFERRER"] == "" {
+		env["GROK_OAUTH2_REFERRER"] = "t3code"
+	}
+	if driver == "muse" {
+		delete(env, "META_API_KEY")
+		if env["MUSE_NO_AUTO_UPDATE"] == "" {
+			env["MUSE_NO_AUTO_UPDATE"] = "1"
+		}
+	}
 	apply := func(k string, v any) error {
 		s, ok := v.(string)
 		if !ok {
@@ -142,6 +165,18 @@ func (m *Manager) resolve(id string, instance map[string]any) (instanceConfig, e
 			env["GEMINI_HOME"] = home
 		case "pi":
 			env["PI_CODING_AGENT_DIR"] = home
+		case "grok":
+			env["GROK_HOME"] = home
+		case "kiro":
+			env["KIRO_HOME"] = home
+		case "fx":
+			env["FX_HOME"] = home
+		case "opencode":
+			env["OPENCODE_CONFIG_DIR"] = home
+		case "muse":
+			env["MUSE_HOME"] = home
+		case "cursor":
+			env["CURSOR_CONFIG_DIR"] = home
 		default:
 			env["CLAUDE_CONFIG_DIR"] = home
 		}
@@ -167,7 +202,7 @@ func (m *Manager) resolve(id string, instance map[string]any) (instanceConfig, e
 	return instanceConfig{driver: driver, binary: binary, home: home, args: args, env: environ, enabled: enabled, raw: raw}, nil
 }
 func ambientSecret(k string) bool {
-	for _, prefix := range []string{"ANTHROPIC_", "OPENAI_", "AZURE_OPENAI_", "CODEX_API_", "CLAUDE_CODE_OAUTH_TOKEN", "DEEPSEEK_API_", "QWEN_API_", "GEMINI_API_", "GOOGLE_API_KEY", "AWS_ACCESS_KEY", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_BEARER_TOKEN"} {
+	for _, prefix := range []string{"ANTHROPIC_", "OPENAI_", "AZURE_OPENAI_", "CODEX_API_", "CLAUDE_CODE_OAUTH_TOKEN", "DEEPSEEK_API_", "QWEN_API_", "GEMINI_API_", "GOOGLE_API_KEY", "AWS_ACCESS_KEY", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_BEARER_TOKEN", "XAI_API_KEY", "KIRO_API_KEY", "CURSOR_API_KEY", "META_API_KEY"} {
 		if strings.HasPrefix(k, prefix) {
 			return true
 		}

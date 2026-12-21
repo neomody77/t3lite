@@ -16,6 +16,12 @@ func (s *Server) providerInstances() Object {
 		"claudeAgent": Object{"driver": "claudeAgent", "displayName": "Claude Code", "enabled": true, "config": Object{}},
 		"antigravity": Object{"driver": "antigravity", "displayName": "Antigravity", "enabled": false, "config": Object{}},
 		"pi":          Object{"driver": "pi", "displayName": "Pi", "enabled": false, "config": Object{}},
+		"grok":        Object{"driver": "grok", "displayName": "Grok", "enabled": false, "config": Object{}},
+		"kiro":        Object{"driver": "kiro", "displayName": "Kiro", "enabled": false, "config": Object{}},
+		"fx":          Object{"driver": "fx", "displayName": "fx", "enabled": false, "config": Object{}},
+		"opencode":    Object{"driver": "opencode", "displayName": "OpenCode", "enabled": false, "config": Object{}},
+		"muse":        Object{"driver": "muse", "displayName": "Muse", "enabled": false, "config": Object{}},
+		"cursor":      Object{"driver": "cursor", "displayName": "Cursor", "enabled": false, "config": Object{}},
 	}
 	for id, value := range orchestration.Obj(s.Settings.Get()["providerInstances"]) {
 		instances[id] = value

@@ -63,7 +63,8 @@ func Capabilities(driver string) map[string]any {
 		}
 		enable("turns", "supportsActiveSteering", "activeSteeringAcceptsAttachments")
 	}
-	if driver == "codex" {
+	switch driver {
+	case "codex":
 		enable("streaming", "streamsPlanText", "emitsMessageCompleted")
 		enable("planning", "emitsPlanUpdated", "emitsTodoList", "emitsProposedPlan", "planDeltasHaveItemIds")
 		enable("turns", "exposesNativeTurnId", "supportsSteeringByInterruptRestart")
@@ -71,15 +72,46 @@ func Capabilities(driver string) map[string]any {
 		enable("streaming", "streamsToolOutput")
 		enable("approvals", "supportsApplyPatchApproval")
 		enable("context", "acceptsSystemContext", "acceptsDeveloperContext")
-	} else if driver == "pi" {
+	case "pi":
 		enable("sessions", "supportsModelSwitchInSession")
 		enable("turns", "supportsActiveSteering", "activeSteeringAcceptsAttachments")
 		enable("streaming", "streamsToolOutput", "emitsMessageCompleted")
 		caps["runtimePolicy"] = map[string]any{"enforcement": "client-boundary"}
-	} else if driver == "antigravity" {
+	case "antigravity":
 		enable("streaming", "streamsToolOutput")
 		enable("approvals", "supportsFileReadApproval")
-	} else {
+	case "grok":
+		enable("sessions", "supportsModelSwitchInSession")
+		enable("turns", "supportsActiveSteering")
+		enable("streaming", "streamsToolOutput", "emitsMessageCompleted")
+		enable("approvals", "supportsFileReadApproval")
+	case "kiro":
+		enable("sessions", "supportsModelSwitchInSession")
+		enable("turns", "supportsActiveSteering")
+		enable("streaming", "streamsToolOutput", "emitsMessageCompleted")
+		enable("approvals", "supportsFileReadApproval")
+	case "fx", "acpRegistry":
+		enable("sessions", "supportsModelSwitchInSession")
+		enable("streaming", "streamsToolOutput", "emitsMessageCompleted")
+		enable("approvals", "supportsFileReadApproval")
+	case "opencode":
+		enable("sessions", "supportsModelSwitchInSession")
+		enable("turns", "supportsActiveSteering", "activeSteeringAcceptsAttachments")
+		enable("streaming", "streamsToolOutput", "emitsMessageCompleted")
+		enable("approvals", "supportsFileReadApproval")
+		enable("planning", "emitsTodoList")
+	case "muse":
+		enable("sessions", "supportsModelSwitchInSession")
+		enable("turns", "exposesNativeTurnId", "supportsActiveSteering")
+		obj(caps["identity"])["nativeTurnIds"] = "strong"
+		enable("streaming", "streamsToolOutput", "emitsMessageCompleted")
+		enable("approvals", "supportsFileReadApproval")
+	case "cursor":
+		enable("sessions", "supportsModelSwitchInSession")
+		enable("turns", "supportsActiveSteering")
+		enable("streaming", "streamsToolOutput", "emitsMessageCompleted")
+		enable("approvals", "supportsFileReadApproval")
+	default:
 		enable("approvals", "supportsFileReadApproval")
 	}
 	return caps

@@ -71,8 +71,24 @@ esac
 	if calls("codex") != 4 || calls("claudeAgent") != 2 {
 		t.Fatalf("scoped refresh calls: codex=%d claudeAgent=%d", calls("codex"), calls("claudeAgent"))
 	}
-	if len(after) != 4 || !reflect.DeepEqual(before[:2], after[:2]) || after[2]["instanceId"] != "codex" || !reflect.DeepEqual(before[3:], after[3:]) {
-		t.Fatal("scoped refresh must preserve the other sorted snapshots")
+	if len(after) != len(before) {
+		t.Fatalf("scoped refresh changed provider count: before=%d after=%d", len(before), len(after))
+	}
+	foundCodex := false
+	for i := range before {
+		if after[i]["instanceId"] != before[i]["instanceId"] {
+			t.Fatalf("scoped refresh changed ordering at index %d: %v vs %v", i, before[i]["instanceId"], after[i]["instanceId"])
+		}
+		if after[i]["instanceId"] == "codex" {
+			foundCodex = true
+			continue
+		}
+		if !reflect.DeepEqual(before[i], after[i]) {
+			t.Fatalf("scoped refresh mutated non-target snapshot %v", after[i]["instanceId"])
+		}
+	}
+	if !foundCodex {
+		t.Fatal("scoped refresh missing codex snapshot")
 	}
 	if got := refresh(Object{"instanceId": "missing", "refreshModels": true}); !reflect.DeepEqual(got, after) {
 		t.Fatal("unknown instance changed snapshots")
