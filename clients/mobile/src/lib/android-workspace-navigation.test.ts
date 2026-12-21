@@ -1,6 +1,7 @@
 import * as NodeModule from "node:module";
 import { describe, expect, it } from "vite-plus/test";
 import {
+  androidWorkspacePluginPageOpen,
   androidWorkspaceSettingsOpen,
   androidWorkspaceTabNavigationState,
   type AndroidWorkspaceNavigationTab,
@@ -276,5 +277,22 @@ describe("Android Settings tab", () => {
     const home = router.getInitialState(options);
     const pluginPage = apply(home, StackActions.push("PluginPage"));
     expect(androidWorkspaceSettingsOpen(pluginPage)).toBe(false);
+  });
+
+  it("reports PluginPage open only when PluginPage is the topmost active route", () => {
+    const home = router.getInitialState(options);
+    expect(androidWorkspacePluginPageOpen(home)).toBe(false);
+    const settings = openTab(legacyHistory(), "settings");
+    expect(androidWorkspacePluginPageOpen(settings)).toBe(false);
+    const plugins = apply(settings, StackActions.push("SettingsPlugins"));
+    expect(androidWorkspacePluginPageOpen(plugins)).toBe(false);
+    const pluginOverSettings = apply(plugins, StackActions.push("PluginPage"));
+    expect(androidWorkspacePluginPageOpen(pluginOverSettings)).toBe(true);
+    expect(androidWorkspacePluginPageOpen(apply(pluginOverSettings, StackActions.pop()))).toBe(
+      false,
+    );
+    const pluginOverHome = apply(home, StackActions.push("PluginPage"));
+    expect(androidWorkspacePluginPageOpen(pluginOverHome)).toBe(true);
+    expect(androidWorkspacePluginPageOpen(apply(pluginOverHome, StackActions.pop()))).toBe(false);
   });
 });

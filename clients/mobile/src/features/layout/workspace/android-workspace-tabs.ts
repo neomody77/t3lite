@@ -36,3 +36,8 @@ export function androidWorkspaceSettingsOpen(state: NavigationState): boolean {
       .filter((route) => WORKSPACE_ROUTES.has(route.name) || isSettingsRoute(route.name)),
   );
 }
+
+/** True when a full-screen plugin page is the topmost active root route. */
+export function androidWorkspacePluginPageOpen(state: NavigationState): boolean {
+  return state.routes[state.index]?.name === "PluginPage";
+}

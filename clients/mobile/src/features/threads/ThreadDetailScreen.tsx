@@ -10,6 +10,9 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { AsyncResult, Atom } from "effect/reactivity";
+import { AppText as Text } from "../../components/ui/AppText";
+import { SymbolView } from "../../components/ui/AppSymbol";
+import { cn } from "../../lib/cn";
 import * as Dialog from "../../components/ui/Dialog";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import { mobilePreferencesAtom } from "../../state/preferences";
@@ -95,6 +98,7 @@ import {
   AppState,
   Keyboard,
   Platform,
+  Pressable,
   useWindowDimensions,
   View,
   type GestureResponderEvent,
@@ -213,7 +217,8 @@ import {
 import { ComposerPopoverHost } from "./ComposerPopoverHost";
 import { ThreadFeed, type ThreadFeedHistoryControls } from "./ThreadFeed";
 import { WorkspaceMutationIdProvider } from "./WorkspaceMutationIdProvider";
-import { useThreadHasSubagents } from "./ThreadAgentsSheet";
+import { SubagentStatusDot } from "./SubagentStatusDot";
+import { useThreadAgentsSummary } from "./ThreadAgentsSheet";
 import { ComposerQueuedEditBanner } from "./ComposerQueuedEdit";
 import { useThreadQueuedCount } from "./ThreadQueueControl";
 import { ThreadGuestShareBar } from "./ThreadGuestShareBar";
@@ -520,7 +525,25 @@ function ThreadDetailBody(
     ? (preferences.value.toolCallVisibility ?? "showAll")
     : "showAll";
   const queuedCount = useThreadQueuedCount(props.selectedThreadDetailRef);
-  const hasSubagents = useThreadHasSubagents(props.selectedThreadDetailRef);
+  const agentsSummary = useThreadAgentsSummary(props.selectedThreadDetailRef);
+  const hasSubagents = agentsSummary.hasSubagents;
+  const bottomAgentsLabel =
+    agentsSummary.liveCount > 0
+      ? gt("{count, plural, one {{count} active agent} other {{count} active agents}}", {
+          count: agentsSummary.liveCount,
+        })
+      : agentsSummary.totalCount > 0
+        ? gt("{count, plural, one {{count} agent} other {{count} agents}}", {
+            count: agentsSummary.totalCount,
+          })
+        : gt("Agents");
+  const handleOpenAgents = () => {
+    Keyboard.dismiss();
+    navigation.navigate("ThreadAgents", {
+      environmentId: props.environmentId,
+      threadId: props.selectedThread.id,
+    });
+  };
   const defaultComposerEditorRef = useRef<ComposerEditorHandle>(null);
   const composerEditorRef = props.draftMode?.editorRef ?? defaultComposerEditorRef;
   const isProviderSubagent = isProviderNativeSubagentThread(props.selectedThread.source);
@@ -1566,17 +1589,7 @@ function ThreadDetailBody(
                   workspaceRoot={props.threadCwd}
                   feed={props.selectedThreadFeed}
                   childThreadInputs={childThreadInputs}
-                  onOpenAgents={
-                    hasSubagents
-                      ? () => {
-                          Keyboard.dismiss();
-                          navigation.navigate("ThreadAgents", {
-                            environmentId: props.environmentId,
-                            threadId: props.selectedThread.id,
-                          });
-                        }
-                      : undefined
-                  }
+                  onOpenAgents={hasSubagents ? handleOpenAgents : undefined}
                   pendingHandoff={props.pendingHandoff}
                   statusLines={statusLines}
                   worktreeSetup={props.worktreeSetup}
@@ -1905,6 +1918,51 @@ function ThreadDetailBody(
                     ) : null}
                   </ComposerPanels>
                 </View>
+
+                {hasSubagents && !props.draftMode && !composerSlotHidden ? (
+                  <View
+                    pointerEvents="box-none"
+                    className="w-full flex-row items-center self-center px-4 pb-1.5 pt-0.5"
+                    style={{ maxWidth: contentMaxWidth }}
+                  >
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={gt("Open agents, {agents}", {
+                        agents: bottomAgentsLabel,
+                      })}
+                      accessibilityHint={gt("Opens this thread's subagents")}
+                      onPress={handleOpenAgents}
+                      hitSlop={6}
+                      className="min-h-[34px] flex-row items-center gap-1.5 rounded-full border border-border bg-glass-fallback px-3 py-1 active:opacity-70"
+                    >
+                      {agentsSummary.liveCount > 0 ? (
+                        <SubagentStatusDot tone="working" halo />
+                      ) : (
+                        <SymbolView
+                          name="robot"
+                          size={13}
+                          tintColorClassName="accent-foreground-muted"
+                        />
+                      )}
+                      <Text
+                        numberOfLines={1}
+                        className={cn(
+                          "font-t3-medium text-xs",
+                          agentsSummary.liveCount > 0
+                            ? "text-foreground"
+                            : "text-foreground-muted",
+                        )}
+                      >
+                        {bottomAgentsLabel}
+                      </Text>
+                      <SymbolView
+                        name="chevron.right"
+                        size={11}
+                        tintColorClassName="accent-foreground-muted"
+                      />
+                    </Pressable>
+                  </View>
+                ) : null}
 
                 <View style={composerSlotHidden ? { display: "none" } : undefined}>
                   {isProviderSubagent ? (

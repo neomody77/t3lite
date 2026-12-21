@@ -273,7 +273,9 @@ function AdaptiveWorkspaceLayoutContent(
   const pathname = props.pathname;
   const workspace = useWorkspaceTabs();
   // Settings and Usage occupy the workspace rather than a list/detail pair.
-  const androidSettingsOpen = useAndroidWorkspaceRoot()?.settingsOpen ?? false;
+  const androidWorkspaceRoot = useAndroidWorkspaceRoot();
+  const androidSettingsOpen = androidWorkspaceRoot?.settingsOpen ?? false;
+  const androidPluginPageOpen = androidWorkspaceRoot?.pluginPageOpen ?? false;
   const safeAreaInsets = useSafeAreaInsets();
   const workspacePage =
     Platform.OS === "android" &&
@@ -594,6 +596,9 @@ function AdaptiveWorkspaceLayoutContent(
   const projects = useProjects();
   const compactAndroidSettings =
     Platform.OS === "android" && androidSettingsOpen && !layout.usesSplitView;
+  const showCompactAndroidSettingsTabs = compactAndroidSettings && !androidPluginPageOpen;
+  const showSplitWorkspaceFloatingTabs =
+    layout.usesSplitView && workspacePage && !androidPluginPageOpen;
   // Reads the open page when pressed, so the layout context doesn't change on every navigation.
   const handleStartNewTask = () => {
     const state = rootStackState(navigation);
@@ -1051,7 +1056,7 @@ function AdaptiveWorkspaceLayoutContent(
               </RenderErrorBoundary>
             </PaneContext>
             {/* Keep the pill under the content throughout the sidebar's clipping animation. */}
-            {floatingTabsEnabled && !workspacePage ? (
+            {floatingTabsEnabled && !workspacePage && !androidPluginPageOpen ? (
               <FloatingWorkspaceTabs
                 paneWidth={layout.listPaneWidth}
                 onNewThread={handleStartNewTask}
@@ -1094,11 +1099,11 @@ function AdaptiveWorkspaceLayoutContent(
             <WorkspaceSettledContentWidthContext
               value={Platform.OS === "android" && layout.usesSplitView ? contentTargetWidth : null}
             >
-              {/* Compact Settings keeps the bottom navigation under all of its pages. */}
+              {/* Compact Settings keeps the bottom navigation under its pages, except full-screen plugins. */}
               <SafeAreaInsetsContext
                 value={
                   floatingTabsEnabled &&
-                  (compactAndroidSettings || (layout.usesSplitView && workspacePage))
+                  (showCompactAndroidSettingsTabs || showSplitWorkspaceFloatingTabs)
                     ? {
                         ...safeAreaInsets,
                         bottom:
@@ -1107,7 +1112,7 @@ function AdaptiveWorkspaceLayoutContent(
                           FLOATING_TABS.edge +
                           floatingTabs.height,
                       }
-                    : compactAndroidSettings
+                    : showCompactAndroidSettingsTabs
                       ? { ...safeAreaInsets, bottom: 0 }
                       : safeAreaInsets
                 }
@@ -1119,13 +1124,13 @@ function AdaptiveWorkspaceLayoutContent(
                 </View>
               </SafeAreaInsetsContext>
               {floatingTabsEnabled &&
-              (compactAndroidSettings || (layout.usesSplitView && workspacePage)) ? (
+              (showCompactAndroidSettingsTabs || showSplitWorkspaceFloatingTabs) ? (
                 <FloatingWorkspaceTabs
                   paneWidth={layout.usesSplitView ? (layout.listPaneWidth ?? undefined) : undefined}
-                  fillWidth={compactAndroidSettings}
+                  fillWidth={showCompactAndroidSettingsTabs}
                   onNewThread={handleStartNewTask}
                 />
-              ) : compactAndroidSettings ? (
+              ) : showCompactAndroidSettingsTabs ? (
                 <AndroidWorkspaceNavigation onNewThread={handleStartNewTask} />
               ) : null}
             </WorkspaceSettledContentWidthContext>

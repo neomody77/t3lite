@@ -51,28 +51,26 @@ describe("navigation tab order", () => {
   it("shows every real section without overflow and keeps Settings selected during editing", () => {
     // Pull requests and issues share a place, so the bar is always given one of them as hidden.
     const absent = ["issues"];
-    expect(visibleNavigationTabs(undefined, absent)).toEqual(["threads", "usage"]);
+    expect(visibleNavigationTabs(undefined, absent)).toEqual(["threads"]);
     expect(overflowNavigationTabs(undefined, absent)).toEqual([]);
     expect(selectedNavigationTab(undefined, "threads", true)).toBe("settings");
-    expect(selectedNavigationTab(undefined, "usage", false, absent)).toBe("usage");
-    expect(selectedNavigationTab(undefined, "usage", false, absent, 1)).toBe("settings");
+    expect(selectedNavigationTab(undefined, "threads", false, absent)).toBe("threads");
+    expect(selectedNavigationTab(undefined, "usage", false, absent)).toBe("settings");
+    expect(selectedNavigationTab(undefined, "threads", false, absent, 0)).toBe("settings");
   });
 
   it("removes hidden sections from navigation and restores their saved positions", () => {
-    const order = moveNavigationTab(undefined, "usage", 0);
-    const hidden = toggleNavigationTabVisibility([], "usage");
-    expect(enabledNavigationTabs(order, hidden)).toEqual(["threads"]);
-    expect(toggleNavigationTabVisibility(hidden, "usage")).toEqual([]);
-    expect(visibleNavigationTabs(order, [], 5)).toEqual(["usage", "threads"]);
-    expect(enabledNavigationTabs(undefined, ["home", "inbox", "settings"])).toEqual([
-      "threads",
-      "usage",
-    ]);
+    const order = moveNavigationTab(undefined, "threads", 2);
+    const hidden = toggleNavigationTabVisibility([], "threads");
+    expect(enabledNavigationTabs(order, hidden)).toEqual([]);
+    expect(toggleNavigationTabVisibility(hidden, "threads")).toEqual([]);
+    expect(visibleNavigationTabs(order, [], 5)).toEqual(["threads"]);
+    expect(enabledNavigationTabs(undefined, ["home", "inbox", "settings"])).toEqual(["threads"]);
   });
 
   it("falls back when the selected section is hidden, including when all are hidden", () => {
-    expect(resolveSelectedNavigationTab(undefined, ["threads"], "threads")).toBe("usage");
-    expect(resolveSelectedNavigationTab(undefined, ["threads"], "usage")).toBe("usage");
+    expect(resolveSelectedNavigationTab(undefined, [], "usage")).toBe("threads");
+    expect(resolveSelectedNavigationTab(undefined, ["threads"], "threads")).toBeUndefined();
     expect(
       resolveSelectedNavigationTab(undefined, NAVIGATION_TAB_ORDER, "threads"),
     ).toBeUndefined();

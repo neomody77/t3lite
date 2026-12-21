@@ -251,6 +251,64 @@ export function useThreadTurnSubagents(target: AgentsTarget | null): ThreadTurnS
   );
 }
 
+export interface ThreadAgentsSummary {
+  readonly hasSubagents: boolean;
+  readonly totalCount: number;
+  readonly liveCount: number;
+}
+
+export function useThreadAgentsSummary(target: AgentsTarget | null): ThreadAgentsSummary {
+  useMountThreadFamily(target, "badge");
+  const messages = useMessages();
+  const familySettled = useAtomValue(
+    target === null
+      ? NO_FAMILY_READ_ATOM
+      : threadFamilies.familyAtom(target.environmentId, target.threadId),
+    (result) => threadFamilyRead(result) === "settled",
+  );
+  const subagentsSource = useAtomValue(
+    target === null
+      ? EMPTY_SUBAGENTS_SOURCE_ATOM
+      : environmentThreadDetails.subagentsSourceAtom(target),
+  );
+  const descendantShells = useAtomValue(
+    target === null
+      ? EMPTY_DESCENDANT_SUBAGENTS_ATOM
+      : environmentThreadShells.descendantSubagentsAtom(target),
+  );
+  const pendingSubagentCount = useAtomValue(
+    target === null
+      ? EMPTY_THREAD_SHELL_ATOM
+      : environmentThreadShells.quietThreadShellAtom(target),
+    (shell) =>
+      shell?.pendingBackgroundTasks.filter((task) => task.kind === "subagent").length ?? 0,
+  );
+  if (target === null) {
+    return { hasSubagents: false, totalCount: 0, liveCount: 0 };
+  }
+  const hasAny =
+    pendingSubagentCount > 0 ||
+    hasAnyThreadSubagents({
+      currentThreadId: target.threadId,
+      projection: subagentsSource,
+      shells: descendantShells,
+      childShellsComplete: familySettled,
+    });
+  if (!hasAny) {
+    return { hasSubagents: false, totalCount: 0, liveCount: 0 };
+  }
+  const overview = deriveThreadSubagentsOverview({
+    currentThreadId: target.threadId,
+    projection: subagentsSource,
+    shells: descendantShells,
+    childShellsComplete: familySettled,
+    resolve: messages,
+  });
+  const liveCount = Math.max(overview.liveCount, pendingSubagentCount);
+  const totalCount = Math.max(overview.rows.length, liveCount);
+  return { hasSubagents: true, totalCount, liveCount };
+}
+
 export function useThreadHasSubagents(target: AgentsTarget | null): boolean {
   useMountThreadFamily(target, "badge");
   const familySettled = useAtomValue(

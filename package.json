@@ -1,6 +1,7 @@
 {
   "name": "t3lite",
   "private": true,
+  "license": "LicenseRef-MITNC-1.0",
   "type": "module",
   "scripts": {
     "prepare": "git config core.hooksPath .githooks || true; vp config --no-agent",

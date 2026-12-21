@@ -14,7 +14,9 @@ t3lite/
 │   ├── macos/                  # Thin Swift WKWebView + Go Tailcat helper macOS app
 │   └── mobile/                 # Expo React Native iOS / Android client
 ├── plugins/
-│   └── wiki/                   # Local Markdown Wiki plugin (UI + MCP + core)
+│   ├── wiki/                   # Local Markdown Wiki plugin (UI + MCP + core)
+│   ├── cron/                   # Crontab scheduler plugin (UI + MCP + runtime)
+│   └── usage/                  # Usage & provider quotas plugin (UI + MCP + runtime)
 ├── packages/
 │   ├── client-runtime/         # Shared state, multi-route & multi-Tailcat failover
 │   ├── contracts/              # Shared Effect Schema / RPC wire contracts
@@ -83,4 +85,4 @@ pnpm run security:check
 
 ## License
 
-MIT — see [`LICENSE`](LICENSE). Original upstream code copyright T3 Tools Inc. (`pingdotgg/t3code`).
+MIT + NO CLAUDE License (MITNC-1.0) (`LicenseRef-MITNC-1.0`) — see [`LICENSE`](LICENSE). Portions derived from [`pingdotgg/t3code`](https://github.com/pingdotgg/t3code), copyright T3 Tools Inc. (originally licensed under the MIT License).
