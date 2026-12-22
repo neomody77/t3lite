@@ -31,6 +31,71 @@ interface PluginRouteState {
 }
 
 const LAST_ROUTE_STORAGE_PREFIX = "t3lite:plugin-last-route:v1:";
+const HTML_CACHE_STORAGE_PREFIX = "t3lite:plugin-html-cache:v1:";
+const KV_CACHE_STORAGE_PREFIX = "t3lite:plugin-kv-cache:v1:";
+const pluginHtmlMemoryCache = new Map<string, { html: string; title: string }>();
+const pluginKvMemoryCache = new Map<string, unknown>();
+
+function readCachedPluginHtml(key: string): { key: string; html: string; title: string } | null {
+  const mem = pluginHtmlMemoryCache.get(key);
+  if (mem) return { key, html: mem.html, title: mem.title };
+  try {
+    const raw = window.localStorage.getItem(`${HTML_CACHE_STORAGE_PREFIX}${key}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    const rec = parsed as Record<string, unknown>;
+    if (typeof rec.html !== "string") return null;
+    const entry = { html: rec.html, title: typeof rec.title === "string" ? rec.title : "" };
+    pluginHtmlMemoryCache.set(key, entry);
+    return { key, ...entry };
+  } catch {
+    return null;
+  }
+}
+
+function saveCachedPluginHtml(key: string, html: string, title: string): void {
+  pluginHtmlMemoryCache.set(key, { html, title });
+  try {
+    window.localStorage.setItem(
+      `${HTML_CACHE_STORAGE_PREFIX}${key}`,
+      JSON.stringify({ html, title }),
+    );
+  } catch {
+    // Ignore storage quota or privacy mode errors.
+  }
+}
+
+function readCachedPluginKv(key: string): unknown {
+  if (pluginKvMemoryCache.has(key)) return pluginKvMemoryCache.get(key);
+  try {
+    const raw = window.localStorage.getItem(`${KV_CACHE_STORAGE_PREFIX}${key}`);
+    if (raw === null) return null;
+    const parsed = JSON.parse(raw) as unknown;
+    pluginKvMemoryCache.set(key, parsed);
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function saveCachedPluginKv(key: string, value: unknown): void {
+  if (value === undefined || value === null) {
+    pluginKvMemoryCache.delete(key);
+    try {
+      window.localStorage.removeItem(`${KV_CACHE_STORAGE_PREFIX}${key}`);
+    } catch {
+      // Ignore storage quota or privacy mode errors.
+    }
+    return;
+  }
+  pluginKvMemoryCache.set(key, value);
+  try {
+    window.localStorage.setItem(`${KV_CACHE_STORAGE_PREFIX}${key}`, JSON.stringify(value));
+  } catch {
+    // Ignore storage quota or privacy mode errors.
+  }
+}
 
 function normalizeRouteParams(raw: unknown): Record<string, string> {
   const out: Record<string, string> = {};
@@ -246,7 +311,9 @@ export function PluginPageView(props: {
     pluginThemeRef.current = pluginTheme;
   }, [pluginTheme]);
   const currentError = loadError?.key === requestKey ? loadError.message : null;
-  const html = loadedHtml?.key === requestKey ? loadedHtml.html : null;
+  const cachedHtml = requestKey && target?.plugin.enabled ? readCachedPluginHtml(requestKey) : null;
+  const html =
+    loadedHtml?.key === requestKey ? loadedHtml.html : (cachedHtml?.html ?? null);
   const hasFrame = Boolean(target && target.plugin.enabled && !currentError && html !== null);
 
   useLayoutEffect(() => {
@@ -296,9 +363,18 @@ export function PluginPageView(props: {
       if (cancelled) return;
       if (result._tag === "Success") {
         setLoadError(null);
-        setLoadedHtml({ key: requestKey, html: result.value.html, title: result.value.title });
+        saveCachedPluginHtml(requestKey, result.value.html, result.value.title);
+        setLoadedHtml((prev) =>
+          prev?.key === requestKey &&
+          prev.html === result.value.html &&
+          prev.title === result.value.title
+            ? prev
+            : { key: requestKey, html: result.value.html, title: result.value.title },
+        );
       } else if (!isAtomCommandInterrupted(result)) {
-        setLoadError({ key: requestKey, message: errorTextOf(result) });
+        if (!readCachedPluginHtml(requestKey)) {
+          setLoadError({ key: requestKey, message: errorTextOf(result) });
+        }
       }
     });
     return () => {
@@ -483,6 +559,31 @@ export function PluginPageView(props: {
               : "info";
           if (message) {
             toastManager.add({ type: tone, title: message });
+          }
+          postToFrame({
+            __t3Plugin: 1,
+            type: "hostActionResult",
+            id: msg.id,
+            result: { ok: true },
+          });
+          return;
+        }
+        if (action === "cacheGet") {
+          const cacheKey = typeof payload.key === "string" ? payload.key.trim() : "";
+          const fullKey = `${target.environmentId}:${target.plugin.id}:${cacheKey}`;
+          postToFrame({
+            __t3Plugin: 1,
+            type: "hostActionResult",
+            id: msg.id,
+            result: cacheKey ? readCachedPluginKv(fullKey) : null,
+          });
+          return;
+        }
+        if (action === "cacheSet") {
+          const cacheKey = typeof payload.key === "string" ? payload.key.trim() : "";
+          if (cacheKey) {
+            const fullKey = `${target.environmentId}:${target.plugin.id}:${cacheKey}`;
+            saveCachedPluginKv(fullKey, payload.value);
           }
           postToFrame({
             __t3Plugin: 1,

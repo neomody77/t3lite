@@ -30,6 +30,8 @@ interface PluginRouteState {
 }
 
 const lastPluginRouteByKey = new Map<string, PluginRouteState>();
+const pluginHtmlMemoryCache = new Map<string, { html: string; title: string }>();
+const pluginKvMemoryCache = new Map<string, unknown>();
 
 function normalizeRoutePath(raw: unknown): string {
   if (typeof raw !== "string") return "";
@@ -264,9 +266,18 @@ export function PluginRouteScreen({ route }: PluginRouteScreenProps) {
       if (cancelled) return;
       if (res._tag === "Success") {
         setLoadError(null);
-        setLoaded({ key: requestKey, html: res.value.html, title: res.value.title });
+        pluginHtmlMemoryCache.set(requestKey, { html: res.value.html, title: res.value.title });
+        setLoaded((prev) =>
+          prev?.key === requestKey &&
+          prev.html === res.value.html &&
+          prev.title === res.value.title
+            ? prev
+            : { key: requestKey, html: res.value.html, title: res.value.title },
+        );
       } else if (!isAtomCommandInterrupted(res)) {
-        setLoadError({ key: requestKey, message: errorTextOf(res) });
+        if (!pluginHtmlMemoryCache.has(requestKey)) {
+          setLoadError({ key: requestKey, message: errorTextOf(res) });
+        }
       }
     });
     return () => {
@@ -435,6 +446,30 @@ export function PluginRouteScreen({ route }: PluginRouteScreenProps) {
         sendToWebView({ __t3Plugin: 1, type: "hostActionResult", id: msgId, result: { ok: true } });
         return;
       }
+      if (action === "cacheGet") {
+        const cacheKey = typeof payload.key === "string" ? payload.key.trim() : "";
+        const fullKey = `${route.params.environmentId}:${target.plugin.id}:${cacheKey}`;
+        sendToWebView({
+          __t3Plugin: 1,
+          type: "hostActionResult",
+          id: msgId,
+          result: cacheKey && pluginKvMemoryCache.has(fullKey) ? pluginKvMemoryCache.get(fullKey) : null,
+        });
+        return;
+      }
+      if (action === "cacheSet") {
+        const cacheKey = typeof payload.key === "string" ? payload.key.trim() : "";
+        if (cacheKey) {
+          const fullKey = `${route.params.environmentId}:${target.plugin.id}:${cacheKey}`;
+          if (payload.value === undefined || payload.value === null) {
+            pluginKvMemoryCache.delete(fullKey);
+          } else {
+            pluginKvMemoryCache.set(fullKey, payload.value);
+          }
+        }
+        sendToWebView({ __t3Plugin: 1, type: "hostActionResult", id: msgId, result: { ok: true } });
+        return;
+      }
       if (action === "setHeader") {
         setHeaderState({ key: requestKey, header: parsePluginHeader(payload) });
         sendToWebView({ __t3Plugin: 1, type: "hostActionResult", id: msgId, result: { ok: true } });
@@ -499,7 +534,9 @@ export function PluginRouteScreen({ route }: PluginRouteScreenProps) {
       ? [{ title: gt("More actions"), icon: "ellipsis", items: overflowItems }]
       : undefined;
   const currentError = loadError?.key === requestKey ? loadError.message : null;
-  const html = loaded?.key === requestKey ? loaded.html : null;
+  const cachedHtml =
+    requestKey && target?.plugin.enabled ? pluginHtmlMemoryCache.get(requestKey) ?? null : null;
+  const html = loaded?.key === requestKey ? loaded.html : (cachedHtml?.html ?? null);
 
   return (
     <View className="flex-1 bg-screen">
