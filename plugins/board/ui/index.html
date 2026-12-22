@@ -1,0 +1,342 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Boards</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <div class="shell">
+      <header class="topbar">
+        <div class="topbar-left">
+          <div class="brand">Boards</div>
+          <nav id="board-tabs" class="board-tabs" aria-label="Boards"></nav>
+          <button id="btn-new-board" class="btn btn-sm" type="button">+ Board</button>
+        </div>
+        <div class="topbar-right">
+          <select id="select-refresh" class="input input-sm" title="Auto refresh interval" aria-label="Auto refresh interval">
+            <option value="0">Auto: Off</option>
+            <option value="5">5s</option>
+            <option value="15">15s</option>
+            <option value="30">30s</option>
+            <option value="60">60s</option>
+          </select>
+          <button id="btn-refresh" class="btn btn-sm" type="button">Refresh</button>
+          <button id="btn-automation" class="btn btn-sm" type="button">Automation</button>
+          <button id="btn-ask-agent" class="btn btn-sm" type="button">Ask Agent</button>
+          <button id="btn-new-widget" class="btn btn-sm btn-primary" type="button">+ Widget</button>
+        </div>
+      </header>
+
+      <div id="banner" class="banner hidden" role="alert"></div>
+
+      <section id="board-meta-bar" class="meta-bar hidden">
+        <div class="meta-bar-main">
+          <span id="board-title" class="board-title"></span>
+          <span id="board-desc" class="meta-text"></span>
+          <span id="board-id-chip" class="chip mono"></span>
+        </div>
+        <div class="meta-bar-actions">
+          <span id="last-updated" class="meta-text"></span>
+          <button id="btn-edit-board" class="btn-link" type="button">Edit</button>
+          <button id="btn-delete-board" class="btn-link is-danger" type="button">Delete</button>
+        </div>
+      </section>
+
+      <section id="cron-bar" class="cron-bar hidden" aria-label="Linked Crontab Jobs"></section>
+
+      <main id="board-content" class="board-content"></main>
+    </div>
+
+    <div id="chart-tooltip" class="chart-tooltip hidden"></div>
+
+    <!-- Board Create/Edit Modal -->
+    <div id="board-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="board-modal-title">
+      <div class="modal-backdrop" data-close="board-modal"></div>
+      <div class="modal-panel">
+        <div class="modal-head">
+          <h2 id="board-modal-title">New Board</h2>
+          <button class="icon-btn" type="button" data-close="board-modal" aria-label="Close">×</button>
+        </div>
+        <form id="board-form" class="modal-body">
+          <input type="hidden" id="bf-editing-id" />
+          <label class="field">
+            <span>Name</span>
+            <input id="bf-name" class="input" required placeholder="e.g. Server Monitor or Sprint Board" />
+          </label>
+          <label class="field">
+            <span>Board ID (slug, optional)</span>
+            <input id="bf-id" class="input mono" placeholder="auto-generated if empty" />
+          </label>
+          <label class="field">
+            <span>Description</span>
+            <input id="bf-desc" class="input" placeholder="Short description" />
+          </label>
+          <div class="field-row">
+            <label class="field">
+              <span>Auto-refresh (sec)</span>
+              <input id="bf-refresh" class="input mono" type="number" min="0" max="3600" value="30" />
+            </label>
+            <label class="field" id="bf-template-field">
+              <span>Template</span>
+              <select id="bf-template" class="input">
+                <option value="monitor">System Monitor</option>
+                <option value="kanban">Project Kanban</option>
+                <option value="blank">Blank</option>
+              </select>
+            </label>
+          </div>
+          <div class="modal-foot">
+            <button class="btn" type="button" data-close="board-modal">Cancel</button>
+            <button class="btn btn-primary" type="submit">Save Board</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- Widget Create/Edit Modal -->
+    <div id="widget-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="widget-modal-title">
+      <div class="modal-backdrop" data-close="widget-modal"></div>
+      <div class="modal-panel">
+        <div class="modal-head">
+          <h2 id="widget-modal-title">Add Widget</h2>
+          <button class="icon-btn" type="button" data-close="widget-modal" aria-label="Close">×</button>
+        </div>
+        <form id="widget-form" class="modal-body">
+          <input type="hidden" id="wf-editing-id" />
+          <div class="field-row">
+            <label class="field">
+              <span>Title</span>
+              <input id="wf-title" class="input" required placeholder="e.g. GPU Temp" />
+            </label>
+            <label class="field">
+              <span>Widget ID (optional)</span>
+              <input id="wf-id" class="input mono" placeholder="gpu-temp" />
+            </label>
+          </div>
+          <div class="field-row">
+            <label class="field">
+              <span>Type</span>
+              <select id="wf-type" class="input">
+                <option value="metric">Metric (KPI + Sparkline)</option>
+                <option value="timeseries">Time Series Chart</option>
+                <option value="table">Table</option>
+                <option value="status">Status List</option>
+                <option value="kanban">Kanban Columns</option>
+                <option value="markdown">Markdown Note</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Width Span</span>
+              <select id="wf-span" class="input">
+                <option value="1">1 column (half)</option>
+                <option value="2">2 columns (full)</option>
+              </select>
+            </label>
+          </div>
+          <label class="field">
+            <span>Linked Crontab Job ID (optional)</span>
+            <select id="wf-cron" class="input mono">
+              <option value="">— None —</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Initial Data JSON (optional)</span>
+            <textarea id="wf-data" class="input mono textarea" rows="5" placeholder='{"value": 0, "unit": "%", "status": "ok"}'></textarea>
+          </label>
+          <div class="modal-foot">
+            <button class="btn" type="button" data-close="widget-modal">Cancel</button>
+            <button class="btn btn-primary" type="submit">Save Widget</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- Kanban Card Modal -->
+    <div id="card-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="card-modal-title">
+      <div class="modal-backdrop" data-close="card-modal"></div>
+      <div class="modal-panel">
+        <div class="modal-head">
+          <h2 id="card-modal-title">New Card</h2>
+          <button class="icon-btn" type="button" data-close="card-modal" aria-label="Close">×</button>
+        </div>
+        <form id="card-form" class="modal-body">
+          <input type="hidden" id="cf-widget-id" />
+          <input type="hidden" id="cf-card-id" />
+          <label class="field">
+            <span>Title</span>
+            <input id="cf-title" class="input" required placeholder="Task summary" />
+          </label>
+          <div class="field-row">
+            <label class="field">
+              <span>Column</span>
+              <select id="cf-column" class="input"></select>
+            </label>
+            <label class="field">
+              <span>Priority</span>
+              <select id="cf-priority" class="input">
+                <option value="low">Low</option>
+                <option value="medium" selected>Medium</option>
+                <option value="high">High</option>
+                <option value="urgent">Urgent</option>
+              </select>
+            </label>
+          </div>
+          <label class="field">
+            <span>Description</span>
+            <textarea id="cf-desc" class="input textarea" rows="3" placeholder="Details or acceptance notes"></textarea>
+          </label>
+          <div class="field-row">
+            <label class="field">
+              <span>Tags (comma-separated)</span>
+              <input id="cf-tags" class="input" placeholder="infra, cron" />
+            </label>
+            <label class="field">
+              <span>Linked Thread ID</span>
+              <input id="cf-thread" class="input mono" placeholder="optional" />
+            </label>
+          </div>
+          <div class="modal-foot">
+            <button id="btn-delete-card" class="btn is-danger hidden" type="button">Delete</button>
+            <div class="spacer"></div>
+            <button class="btn" type="button" data-close="card-modal">Cancel</button>
+            <button class="btn btn-primary" type="submit">Save Card</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- Automation / Crontab Modal -->
+    <div id="cron-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="cron-modal-title">
+      <div class="modal-backdrop" data-close="cron-modal"></div>
+      <div class="modal-panel modal-wide">
+        <div class="modal-head">
+          <h2 id="cron-modal-title">Board Automation (Crontab)</h2>
+          <button class="icon-btn" type="button" data-close="cron-modal" aria-label="Close">×</button>
+        </div>
+        <div class="modal-body">
+          <div id="cron-unavailable" class="note hidden">
+            Crontab plugin is not enabled or host RPC bridge is unavailable. You can still update this board via MCP (<code>t3lite_board</code>) or the CLI push script.
+          </div>
+
+          <div class="sub-section">
+            <div class="sub-head">Linked Jobs</div>
+            <div id="cron-linked-list" class="flat-list"></div>
+          </div>
+
+          <div class="sub-section" id="cron-bind-section">
+            <div class="sub-head">Bind Existing Job</div>
+            <form id="cron-bind-form" class="inline-form">
+              <select id="cb-job" class="input mono"></select>
+              <select id="cb-widget" class="input mono">
+                <option value="">Whole board</option>
+              </select>
+              <button class="btn" type="submit">Bind</button>
+            </form>
+          </div>
+
+          <div class="sub-section" id="cron-create-section">
+            <div class="sub-head">Create Refresh Job</div>
+            <form id="cron-create-form" class="stack-form">
+              <div class="field-row">
+                <label class="field">
+                  <span>Job Name</span>
+                  <input id="cc-name" class="input" placeholder="[Board] Refresh" />
+                </label>
+                <label class="field">
+                  <span>Target Widget</span>
+                  <select id="cc-widget" class="input mono">
+                    <option value="">Whole board</option>
+                  </select>
+                </label>
+              </div>
+              <div class="field-row">
+                <label class="field">
+                  <span>Type</span>
+                  <select id="cc-kind" class="input">
+                    <option value="script">Script (zero LLM cost, uses cli.mjs)</option>
+                    <option value="agent">Agent (calls board_push_data via MCP)</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>Schedule</span>
+                  <input id="cc-schedule" class="input mono" value="@every 5m" required />
+                </label>
+              </div>
+              <div class="chip-row">
+                <button class="chip-btn" type="button" data-sched="@every 1m">@every 1m</button>
+                <button class="chip-btn" type="button" data-sched="@every 5m">@every 5m</button>
+                <button class="chip-btn" type="button" data-sched="*/15 * * * *">*/15 * * * *</button>
+                <button class="chip-btn" type="button" data-sched="@hourly">@hourly</button>
+                <button class="chip-btn" type="button" data-sched="@daily">@daily</button>
+              </div>
+              <label class="field" id="cc-script-field">
+                <span>Shell Command</span>
+                <textarea id="cc-command" class="input mono textarea" rows="3"></textarea>
+              </label>
+              <div id="cc-agent-fields" class="hidden stack-form">
+                <label class="field">
+                  <span>Agent Prompt</span>
+                  <textarea id="cc-prompt" class="input textarea" rows="3"></textarea>
+                </label>
+                <div class="field-row">
+                  <label class="field">
+                    <span>Project</span>
+                    <select id="cc-project" class="input"></select>
+                  </label>
+                  <label class="field">
+                    <span>Provider</span>
+                    <select id="cc-provider" class="input"></select>
+                  </label>
+                </div>
+              </div>
+              <div class="modal-foot">
+                <button class="btn" type="button" data-close="cron-modal">Close</button>
+                <button class="btn btn-primary" type="submit">Create & Bind Job</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- CLI Push Snippet Modal -->
+    <div id="cli-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="cli-modal-title">
+      <div class="modal-backdrop" data-close="cli-modal"></div>
+      <div class="modal-panel modal-wide">
+        <div class="modal-head">
+          <h2 id="cli-modal-title">Push Data via CLI / MCP</h2>
+          <button class="icon-btn" type="button" data-close="cli-modal" aria-label="Close">×</button>
+        </div>
+        <div class="modal-body">
+          <p class="meta-text">Use this command in shell scripts or Crontab script jobs, or ask an agent to call <code>board_push_data</code>.</p>
+          <pre id="cli-snippet" class="code-block"></pre>
+          <div class="modal-foot">
+            <button class="btn" type="button" data-close="cli-modal">Close</button>
+            <button id="btn-copy-cli" class="btn btn-primary" type="button">Copy Command</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Mobile Board Switcher Modal -->
+    <div id="picker-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="picker-modal-title">
+      <div class="modal-backdrop" data-close="picker-modal"></div>
+      <div class="modal-panel">
+        <div class="modal-head">
+          <h2 id="picker-modal-title">Select Board</h2>
+          <button class="icon-btn" type="button" data-close="picker-modal" aria-label="Close">×</button>
+        </div>
+        <div class="modal-body">
+          <div id="picker-list" class="flat-list"></div>
+          <div class="modal-foot">
+            <button id="btn-picker-new" class="btn btn-primary" type="button">+ New Board</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <script src="app.js"></script>
+  </body>
+</html>

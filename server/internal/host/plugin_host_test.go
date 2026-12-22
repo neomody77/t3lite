@@ -340,3 +340,120 @@ func TestPluginHostCoreV1AndCapabilities(t *testing.T) {
 		t.Fatalf("unexpected storage.delete: %d %#v", code, del)
 	}
 }
+
+func TestPluginHostCrossPluginCall(t *testing.T) {
+	base := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(base, "userdata"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writePlugin := func(id string, manifest Object, files map[string]string) {
+		dir := filepath.Join(base, "plugins", id)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := json.Marshal(manifest)
+		if err := os.WriteFile(filepath.Join(dir, "plugin.json"), raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for name, content := range files {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	writePlugin("restricted", Object{"id": "restricted", "name": "Restricted", "version": "1.0.0", "capabilities": []string{"ui.contribute"}}, nil)
+	writePlugin("caller", Object{"id": "caller", "name": "Caller", "version": "1.0.0", "capabilities": []string{"plugins.call"}}, nil)
+	writePlugin("echo", Object{
+		"id":           "echo",
+		"name":         "Echo",
+		"version":      "1.0.0",
+		"capabilities": []string{},
+		"runtime": Object{
+			"kind":       "stdio",
+			"command":    []string{"node", "server.mjs"},
+			"activation": "onDemand",
+		},
+	}, map[string]string{
+		"server.mjs": `import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on("line", (line) => {
+  const req = JSON.parse(line);
+  if (req.method === "echo.ping") {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: req.id, result: { echoed: req.params } }) + "\n");
+  } else {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: req.id, error: { code: -32601, message: "unknown" } }) + "\n");
+  }
+});
+`,
+	})
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	app, err := New(ctx, Config{
+		BaseDir:       base,
+		Cwd:           base,
+		EnvironmentID: "plugin-call-test",
+		BaseURL:       "http://fixture.invalid",
+		RPCScopes:     compat.RPCScopes(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Close()
+
+	post := func(token, method string, params Object) (int, Object) {
+		t.Helper()
+		raw, _ := json.Marshal(Object{"method": method, "params": params})
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, app.pluginHostURL, bytes.NewReader(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var out Object
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		return resp.StatusCode, out
+	}
+
+	restrictedTok := app.pluginTokenFor("restricted")
+	callerTok := app.pluginTokenFor("caller")
+
+	if code, body := post(restrictedTok, "core.plugins.call", Object{"pluginId": "echo", "method": "echo.ping"}); code != http.StatusForbidden || body["requiredCapability"] != "plugins.call" {
+		t.Fatalf("expected 403 plugins.call denial, got %d body=%#v", code, body)
+	}
+	deniedAudit := app.Plugins.QueryAudit(plugins.AuditQuery{PluginID: "restricted", Channel: "host", Status: "denied", Limit: 5})
+	if len(deniedAudit.Records) != 1 {
+		t.Fatalf("expected 1 denied audit record for restricted, got %+v", deniedAudit.Records)
+	}
+
+	if code, listRes := post(callerTok, "core.plugins.list", Object{}); code != http.StatusOK || len(orchestration.Arr(listRes["plugins"])) < 3 {
+		t.Fatalf("unexpected core.plugins.list: %d %#v", code, listRes)
+	}
+
+	if code, selfRes := post(callerTok, "core.plugins.call", Object{"pluginId": "caller", "method": "caller.loop"}); code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on self-call, got %d body=%#v", code, selfRes)
+	}
+
+	code, callRes := post(callerTok, "core.plugins.call", Object{
+		"pluginId": "echo",
+		"method":   "echo.ping",
+		"params":   Object{"msg": "hi"},
+	})
+	if code != http.StatusOK {
+		t.Fatalf("expected 200 from core.plugins.call, got %d body=%#v", code, callRes)
+	}
+	echoed := orchestration.Obj(callRes["echoed"])
+	if orchestration.Text(echoed["msg"]) != "hi" {
+		t.Fatalf("unexpected echoed payload: %#v", callRes)
+	}
+
+	rpcAudit := app.Plugins.QueryAudit(plugins.AuditQuery{PluginID: "echo", Channel: "rpc", Limit: 5})
+	if len(rpcAudit.Records) != 1 || rpcAudit.Records[0].ActorType != "plugin" || rpcAudit.Records[0].ActorID != "caller" {
+		t.Fatalf("expected rpc audit actor plugin/caller, got %+v", rpcAudit.Records)
+	}
+}

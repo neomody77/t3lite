@@ -29,7 +29,7 @@ Enforcement rules:
 
 ## Core Capability Namespaces (`Host API v1`)
 
-Seven standardized namespaces cover current and foreseeable plugin use cases:
+Eight standardized namespaces cover current and foreseeable plugin use cases:
 
 | Capability | Methods / Contract | Primary Consumers |
 | --- | --- | --- |
@@ -38,6 +38,7 @@ Seven standardized namespaces cover current and foreseeable plugin use cases:
 | `threads.write` | `core.threads.create` (optional `initialPrompt`), `core.threads.sendMessage`, `core.threads.stop` | `cron`, webhook/bot triggers, workflows |
 | `telemetry.read` | `core.telemetry.queryUsageRecords`, `core.telemetry.getPricingCatalog` (raw normalized usage records + baseline rates; plugins compute rollups/buckets/cost) | `usage`, budget alerts, billing exports |
 | `storage.kv` | Plugin-scoped atomic KV store under `userdata/plugins/<pluginId>/` (`get`, `set`, `delete`, `list`) | `cron`, `usage`, stateful plugins |
+| `plugins.call` | `core.plugins.list`, `core.plugins.call({ pluginId, method, params })` (self-call & cycle guarded, 30s timeout, audited as `actorType: "plugin"`) | `board`, workflow/automation compositions |
 | `events.subscribe` | Core lifecycle events (`thread.completed`, `thread.failed`, `run.finished`, `project.changed`, `provider.statusChanged`, `settings.changed`) via stdio notification or cursor pull | automations, notifications, live dashboards |
 | `ui.contribute` | Declarative `plugin.json` extension points: `sidebarPages` (live), plus planned `composerMentions` (replacing hardcoded wiki `@` search), `threadActions`, `settingsSections` | `wiki`, `usage`, `cron`, future UI extensions |
 

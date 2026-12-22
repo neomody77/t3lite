@@ -1,0 +1,51 @@
+{
+  "id": "board",
+  "name": "Boards",
+  "version": "0.1.0",
+  "description": "Composable monitoring dashboards and Kanban boards with MCP, CLI, and Crontab integration.",
+  "capabilities": ["workspace.read", "plugins.call", "ui.contribute"],
+  "agentInstructions": "Use the t3lite_board MCP tools (board_list, board_get, board_upsert, board_delete, board_upsert_widget, board_delete_widget, board_push_data, board_upsert_card, board_move_card, board_delete_card) to create and update dashboards and Kanban boards. Supported widget types: 'metric', 'timeseries', 'table', 'status', 'kanban', 'markdown'. Call board_list first to avoid duplicate boards. To keep a board automatically updated from a Crontab job (via t3lite_cron): use kind='script' invoking `node ~/.local/share/t3lite/plugins/board/cli.mjs push <boardId> <widgetId> ...` (zero LLM cost), or kind='agent' with a prompt that fetches data and calls board_push_data.",
+  "contributes": {
+    "sidebarPages": [
+      {
+        "id": "board",
+        "title": "Boards",
+        "icon": "layout-dashboard",
+        "entry": "ui/index.html",
+        "order": 15
+      }
+    ]
+  },
+  "runtime": {
+    "kind": "stdio",
+    "command": ["node", "server.mjs"],
+    "activation": "onDemand"
+  },
+  "mcp": {
+    "serverName": "t3lite_board",
+    "command": ["node", "mcp.mjs"]
+  },
+  "settingsSchema": [
+    {
+      "key": "dataDir",
+      "label": "Data directory",
+      "description": "Local folder storing boards.json (default: ~/.local/share/t3lite/board).",
+      "type": "string",
+      "placeholder": "~/.local/share/t3lite/board"
+    },
+    {
+      "key": "maxHistoryPoints",
+      "label": "Max history points",
+      "description": "Maximum rolling data points stored per metric sparkline or timeseries (default: 200).",
+      "type": "string",
+      "default": "200"
+    },
+    {
+      "key": "defaultRefreshSec",
+      "label": "Default auto-refresh (seconds)",
+      "description": "Default UI auto-refresh interval in seconds; 0 disables auto-refresh (default: 30).",
+      "type": "string",
+      "default": "30"
+    }
+  ]
+}

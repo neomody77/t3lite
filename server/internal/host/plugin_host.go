@@ -42,6 +42,8 @@ func pluginMethodCapability(method string) string {
 		return "telemetry.read"
 	case "core.storage.get", "core.storage.set", "core.storage.delete", "core.storage.list":
 		return "storage.kv"
+	case "core.plugins.list", "core.plugins.call":
+		return "plugins.call"
 	default:
 		return ""
 	}
@@ -233,6 +235,10 @@ func (s *Server) callInternalPluginMethod(ctx context.Context, pluginID, method 
 		return s.pluginCoreStorageDelete(pluginID, args)
 	case "core.storage.list":
 		return s.pluginCoreStorageList(pluginID, args)
+	case "core.plugins.list":
+		return s.pluginCoreListPlugins()
+	case "core.plugins.call":
+		return s.pluginCoreCallPlugin(ctx, pluginID, args)
 
 	// Deprecated legacy aliases (host.*)
 	case "host.listProjects":
@@ -1094,4 +1100,125 @@ func (s *Server) pluginHostGetThreadStatus(ctx context.Context, args Object) (Ob
 		"lastAssistantMessage": lastAssistant,
 		"completedAt":          completedAt,
 	}, nil
+}
+
+func (s *Server) pluginCoreListPlugins() (Object, error) {
+	if s.Plugins == nil {
+		return Object{"plugins": []Object{}}, nil
+	}
+	summaries := s.Plugins.List()
+	items := make([]Object, 0, len(summaries))
+	for _, p := range summaries {
+		items = append(items, Object{
+			"id":            p.ID,
+			"name":          p.Name,
+			"version":       p.Version,
+			"description":   p.Description,
+			"enabled":       p.Enabled,
+			"status":        p.Status,
+			"capabilities":  p.Capabilities,
+			"sidebarPages":  p.SidebarPages,
+			"mcpServerName": p.MCPServerName,
+		})
+	}
+	return Object{"plugins": items}, nil
+}
+
+func (s *Server) pluginCallCreatesCycle(caller, target string) bool {
+	if caller == "" || target == "" {
+		return false
+	}
+	if caller == target {
+		return true
+	}
+	visited := map[string]bool{target: true}
+	queue := []string{target}
+	for len(queue) > 0 {
+		curr := queue[0]
+		queue = queue[1:]
+		for next, count := range s.pluginCallEdges[curr] {
+			if count <= 0 {
+				continue
+			}
+			if next == caller {
+				return true
+			}
+			if !visited[next] {
+				visited[next] = true
+				queue = append(queue, next)
+			}
+		}
+	}
+	return false
+}
+
+func (s *Server) pluginCoreCallPlugin(ctx context.Context, callerPluginID string, args Object) (any, error) {
+	if s.Plugins == nil {
+		return nil, errors.New("plugin service unavailable")
+	}
+	targetPluginID := strings.TrimSpace(orchestration.Text(args["pluginId"]))
+	if targetPluginID == "" || !hostPluginIDPattern.MatchString(targetPluginID) {
+		return nil, errors.New("valid pluginId is required")
+	}
+	method := strings.TrimSpace(orchestration.Text(args["method"]))
+	if method == "" {
+		return nil, errors.New("method is required")
+	}
+	caller := strings.TrimSpace(callerPluginID)
+	if caller != "" && targetPluginID == caller {
+		return nil, fmt.Errorf("plugin %q cannot call itself via core.plugins.call", caller)
+	}
+	if caller != "" {
+		s.pluginCallMu.Lock()
+		if s.pluginCallEdges == nil {
+			s.pluginCallEdges = map[string]map[string]int{}
+		}
+		if s.pluginCallCreatesCycle(caller, targetPluginID) {
+			s.pluginCallMu.Unlock()
+			return nil, errors.New("cyclic plugin call detected")
+		}
+		if s.pluginCallEdges[caller] == nil {
+			s.pluginCallEdges[caller] = map[string]int{}
+		}
+		s.pluginCallEdges[caller][targetPluginID]++
+		s.pluginCallMu.Unlock()
+		defer func() {
+			s.pluginCallMu.Lock()
+			if m := s.pluginCallEdges[caller]; m != nil {
+				m[targetPluginID]--
+				if m[targetPluginID] <= 0 {
+					delete(m, targetPluginID)
+				}
+				if len(m) == 0 {
+					delete(s.pluginCallEdges, caller)
+				}
+			}
+			s.pluginCallMu.Unlock()
+		}()
+	}
+
+	params := args["params"]
+	if params == nil {
+		params = Object{}
+	}
+	callCtx := ctx
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		callCtx, cancel = context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+	} else {
+		var cancel context.CancelFunc
+		callCtx, cancel = context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+	}
+	actorID := caller
+	if actorID == "" {
+		actorID = "internal"
+	}
+	callCtx = plugins.WithAuditActor(callCtx, plugins.AuditActor{
+		Type:  "plugin",
+		ID:    actorID,
+		Label: actorID,
+	})
+	return s.Plugins.Call(callCtx, targetPluginID, method, params)
 }

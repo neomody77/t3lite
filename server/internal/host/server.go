@@ -76,6 +76,8 @@ type Server struct {
 	pluginAuditURL  string
 	pluginHostToken string
 	pluginKVmu      sync.Mutex
+	pluginCallMu    sync.Mutex
+	pluginCallEdges map[string]map[string]int
 	mcpMu           sync.Mutex
 	mcpTokens       map[string]mcpRunScope
 	handler    http.Handler

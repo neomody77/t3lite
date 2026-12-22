@@ -150,6 +150,9 @@ func (s *Service) tokenForPlugin(pluginID string) string {
 }
 
 func (s *Service) actorFromContext(ctx context.Context) AuditActor {
+	if actor, ok := AuditActorFromContext(ctx); ok {
+		return actor
+	}
 	if s.resolveActor != nil {
 		actor := s.resolveActor(ctx)
 		if strings.TrimSpace(actor.Type) != "" {

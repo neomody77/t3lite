@@ -36,6 +36,12 @@ function resolveMobilePluginIcon(icon?: string) {
     case "clock":
     case "timer":
       return "clock" as const;
+    case "layout-dashboard":
+    case "dashboard":
+    case "board":
+    case "kanban":
+    case "columns":
+      return "square.split.2x1" as const;
     case "terminal":
       return "terminal" as const;
     default:

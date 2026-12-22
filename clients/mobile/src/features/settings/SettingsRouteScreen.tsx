@@ -240,6 +240,12 @@ function resolveMobilePluginIcon(icon?: string): SettingsListRow["icon"] {
     case "clock":
     case "timer":
       return "clock";
+    case "layout-dashboard":
+    case "dashboard":
+    case "board":
+    case "kanban":
+    case "columns":
+      return "square.split.2x1";
     case "terminal":
       return "terminal";
     default:

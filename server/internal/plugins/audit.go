@@ -2,6 +2,7 @@ package plugins
 
 import (
 	"bufio"
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -46,6 +47,23 @@ type AuditActor struct {
 	ID       string `json:"id,omitempty"`
 	Label    string `json:"label,omitempty"`
 	ClientIP string `json:"clientIp,omitempty"`
+}
+
+type auditActorContextKey struct{}
+
+func WithAuditActor(ctx context.Context, actor AuditActor) context.Context {
+	return context.WithValue(ctx, auditActorContextKey{}, actor)
+}
+
+func AuditActorFromContext(ctx context.Context) (AuditActor, bool) {
+	if ctx == nil {
+		return AuditActor{}, false
+	}
+	actor, ok := ctx.Value(auditActorContextKey{}).(AuditActor)
+	if !ok || strings.TrimSpace(actor.Type) == "" {
+		return AuditActor{}, false
+	}
+	return actor, true
 }
 
 type AuditRecord struct {
