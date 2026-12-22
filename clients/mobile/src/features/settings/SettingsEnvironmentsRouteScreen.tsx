@@ -6,10 +6,12 @@ import { managedRelaySessionAtom } from "@t3tools/client-runtime/relay";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { useRef, useState } from "react";
 import { RefreshControl } from "../../components/ui/RefreshControl";
+import { View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { SettingsScreen } from "./components/SettingsScreen";
 import { BackgroundConnectionSection } from "./components/BackgroundConnectionSection";
+import { ServerSettingsSections } from "./SettingsServerControlsRouteScreen";
 import { CloudEnvironmentRows } from "../connection/CloudEnvironmentRows";
 import { LocalEnvironmentList } from "../connection/LocalEnvironmentList";
 import { splitEnvironmentSections } from "../connection/environmentSections";
@@ -156,6 +158,9 @@ export function SettingsEnvironmentsRouteScreen() {
               }
             : {})}
         />
+        <View className="mt-6 gap-6">
+          <ServerSettingsSections page="maintenance" embedded />
+        </View>
       </ScrollView>
     </SettingsScreen>
   );

@@ -246,11 +246,12 @@ export function SettingsEnvironmentMaintenanceRouteScreen() {
   return <ServerSettingsDetail page="maintenance" />;
 }
 
-function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
+export function ServerSettingsSections(props: {
+  readonly page: SettingsPage;
+  readonly embedded?: boolean;
+}) {
   const gt = useGT();
   const m = useMessages();
-  const environmentMenu = useSettingsEnvironmentMenu();
-  const insets = useSafeAreaInsets();
   const navigation = useNavigation();
   const { selectedTargets, projectGroups, selectedProjectKey } = useSettingsEnvironmentFilter();
   const selectedProject = projectGroups.find((group) => group.key === selectedProjectKey);
@@ -356,22 +357,19 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
         key as (typeof PROJECT_SCOPED_SERVER_SETTING_KEYS)[number],
       ));
 
+  if (props.embedded && (!hasConnectedSelection || reference === null)) {
+    return null;
+  }
+
   return (
-    <SettingsScreen title={m(PAGE_TITLES[props.page])} menus={[environmentMenu]}>
-      <ScrollView
-        contentInsetAdjustmentBehavior="automatic"
-        showsVerticalScrollIndicator={false}
-        className="flex-1"
-        contentContainerClassName="gap-6 px-5 pt-4"
-        contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 18 }}
-      >
-        {!hasConnectedSelection || reference === null ? (
-          <Text className="px-2 text-base text-foreground-muted">
-            {projectSelected
-              ? gt("Select a project with a checkout on a connected environment.")
-              : gt("Use the filter above to select a connected environment.")}
-          </Text>
-        ) : (
+    <>
+      {!hasConnectedSelection || reference === null ? (
+        <Text className="px-2 text-base text-foreground-muted">
+          {projectSelected
+            ? gt("Select a project with a checkout on a connected environment.")
+            : gt("Use the filter above to select a connected environment.")}
+        </Text>
+      ) : (
           <>
             <ManagedPolicyNotice targets={targets} />
             {projectSelected ? (
@@ -603,7 +601,7 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
                     )}
                   />
                 ) : null}
-                {!projectSelected ? (
+                {!projectSelected && !props.embedded ? (
                   <SettingsSection title={gt("Manage environments")}>
                     {selectedTargets.map((target) => (
                       <SettingsRow
@@ -671,6 +669,24 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
             ) : null}
           </>
         )}
+    </>
+  );
+}
+
+function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
+  const m = useMessages();
+  const environmentMenu = useSettingsEnvironmentMenu();
+  const insets = useSafeAreaInsets();
+  return (
+    <SettingsScreen title={m(PAGE_TITLES[props.page])} menus={[environmentMenu]}>
+      <ScrollView
+        contentInsetAdjustmentBehavior="automatic"
+        showsVerticalScrollIndicator={false}
+        className="flex-1"
+        contentContainerClassName="gap-6 px-5 pt-4"
+        contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 18 }}
+      >
+        <ServerSettingsSections page={props.page} />
       </ScrollView>
     </SettingsScreen>
   );

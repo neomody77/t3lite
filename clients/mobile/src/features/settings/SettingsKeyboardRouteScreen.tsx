@@ -41,16 +41,43 @@ const ENTER_BEHAVIOR_OPTIONS: ReadonlyArray<{
   },
 ];
 
-export function SettingsKeyboardRouteScreen() {
+export function KeyboardSettingsSection() {
   const gt = useGT();
   const m = useMessages();
-  const insets = useSafeAreaInsets();
   const preferencesResult = useAtomValue(mobilePreferencesAtom);
   const savePreferences = useAtomCommand(saveMobilePreferences);
   const preferencesReady = AsyncResult.isSuccess(preferencesResult) && !preferencesResult.waiting;
   const selectedBehavior = AsyncResult.isSuccess(preferencesResult)
     ? (preferencesResult.value.composerEnterBehavior ?? DEFAULT_COMPOSER_ENTER_BEHAVIOR)
     : null;
+
+  return (
+    <>
+      <SettingsSection title={gt("Return key")}>
+        {ENTER_BEHAVIOR_OPTIONS.map((option, index) => (
+          <SettingsChoiceRow
+            key={option.behavior}
+            label={m(option.label)}
+            description={m(option.description)}
+            selected={selectedBehavior === option.behavior}
+            separated={index > 0}
+            disabled={!preferencesReady}
+            onPress={() => {
+              void savePreferences({ composerEnterBehavior: option.behavior });
+            }}
+          />
+        ))}
+      </SettingsSection>
+      <Text className="px-2 text-sm text-foreground-muted">
+        <T>Applies to the composer when a hardware keyboard is connected.</T>
+      </Text>
+    </>
+  );
+}
+
+export function SettingsKeyboardRouteScreen() {
+  const gt = useGT();
+  const insets = useSafeAreaInsets();
 
   return (
     <SettingsScreen title={gt("Keyboard")}>
@@ -61,24 +88,7 @@ export function SettingsKeyboardRouteScreen() {
         contentContainerClassName="gap-3 px-5 pt-4"
         contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 18 }}
       >
-        <SettingsSection title={gt("Return key")}>
-          {ENTER_BEHAVIOR_OPTIONS.map((option, index) => (
-            <SettingsChoiceRow
-              key={option.behavior}
-              label={m(option.label)}
-              description={m(option.description)}
-              selected={selectedBehavior === option.behavior}
-              separated={index > 0}
-              disabled={!preferencesReady}
-              onPress={() => {
-                void savePreferences({ composerEnterBehavior: option.behavior });
-              }}
-            />
-          ))}
-        </SettingsSection>
-        <Text className="px-2 text-sm text-foreground-muted">
-          <T>Applies to the composer when a hardware keyboard is connected.</T>
-        </Text>
+        <KeyboardSettingsSection />
       </ScrollView>
     </SettingsScreen>
   );

@@ -424,3 +424,91 @@ func (s *Service) usageSummary(ctx context.Context, p Object) (Object, error) {
 	}
 	return result, nil
 }
+
+// QueryUsageRecords exposes normalized usage records for plugin-side aggregation.
+func (s *Service) QueryUsageRecords(ctx context.Context, p Object) (Object, error) {
+	records, malformed, err := s.usageRecords(ctx)
+	if err != nil {
+		return nil, usageError("scanFailed", err.Error())
+	}
+	var hasSince, hasUntil bool
+	var sinceMs, untilMs float64
+	if p["sinceMs"] != nil {
+		sinceMs = number(p["sinceMs"])
+		hasSince = true
+	}
+	if p["untilMs"] != nil {
+		untilMs = number(p["untilMs"])
+		hasUntil = true
+	}
+	providerFilter := strings.TrimSpace(text(p["provider"]))
+	limit := 50000
+	if p["limit"] != nil {
+		if n := int(number(p["limit"])); n > 0 {
+			limit = n
+		}
+	}
+	if limit > 100000 {
+		limit = 100000
+	}
+	offset := 0
+	if p["offset"] != nil {
+		if n := int(number(p["offset"])); n > 0 {
+			offset = n
+		}
+	}
+	matched := make([]Object, 0, len(records))
+	for _, r := range records {
+		if r == nil {
+			continue
+		}
+		ts := number(r["timestampMs"])
+		if hasSince && ts < sinceMs {
+			continue
+		}
+		if hasUntil && ts >= untilMs {
+			continue
+		}
+		if providerFilter != "" && text(r["provider"]) != providerFilter {
+			continue
+		}
+		matched = append(matched, r)
+	}
+	total := len(matched)
+	if offset > total {
+		offset = total
+	}
+	end := offset + limit
+	if end > total {
+		end = total
+	}
+	hostID := text(s.config.Environment["environmentId"])
+	if hostID == "" {
+		hostID = "isolated-go-server"
+	}
+	return Object{
+		"readAt":           now(),
+		"records":          matched[offset:end],
+		"total":            total,
+		"malformedRecords": malformed,
+		"hasMore":          end < total,
+		"hostId":           hostID,
+		"dataDir":          filepath.Join(s.config.BaseDir, "userdata"),
+	}, nil
+}
+
+// PricingCatalog returns baseline model pricing rates, optionally refreshing them first.
+func (s *Service) PricingCatalog(ctx context.Context, refresh bool) Object {
+	var refreshed Object
+	if refresh {
+		refreshed = s.refreshRates(ctx)
+	}
+	rates, pricing := s.loadRates()
+	if refresh && text(refreshed["status"]) == "fresh" {
+		pricing = refreshed
+	}
+	return Object{
+		"pricing": pricing,
+		"rates":   rates,
+	}
+}

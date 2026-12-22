@@ -424,6 +424,200 @@ export function applyOverridesAndAggregate(summary, overrides = {}, providerFilt
   };
 }
 
+function formatHourInZone(date, timeZone) {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(date);
+  const get = (type) => parts.find((p) => p.type === type)?.value || "";
+  return `${get("year")}-${get("month")}-${get("day")}T${get("hour")}:00`;
+}
+
+function zonedDayStartMs(dayStr, timeZone) {
+  const [y, m, d] = dayStr.split("-").map(Number);
+  const guess = Date.UTC(y, m - 1, d, 0, 0, 0, 0);
+  const dtf = new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+  });
+  const asUtc = (ms) => {
+    const parts = dtf.formatToParts(new Date(ms));
+    const get = (type) => Number(parts.find((p) => p.type === type)?.value || 0);
+    return Date.UTC(get("year"), get("month") - 1, get("day"), get("hour"), get("minute"), get("second"));
+  };
+  let offset = asUtc(guess) - guess;
+  let result = guess - offset;
+  const secondOffset = asUtc(result) - result;
+  if (secondOffset !== offset) {
+    result = guess - secondOffset;
+  }
+  return result;
+}
+
+function addDaysToDayString(dayStr, delta) {
+  const [y, m, d] = dayStr.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + delta));
+  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}-${String(dt.getUTCDate()).padStart(2, "0")}`;
+}
+
+export function buildSummaryFromRecords(recordsRes, catalogRes, win) {
+  const startedMs = Date.now();
+  const records = Array.isArray(recordsRes?.records) ? recordsRes.records : [];
+  const rates = catalogRes?.rates && typeof catalogRes.rates === "object" ? catalogRes.rates : {};
+  const pricing = catalogRes?.pricing || { status: "unavailable", knownModels: 0 };
+  const malformed = num(recordsRes?.malformedRecords);
+  const hostId = String(recordsRes?.hostId || "isolated-go-server");
+  const resolvedHomePath = String(recordsRes?.dataDir || "");
+  const hourly = win.resolution === "hour";
+
+  const buckets = new Map();
+  const bucketSessions = new Map();
+  const sourceSessions = new Map();
+  const seenProviders = new Set();
+
+  for (const r of records) {
+    if (!r || typeof r !== "object") continue;
+    const provider = String(r.provider || "").trim();
+    const model = String(r.model || "").trim();
+    if (!provider || !model) continue;
+    const tsMs = num(r.timestampMs);
+    if (!Number.isFinite(tsMs) || tsMs <= 0) continue;
+    const dt = new Date(tsMs);
+    const day = formatDayInZone(dt, win.timeZone);
+    const hourStart = hourly ? formatHourInZone(dt, win.timeZone) : "";
+    const session = String(r.sessionId || "");
+    seenProviders.add(provider);
+    if (session) {
+      if (!sourceSessions.has(provider)) sourceSessions.set(provider, new Set());
+      sourceSessions.get(provider).add(session);
+    }
+
+    const key = `${day}\0${hourStart}\0${provider}\0${model}`;
+    let b = buckets.get(key);
+    if (!b) {
+      b = {
+        day,
+        provider,
+        model,
+        totals: {
+          uncachedInputTokens: 0,
+          cachedInputTokens: 0,
+          cacheCreationTokens: 0,
+          outputTokens: 0,
+          reasoningTokens: 0,
+        },
+        costUsd: 0,
+        cacheSavingsUsd: 0,
+        costSource: "unpriced",
+        records: 0,
+        unpricedRecords: 0,
+        unpricedTokens: 0,
+        sessions: 0,
+      };
+      if (hourly) b.hourStart = hourStart;
+      if (r.sourcePath) b.sourcePath = String(r.sourcePath);
+      buckets.set(key, b);
+      bucketSessions.set(key, new Set());
+    }
+    if (session) bucketSessions.get(key).add(session);
+    b.records += 1;
+    b.sessions = bucketSessions.get(key).size;
+
+    const totals = r.totals && typeof r.totals === "object" ? r.totals : {};
+    let sum = 0;
+    for (const field of [
+      "uncachedInputTokens",
+      "cachedInputTokens",
+      "cacheCreationTokens",
+      "outputTokens",
+      "reasoningTokens",
+    ]) {
+      const n = Math.max(0, num(totals[field]));
+      b.totals[field] += n;
+      if (field !== "reasoningTokens") sum += n;
+    }
+
+    let rate = rates[model] || rates[`${provider}/${model}`] || null;
+    const speed = String(r.speed || "");
+    if (speed && speed !== "standard") rate = null;
+    if (rate && typeof rate === "object") {
+      for (const rk of Object.keys(rate)) {
+        if (rk.startsWith("input_cost_per_token_above_")) {
+          rate = null;
+          break;
+        }
+      }
+    }
+
+    let cost = 0;
+    if (r.reportedCostUsd !== undefined && r.reportedCostUsd !== null) {
+      cost = num(r.reportedCostUsd);
+      b.costSource = "providerReported";
+    } else if (rate && typeof rate === "object") {
+      const input = num(rate.input_cost_per_token);
+      const output = num(rate.output_cost_per_token);
+      const read =
+        rate.cache_read_input_token_cost !== undefined && rate.cache_read_input_token_cost !== null
+          ? num(rate.cache_read_input_token_cost)
+          : input;
+      const write =
+        rate.cache_creation_input_token_cost !== undefined &&
+        rate.cache_creation_input_token_cost !== null
+          ? num(rate.cache_creation_input_token_cost)
+          : input;
+      const uncachedIn = Math.max(0, num(totals.uncachedInputTokens));
+      const cachedIn = Math.max(0, num(totals.cachedInputTokens));
+      const cacheCreate = Math.max(0, num(totals.cacheCreationTokens));
+      const outTok = Math.max(0, num(totals.outputTokens));
+      cost = uncachedIn * input + cachedIn * read + cacheCreate * write + outTok * output;
+      b.cacheSavingsUsd += Math.max(0, cachedIn * (input - read));
+      if (b.costSource !== "providerReported") b.costSource = "modelPriced";
+    } else {
+      b.unpricedRecords += 1;
+      b.unpricedTokens += sum;
+    }
+    b.costUsd += cost;
+  }
+
+  const bucketList = [...buckets.values()].sort((a, b) => {
+    const ka = `${a.day}|${a.provider}|${a.model}|${a.hourStart || ""}`;
+    const kb = `${b.day}|${b.provider}|${b.model}|${b.hourStart || ""}`;
+    return ka.localeCompare(kb);
+  });
+  const sources = [...seenProviders].sort().map((provider) => ({
+    fingerprint: { hostId, provider, resolvedHomePath, volumeId: "" },
+    status: "partial",
+    scannedFiles: 0,
+    skippedFiles: 0,
+    malformedRecords: malformed,
+    distinctSessions: sourceSessions.get(provider)?.size || 0,
+    message:
+      "Only usage archived in this server's BaseDir is included; native provider homes were not scanned.",
+  }));
+
+  return {
+    contractVersion: 6,
+    readAt: recordsRes?.readAt || new Date().toISOString(),
+    timeZone: win.timeZone,
+    sinceDay: win.sinceDay,
+    untilDay: win.untilDay,
+    buckets: bucketList,
+    sources,
+    pricing,
+    scanDurationMs: Date.now() - startedMs,
+  };
+}
+
 export async function getOverview(params = {}, settings = getSettings()) {
   const win = computeWindow({
     period: params.period || settings.defaultPeriod,
@@ -431,16 +625,18 @@ export async function getOverview(params = {}, settings = getSettings()) {
     untilDay: params.untilDay,
     timeZone: params.timeZone || settings.defaultTimezone,
   });
-  const payload = {
-    timeZone: win.timeZone,
-    sinceDay: win.sinceDay,
-    untilDay: win.untilDay,
-    resolution: win.resolution,
-  };
-  if (win.sinceTime) payload.sinceTime = win.sinceTime;
-  if (win.untilTime) payload.untilTime = win.untilTime;
+  const sinceMs = win.sinceTime
+    ? Date.parse(win.sinceTime)
+    : zonedDayStartMs(win.sinceDay, win.timeZone);
+  const untilMs = win.untilTime
+    ? Date.parse(win.untilTime)
+    : zonedDayStartMs(addDaysToDayString(win.untilDay, 1), win.timeZone);
 
-  const summary = await callHost("host.getUsageSummary", payload);
+  const [recordsRes, catalogRes] = await Promise.all([
+    callHost("core.telemetry.queryUsageRecords", { sinceMs, untilMs }),
+    callHost("core.telemetry.getPricingCatalog", { refresh: false }),
+  ]);
+  const summary = buildSummaryFromRecords(recordsRes, catalogRes, win);
   const overrides = getOverrides(settings);
   const agg = applyOverridesAndAggregate(summary, overrides, params.provider || "");
   return {
@@ -456,9 +652,25 @@ export async function getOverview(params = {}, settings = getSettings()) {
 }
 
 export async function getLimits(params = {}) {
-  return callHost("host.getProviderLimits", { refresh: Boolean(params.refresh) });
+  const res = await callHost("core.workspace.listProviders", {
+    includeLimits: true,
+    refreshLimits: Boolean(params.refresh),
+  });
+  return {
+    checkedAt: res?.checkedAt || new Date().toISOString(),
+    providers: Array.isArray(res?.providers)
+      ? res.providers.map((p) => ({
+          instanceId: p.instanceId,
+          driver: p.driver,
+          displayName: p.displayName,
+          status: p.status,
+          usageLimits: p.usageLimits,
+        }))
+      : [],
+  };
 }
 
 export async function refreshRates() {
-  return callHost("host.refreshUsageRates", {});
+  const res = await callHost("core.telemetry.getPricingCatalog", { refresh: true });
+  return res?.pricing || { status: "unavailable", knownModels: 0 };
 }

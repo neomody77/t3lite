@@ -305,3 +305,40 @@ rl.on("line", (line) => {
 	}
 	svc.Close()
 }
+
+func TestManifestCapabilitiesNormalizationAndLookup(t *testing.T) {
+	base := t.TempDir()
+	root := filepath.Join(base, "plugins")
+	dir := filepath.Join(root, "capdemo")
+	writeFile(t, filepath.Join(dir, "plugin.json"), `{"id":"capdemo","name":"CapDemo","version":"1.0.0","capabilities":[" Workspace.Read ","telemetry.read","workspace.read",""]}`)
+
+	svc, err := New(Config{
+		BaseDir:  base,
+		Roots:    []string{root},
+		Settings: &memorySettings{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+
+	list := svc.List()
+	if len(list) != 1 {
+		t.Fatalf("expected 1 plugin, got %d", len(list))
+	}
+	if len(list[0].Capabilities) != 2 || list[0].Capabilities[0] != "telemetry.read" || list[0].Capabilities[1] != "workspace.read" {
+		t.Fatalf("unexpected normalized capabilities: %+v", list[0].Capabilities)
+	}
+	if allowed, known := svc.HasCapability("capdemo", "workspace.read"); !known || !allowed {
+		t.Fatalf("expected workspace.read allowed, got allowed=%v known=%v", allowed, known)
+	}
+	if allowed, known := svc.HasCapability("capdemo", "threads.write"); !known || allowed {
+		t.Fatalf("expected threads.write denied, got allowed=%v known=%v", allowed, known)
+	}
+	if _, known := svc.HasCapability("missing", "workspace.read"); known {
+		t.Fatal("expected unknown plugin reported as known=false")
+	}
+	if _, err := svc.PluginDataDir("../escape"); err == nil {
+		t.Fatal("expected invalid plugin id rejected")
+	}
+}

@@ -134,16 +134,16 @@ test("cron-core agent execution via host bridge callback and status refresh", as
         return;
       }
       calls.push(payload);
-      if (payload.method === "host.launchAgent") {
+      if (payload.method === "core.threads.create" || payload.method === "core.threads.sendMessage") {
         res.end(
           JSON.stringify({
             threadId: "thread-cron-1",
             providerInstanceId: "codex",
             model: "gpt-5",
-            reused: false,
+            reused: payload.method === "core.threads.sendMessage",
           }),
         );
-      } else if (payload.method === "host.getThreadStatus") {
+      } else if (payload.method === "core.threads.get") {
         res.end(
           JSON.stringify({
             threadId: "thread-cron-1",

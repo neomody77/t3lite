@@ -2,7 +2,7 @@ import { errorDisplayMessage, thrownErrorMessage } from "@t3tools/client-runtime
 import { m as resolveMessage } from "~/i18n/messages";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
 import { SessionPermissions } from "./SessionPermissions";
-import { useSearch } from "@tanstack/react-router";
+import { Link, useSearch } from "@tanstack/react-router";
 import { ChevronRightIcon, EllipsisIcon } from "lucide-react";
 import { useAtom, useAtomValue } from "@effect/atom-react";
 import { type ReactNode, useState } from "react";
@@ -42,6 +42,7 @@ import {
 } from "./ConnectionsSettings.logic";
 import { settingsScopeEnvironmentLabel } from "./settingsScopeAxis";
 import { useAccessEnvironment } from "./useAccessEnvironment";
+import { MaintenanceSettingsSections } from "./SettingsPanels";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "./settingsLayout";
 import { ManagedByOrganization } from "../ManagedPolicy";
 import { LocalEnvironmentSetting } from "./LocalEnvironmentSetting";
@@ -1941,6 +1942,18 @@ function ConnectionsSettingsContent({
           ))
         : null}
       <LoadBalancingSettings environments={loadBalancingEnvironments} />
+      <MaintenanceSettingsSections includeDiagnosticsLink={false} />
+      <SettingsSection id="access-link" title={gt("Sharing & access")}>
+        <SettingsRow
+          title={gt("Pairing and access")}
+          description={gt("Manage pairing links, authorized clients, and network exposure.")}
+          control={
+            <Button size="sm" variant="outline" render={<Link to="/settings/access" />}>
+              <T>Manage access</T>
+            </Button>
+          }
+        />
+      </SettingsSection>
     </SettingsPageContainer>
   );
 }

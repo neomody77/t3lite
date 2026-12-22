@@ -454,6 +454,7 @@ func (s *Service) discover(forceRestart, initialDiscover bool) (bool, []AuditRec
 			if !validManifest(&m, dir) {
 				continue
 			}
+			m.Capabilities = normalizeCapabilities(m.Capabilities)
 			if _, exists := discovered[m.ID]; exists {
 				continue
 			}
@@ -662,6 +663,10 @@ func (s *Service) summaryOf(rec *pluginRecord) Summary {
 	if hasMCP {
 		mcpName = sanitizeMCPServerName(rec.manifest.MCP.ServerName, rec.manifest.ID)
 	}
+	caps := rec.manifest.Capabilities
+	if caps == nil {
+		caps = []string{}
+	}
 	return Summary{
 		ID:             rec.manifest.ID,
 		Name:           rec.manifest.Name,
@@ -673,10 +678,64 @@ func (s *Service) summaryOf(rec *pluginRecord) Summary {
 		HasRuntime:     hasRuntime,
 		HasMCP:         hasMCP,
 		MCPServerName:  mcpName,
+		Capabilities:   caps,
 		SidebarPages:   pages,
 		SettingsSchema: schema,
 		Config:         cfg,
 	}
+}
+
+func normalizeCapabilities(raw []string) []string {
+	if len(raw) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(raw))
+	out := make([]string, 0, len(raw))
+	for _, entry := range raw {
+		capName := strings.ToLower(strings.TrimSpace(entry))
+		if capName == "" {
+			continue
+		}
+		if _, exists := seen[capName]; exists {
+			continue
+		}
+		seen[capName] = struct{}{}
+		out = append(out, capName)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func (s *Service) HasCapability(pluginID, capability string) (allowed bool, known bool) {
+	id := strings.TrimSpace(pluginID)
+	req := strings.ToLower(strings.TrimSpace(capability))
+	s.mu.Lock()
+	rec, ok := s.records[id]
+	var caps []string
+	if ok && rec != nil {
+		caps = rec.manifest.Capabilities
+	}
+	s.mu.Unlock()
+	if !ok || rec == nil {
+		return false, false
+	}
+	if req == "" {
+		return true, true
+	}
+	for _, candidate := range caps {
+		if candidate == "*" || candidate == req {
+			return true, true
+		}
+	}
+	return false, true
+}
+
+func (s *Service) PluginDataDir(pluginID string) (string, error) {
+	id := strings.TrimSpace(pluginID)
+	if !pluginIDPattern.MatchString(id) {
+		return "", fmt.Errorf("invalid plugin id: %q", pluginID)
+	}
+	return filepath.Join(s.baseDir, "userdata", "plugins", id), nil
 }
 
 func (s *Service) List() []Summary {

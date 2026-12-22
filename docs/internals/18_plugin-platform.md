@@ -1,6 +1,6 @@
 # 18 · Plugin Platform (`Host API v1` Proposal)
 
-Status: **Draft for review** (no server endpoint changes yet).
+Status: **Phase 1 & 2 implemented** (Phase 3 planned).
 
 ## Goal & Core Stability Principle
 

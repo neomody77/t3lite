@@ -111,6 +111,8 @@ func normalizeAuditStatus(status string) string {
 		return "ok"
 	case "timeout", "timed_out":
 		return "timeout"
+	case "denied":
+		return "denied"
 	default:
 		return "error"
 	}

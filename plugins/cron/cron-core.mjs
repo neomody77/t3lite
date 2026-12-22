@@ -453,8 +453,8 @@ export async function getHostMeta(settings = getSettings()) {
   if (hostAvailable) {
     try {
       const [projRes, provRes] = await Promise.all([
-        callHost("host.listProjects", {}),
-        callHost("host.listProviders", {}),
+        callHost("core.workspace.listProjects", {}),
+        callHost("core.workspace.listProviders", {}),
       ]);
       if (Array.isArray(projRes?.projects)) projects = projRes.projects;
       if (Array.isArray(provRes?.providers)) providers = provRes.providers;
@@ -506,7 +506,7 @@ export async function refreshAgentRun(run, settings = getSettings()) {
   if (!run || run.kind !== "agent" || !run.threadId || run.status !== "running") {
     return run;
   }
-  const statusRes = await callHost("host.getThreadStatus", { threadId: run.threadId });
+  const statusRes = await callHost("core.threads.get", { threadId: run.threadId });
   const rawStatus = String(statusRes?.latestRunStatus || statusRes?.status || "").toLowerCase();
   const excerpt = capOutput(String(statusRes?.lastAssistantMessage || ""));
   let nextStatus = run.status;
@@ -599,7 +599,7 @@ export async function executeJob(job, opts = {}) {
   if (job.kind === "agent") {
     try {
       const a = job.agent || {};
-      const launchRes = await callHost("host.launchAgent", {
+      const createPayload = {
         projectId: a.projectId || "",
         cwd: a.cwd || "",
         title: `[Cron] ${job.name}`,
@@ -608,10 +608,26 @@ export async function executeJob(job, opts = {}) {
         model: a.model || "",
         runtimeMode: a.runtimeMode || "full-access",
         interactionMode: a.interactionMode || "default",
-        threadMode: a.threadMode || "new",
-        threadId: a.threadId || "",
         runKey: runId,
-      });
+      };
+      let launchRes;
+      if (a.threadMode === "reuse" && a.threadId) {
+        try {
+          launchRes = await callHost("core.threads.sendMessage", {
+            threadId: a.threadId,
+            prompt: a.prompt || "",
+            providerInstanceId: a.providerInstanceId || "",
+            model: a.model || "",
+            runtimeMode: a.runtimeMode || "full-access",
+            interactionMode: a.interactionMode || "default",
+            runKey: runId,
+          });
+        } catch {
+          launchRes = await callHost("core.threads.create", createPayload);
+        }
+      } else {
+        launchRes = await callHost("core.threads.create", createPayload);
+      }
       run.threadId = String(launchRes?.threadId || "");
       run.providerInstanceId = String(launchRes?.providerInstanceId || "");
       run.model = String(launchRes?.model || "");

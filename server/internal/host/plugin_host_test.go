@@ -187,3 +187,156 @@ func TestPluginHostCallbackAuthAndMethods(t *testing.T) {
 		t.Fatalf("expected pluginId enforced to authenticated 'cron', got %+v", spoofCheck.Records)
 	}
 }
+
+func TestPluginHostCoreV1AndCapabilities(t *testing.T) {
+	base := t.TempDir()
+	bin := filepath.Join(base, "offline-fixture")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(base, "userdata"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	settingsJSON, _ := json.Marshal(Object{
+		"providerInstances": Object{
+			"fixture": Object{"driver": "codex", "enabled": true, "config": Object{"binaryPath": bin}},
+		},
+	})
+	if err := os.WriteFile(filepath.Join(base, "userdata/settings.json"), settingsJSON, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Create two test plugins: restricted (ui.contribute only) and full (all core caps).
+	writeManifest := func(id string, caps []string) {
+		dir := filepath.Join(base, "plugins", id)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := json.Marshal(Object{"id": id, "name": id, "version": "1.0.0", "capabilities": caps})
+		if err := os.WriteFile(filepath.Join(dir, "plugin.json"), raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeManifest("viewer", []string{"ui.contribute"})
+	writeManifest("worker", []string{"workspace.read", "threads.read", "threads.write", "telemetry.read", "storage.kv"})
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	app, err := New(ctx, Config{
+		BaseDir:       base,
+		Cwd:           base,
+		EnvironmentID: "plugin-core-v1-test",
+		BaseURL:       "http://fixture.invalid",
+		RPCScopes:     compat.RPCScopes(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Close()
+
+	if _, err := app.Engine.MutateProject(ctx, Object{
+		"type":          "project.create",
+		"commandId":     "proj-1",
+		"projectId":     "proj-1",
+		"workspaceRoot": base,
+		"title":         "Demo Project",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	post := func(token, method string, params Object) (int, Object) {
+		t.Helper()
+		raw, _ := json.Marshal(Object{"method": method, "params": params})
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, app.pluginHostURL, bytes.NewReader(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var out Object
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		return resp.StatusCode, out
+	}
+
+	viewerTok := app.pluginTokenFor("viewer")
+	workerTok := app.pluginTokenFor("worker")
+
+	// Restricted plugin gets 403 and emits a denied audit record.
+	if code, body := post(viewerTok, "core.threads.create", Object{"prompt": "nope"}); code != http.StatusForbidden || body["requiredCapability"] != "threads.write" {
+		t.Fatalf("expected 403 threads.write denial, got %d body=%#v", code, body)
+	}
+	if code, _ := post(viewerTok, "core.telemetry.queryUsageRecords", Object{}); code != http.StatusForbidden {
+		t.Fatalf("expected 403 telemetry.read denial, got %d", code)
+	}
+	deniedAudit := app.Plugins.QueryAudit(plugins.AuditQuery{PluginID: "viewer", Channel: "host", Status: "denied", Limit: 10})
+	if len(deniedAudit.Records) != 2 {
+		t.Fatalf("expected 2 denied audit records, got %d: %+v", len(deniedAudit.Records), deniedAudit.Records)
+	}
+
+	// Authorized plugin calls all core.* namespaces cleanly.
+	if code, envRes := post(workerTok, "core.workspace.getEnvironment", Object{}); code != http.StatusOK || envRes["environmentId"] != "plugin-core-v1-test" {
+		t.Fatalf("unexpected getEnvironment: %d %#v", code, envRes)
+	}
+	if code, provRes := post(workerTok, "core.workspace.listProviders", Object{"includeLimits": true}); code != http.StatusOK || len(orchestration.Arr(provRes["providers"])) < 1 {
+		t.Fatalf("unexpected listProviders: %d %#v", code, provRes)
+	}
+	code, created := post(workerTok, "core.threads.create", Object{
+		"projectId":          "proj-1",
+		"title":              "Core v1 Thread",
+		"prompt":             "hello core",
+		"providerInstanceId": "fixture",
+		"model":              "offline",
+		"runKey":             "core-run-1",
+	})
+	if code != http.StatusOK || orchestration.Text(created["threadId"]) == "" {
+		t.Fatalf("unexpected threads.create: %d %#v", code, created)
+	}
+	threadID := orchestration.Text(created["threadId"])
+	if code, listRes := post(workerTok, "core.threads.list", Object{"projectId": "proj-1"}); code != http.StatusOK || len(orchestration.Arr(listRes["threads"])) < 1 {
+		t.Fatalf("unexpected threads.list: %d %#v", code, listRes)
+	}
+	if code, got := post(workerTok, "core.threads.get", Object{"threadId": threadID, "includeMessages": true}); code != http.StatusOK || got["threadId"] != threadID {
+		t.Fatalf("unexpected threads.get: %d %#v", code, got)
+	}
+	if code, sent := post(workerTok, "core.threads.sendMessage", Object{"threadId": threadID, "prompt": "second", "runKey": "core-run-2"}); code != http.StatusOK || sent["reused"] != true {
+		t.Fatalf("unexpected threads.sendMessage: %d %#v", code, sent)
+	}
+	if code, stopped := post(workerTok, "core.threads.stop", Object{"threadId": threadID}); code != http.StatusOK || stopped["ok"] != true {
+		t.Fatalf("unexpected threads.stop: %d %#v", code, stopped)
+	}
+
+	// Telemetry raw primitives.
+	if err := app.System.RecordUsage(ctx, Object{
+		"timestampMs": time.Date(2026, 12, 22, 2, 0, 0, 0, time.UTC).UnixMilli(),
+		"provider":    "codex",
+		"model":       "offline",
+		"sessionId":   "sess-core-1",
+		"totals":      Object{"uncachedInputTokens": 100, "outputTokens": 50},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if code, recRes := post(workerTok, "core.telemetry.queryUsageRecords", Object{}); code != http.StatusOK || len(orchestration.Arr(recRes["records"])) != 1 {
+		t.Fatalf("unexpected queryUsageRecords: %d %#v", code, recRes)
+	}
+	if code, catRes := post(workerTok, "core.telemetry.getPricingCatalog", Object{"refresh": false}); code != http.StatusOK || catRes["pricing"] == nil {
+		t.Fatalf("unexpected getPricingCatalog: %d %#v", code, catRes)
+	}
+
+	// Plugin-scoped storage.kv CRUD.
+	if code, _ := post(workerTok, "core.storage.set", Object{"key": "cursor", "value": "abc-123"}); code != http.StatusOK {
+		t.Fatalf("storage.set failed: %d", code)
+	}
+	if code, got := post(workerTok, "core.storage.get", Object{"key": "cursor"}); code != http.StatusOK || got["value"] != "abc-123" || got["exists"] != true {
+		t.Fatalf("unexpected storage.get: %d %#v", code, got)
+	}
+	if code, keys := post(workerTok, "core.storage.list", Object{"prefix": "cur"}); code != http.StatusOK || len(orchestration.Arr(keys["keys"])) != 1 {
+		t.Fatalf("unexpected storage.list: %d %#v", code, keys)
+	}
+	if code, del := post(workerTok, "core.storage.delete", Object{"key": "cursor"}); code != http.StatusOK || del["deleted"] != true {
+		t.Fatalf("unexpected storage.delete: %d %#v", code, del)
+	}
+}

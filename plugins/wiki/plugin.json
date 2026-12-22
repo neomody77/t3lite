@@ -3,6 +3,7 @@
   "name": "Wiki",
   "version": "0.1.0",
   "description": "Local Markdown knowledge base readable and writable by both you and agents.",
+  "capabilities": ["ui.contribute"],
   "agentInstructions": "Use the t3lite_wiki MCP tools (wiki_list, wiki_search, wiki_read, wiki_write, wiki_append, wiki_delete) to browse, search, read, and save local Markdown Wiki pages (Global Wiki plus connected project docs/wiki folders). Call wiki_list before writing to reuse folder naming, and use wiki_write or wiki_append to record session conclusions, specs, or structured notes with tags (sourceThreadId is attached automatically). When a user references a Wiki page as [Title](t3-wiki://<space>/<path>), read it with wiki_read (passing URL-decoded space and path, or the t3-wiki:// URI directly as path). You may also emit [Title](t3-wiki://<encodedSpace>/<encodedPath>) links when citing Wiki documents back to the user.",
   "contributes": {
     "sidebarPages": [

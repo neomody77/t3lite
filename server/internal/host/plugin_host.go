@@ -10,8 +10,10 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"time"
 
@@ -20,7 +22,30 @@ import (
 	"t3lite.local/server/internal/provider"
 )
 
-const maxPluginAssistantExcerptBytes = 4096
+const (
+	maxPluginAssistantExcerptBytes = 4096
+	maxPluginKVBytes               = 4 << 20
+	maxPluginKVKeyBytes            = 256
+)
+
+func pluginMethodCapability(method string) string {
+	switch method {
+	case "core.workspace.listProjects", "core.workspace.listProviders", "core.workspace.getEnvironment",
+		"host.listProjects", "host.listProviders", "host.getProviderLimits":
+		return "workspace.read"
+	case "core.threads.list", "core.threads.get", "host.getThreadStatus":
+		return "threads.read"
+	case "core.threads.create", "core.threads.sendMessage", "core.threads.stop", "host.launchAgent":
+		return "threads.write"
+	case "core.telemetry.queryUsageRecords", "core.telemetry.getPricingCatalog",
+		"host.getUsageSummary", "host.refreshUsageRates":
+		return "telemetry.read"
+	case "core.storage.get", "core.storage.set", "core.storage.delete", "core.storage.list":
+		return "storage.kv"
+	default:
+		return ""
+	}
+}
 
 var hostPluginIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 
@@ -73,7 +98,7 @@ func (s *Server) handleInternalPluginCall(w http.ResponseWriter, r *http.Request
 		jsonResponse(w, http.StatusUnauthorized, Object{"error": "plugin host bridge unavailable"})
 		return
 	}
-	pluginID, _, ok := s.authenticatePluginRequest(r)
+	pluginID, verifiedPlugin, ok := s.authenticatePluginRequest(r)
 	if !ok {
 		jsonResponse(w, http.StatusUnauthorized, Object{"error": "invalid or missing bearer token"})
 		return
@@ -89,8 +114,27 @@ func (s *Server) handleInternalPluginCall(w http.ResponseWriter, r *http.Request
 	if body.Params == nil {
 		body.Params = Object{}
 	}
+	if requiredCap := pluginMethodCapability(body.Method); verifiedPlugin && requiredCap != "" && s.Plugins != nil {
+		allowed, known := s.Plugins.HasCapability(pluginID, requiredCap)
+		if !known || !allowed {
+			errMsg := fmt.Sprintf("plugin %q lacks required capability %q", pluginID, requiredCap)
+			s.Plugins.RecordAudit(plugins.AuditRecord{
+				PluginID:      pluginID,
+				Channel:       "host",
+				Action:        body.Method,
+				Status:        "denied",
+				ActorType:     "plugin",
+				ActorID:       pluginID,
+				ThreadID:      extractThreadIDFromHost(body.Params, nil),
+				ParamsSummary: body.Params,
+				Error:         errMsg,
+			})
+			jsonResponse(w, http.StatusForbidden, Object{"error": errMsg, "requiredCapability": requiredCap})
+			return
+		}
+	}
 	started := time.Now()
-	result, err := s.callInternalPluginMethod(r.Context(), body.Method, body.Params)
+	result, err := s.callInternalPluginMethod(r.Context(), pluginID, body.Method, body.Params)
 	if s.Plugins != nil {
 		status := "ok"
 		errText := ""
@@ -158,8 +202,39 @@ func (s *Server) handleInternalPluginAudit(w http.ResponseWriter, r *http.Reques
 	jsonResponse(w, http.StatusOK, Object{"ok": true, "id": saved.ID})
 }
 
-func (s *Server) callInternalPluginMethod(ctx context.Context, method string, args Object) (any, error) {
+func (s *Server) callInternalPluginMethod(ctx context.Context, pluginID, method string, args Object) (any, error) {
 	switch method {
+	// Host API v1 (core.*)
+	case "core.workspace.listProjects":
+		return s.pluginHostListProjects(ctx)
+	case "core.workspace.listProviders":
+		return s.pluginCoreListProviders(ctx, args)
+	case "core.workspace.getEnvironment":
+		return s.pluginCoreGetEnvironment(pluginID)
+	case "core.threads.list":
+		return s.pluginCoreListThreads(ctx, args)
+	case "core.threads.get":
+		return s.pluginCoreGetThread(ctx, args)
+	case "core.threads.create":
+		return s.pluginCoreCreateThread(ctx, args)
+	case "core.threads.sendMessage":
+		return s.pluginCoreSendMessage(ctx, args)
+	case "core.threads.stop":
+		return s.pluginCoreStopThread(ctx, args)
+	case "core.telemetry.queryUsageRecords":
+		return s.System.QueryUsageRecords(ctx, args)
+	case "core.telemetry.getPricingCatalog":
+		return s.System.PricingCatalog(ctx, args["refresh"] == true), nil
+	case "core.storage.get":
+		return s.pluginCoreStorageGet(pluginID, args)
+	case "core.storage.set":
+		return s.pluginCoreStorageSet(pluginID, args)
+	case "core.storage.delete":
+		return s.pluginCoreStorageDelete(pluginID, args)
+	case "core.storage.list":
+		return s.pluginCoreStorageList(pluginID, args)
+
+	// Deprecated legacy aliases (host.*)
 	case "host.listProjects":
 		return s.pluginHostListProjects(ctx)
 	case "host.listProviders":
@@ -177,6 +252,432 @@ func (s *Server) callInternalPluginMethod(ctx context.Context, method string, ar
 	default:
 		return nil, errors.New("unknown plugin host method: " + method)
 	}
+}
+
+func (s *Server) pluginCoreListProviders(ctx context.Context, args Object) (Object, error) {
+	includeLimits := args["includeLimits"] == true
+	refreshLimits := args["refreshLimits"] == true
+	readCtx := ctx
+	if includeLimits || refreshLimits {
+		readCtx = provider.WithUsageRead(ctx)
+	}
+	var (
+		providers []map[string]any
+		err       error
+	)
+	if refreshLimits {
+		providers, err = s.Providers.RefreshProviders(readCtx, s.providerInstances(), Object{"refreshUsageLimits": true})
+	} else {
+		providers, err = s.Providers.Snapshot(readCtx, s.providerInstances())
+	}
+	if err != nil {
+		return nil, err
+	}
+	entries := make([]Object, 0, len(providers))
+	for _, raw := range providers {
+		p := orchestration.Obj(raw)
+		if p["enabled"] == false {
+			continue
+		}
+		entry := Object{
+			"instanceId":  p["instanceId"],
+			"driver":      p["driver"],
+			"displayName": p["displayName"],
+			"status":      p["status"],
+			"models":      p["models"],
+		}
+		if includeLimits || refreshLimits {
+			entry["usageLimits"] = p["usageLimits"]
+		}
+		entries = append(entries, entry)
+	}
+	out := Object{
+		"checkedAt":             orchestration.Now(),
+		"providers":             entries,
+		"defaultModelSelection": s.Settings.Get()["defaultModelSelection"],
+	}
+	return out, nil
+}
+
+func (s *Server) pluginCoreGetEnvironment(pluginID string) (Object, error) {
+	dataDir := ""
+	if pluginID != "" && s.Plugins != nil {
+		dir, err := s.Plugins.PluginDataDir(pluginID)
+		if err != nil {
+			return nil, err
+		}
+		dataDir = dir
+	}
+	return Object{
+		"environmentId": s.Config.EnvironmentID,
+		"label":         s.Config.Label,
+		"platform":      runtime.GOOS,
+		"pluginDataDir": dataDir,
+	}, nil
+}
+
+func (s *Server) pluginCoreListThreads(ctx context.Context, args Object) (Object, error) {
+	shell, err := s.Engine.Shell(ctx)
+	if err != nil {
+		return nil, err
+	}
+	projectFilter := strings.TrimSpace(orchestration.Text(args["projectId"]))
+	includeArchived := args["includeArchived"] == true
+	limit := 100
+	if args["limit"] != nil {
+		switch v := args["limit"].(type) {
+		case float64:
+			if int(v) > 0 {
+				limit = int(v)
+			}
+		case int:
+			if v > 0 {
+				limit = v
+			}
+		}
+	}
+	if limit > 500 {
+		limit = 500
+	}
+	rawThreads := asObjectSlice(shell["threads"])
+	items := make([]Object, 0, len(rawThreads))
+	for _, t := range rawThreads {
+		if t == nil || t["deletedAt"] != nil {
+			continue
+		}
+		if !includeArchived && t["archivedAt"] != nil {
+			continue
+		}
+		pid := orchestration.Text(t["projectId"])
+		if projectFilter != "" && pid != projectFilter {
+			continue
+		}
+		items = append(items, Object{
+			"id":         orchestration.Text(t["id"]),
+			"projectId":  pid,
+			"title":      orchestration.Text(t["title"]),
+			"status":     orchestration.Text(t["status"]),
+			"createdAt":  t["createdAt"],
+			"updatedAt":  t["updatedAt"],
+			"archivedAt": t["archivedAt"],
+		})
+		if len(items) >= limit {
+			break
+		}
+	}
+	return Object{"threads": items}, nil
+}
+
+func (s *Server) pluginCoreGetThread(ctx context.Context, args Object) (Object, error) {
+	threadID := strings.TrimSpace(orchestration.Text(args["threadId"]))
+	if threadID == "" {
+		return nil, errors.New("threadId is required")
+	}
+	statusObj, err := s.pluginHostGetThreadStatus(ctx, args)
+	if err != nil {
+		return nil, err
+	}
+	detail, err := s.Engine.GetThread(ctx, threadID)
+	if err != nil {
+		return nil, err
+	}
+	proj := orchestration.Obj(detail["projection"])
+	thread := orchestration.Obj(proj["thread"])
+	if thread != nil {
+		statusObj["title"] = orchestration.Text(thread["title"])
+		statusObj["projectId"] = orchestration.Text(thread["projectId"])
+	}
+	if args["includeMessages"] == true {
+		messages := asObjectSlice(proj["messages"])
+		limit := 50
+		if args["messageLimit"] != nil {
+			if n, ok := args["messageLimit"].(float64); ok && int(n) > 0 && int(n) <= 200 {
+				limit = int(n)
+			}
+		}
+		if len(messages) > limit {
+			messages = messages[len(messages)-limit:]
+		}
+		out := make([]Object, 0, len(messages))
+		for _, m := range messages {
+			if m == nil {
+				continue
+			}
+			txt := orchestration.Text(m["text"])
+			if len(txt) > maxPluginAssistantExcerptBytes {
+				txt = txt[:maxPluginAssistantExcerptBytes]
+			}
+			out = append(out, Object{
+				"id":        orchestration.Text(m["id"]),
+				"role":      orchestration.Text(m["role"]),
+				"text":      txt,
+				"createdAt": m["createdAt"],
+			})
+		}
+		statusObj["messages"] = out
+	}
+	return statusObj, nil
+}
+
+func (s *Server) pluginCoreCreateThread(ctx context.Context, args Object) (Object, error) {
+	normalized := Object{}
+	for k, v := range args {
+		normalized[k] = v
+	}
+	if strings.TrimSpace(orchestration.Text(normalized["prompt"])) == "" {
+		if initPrompt := strings.TrimSpace(orchestration.Text(normalized["initialPrompt"])); initPrompt != "" {
+			normalized["prompt"] = initPrompt
+		}
+	}
+	normalized["threadMode"] = "new"
+	delete(normalized, "threadId")
+	if strings.TrimSpace(orchestration.Text(normalized["title"])) == "" {
+		normalized["title"] = "Plugin Thread"
+	}
+	return s.pluginHostLaunchAgent(ctx, normalized)
+}
+
+func (s *Server) pluginCoreSendMessage(ctx context.Context, args Object) (Object, error) {
+	threadID := strings.TrimSpace(orchestration.Text(args["threadId"]))
+	if threadID == "" {
+		return nil, errors.New("threadId is required")
+	}
+	prompt := strings.TrimSpace(orchestration.Text(args["prompt"]))
+	if prompt == "" {
+		prompt = strings.TrimSpace(orchestration.Text(args["text"]))
+	}
+	if prompt == "" {
+		return nil, errors.New("prompt is required")
+	}
+	detail, err := s.Engine.GetThread(ctx, threadID)
+	if err != nil {
+		return nil, err
+	}
+	proj := orchestration.Obj(detail["projection"])
+	thread := orchestration.Obj(proj["thread"])
+	if thread == nil || thread["deletedAt"] != nil {
+		return nil, fmt.Errorf("thread %q not found", threadID)
+	}
+	runtimeMode := strings.TrimSpace(orchestration.Text(args["runtimeMode"]))
+	if runtimeMode == "" {
+		runtimeMode = orchestration.Text(thread["runtimeMode"])
+	}
+	if runtimeMode == "" {
+		runtimeMode = "full-access"
+	}
+	switch runtimeMode {
+	case "approval-required", "auto-accept-edits", "auto", "full-access":
+	default:
+		return nil, fmt.Errorf("unsupported runtimeMode %q", runtimeMode)
+	}
+	interactionMode := strings.TrimSpace(orchestration.Text(args["interactionMode"]))
+	if interactionMode == "" {
+		interactionMode = "default"
+	}
+	providersRes, err := s.pluginHostListProviders(ctx)
+	if err != nil {
+		return nil, err
+	}
+	providersList, _ := providersRes["providers"].([]Object)
+	defaultSel := orchestration.Obj(providersRes["defaultModelSelection"])
+	requestedInst := strings.TrimSpace(orchestration.Text(args["providerInstanceId"]))
+	requestedModel := strings.TrimSpace(orchestration.Text(args["model"]))
+	if requestedInst == "" {
+		if existingSel := orchestration.Obj(thread["modelSelection"]); existingSel != nil {
+			requestedInst = strings.TrimSpace(orchestration.Text(existingSel["instanceId"]))
+			if requestedModel == "" {
+				requestedModel = strings.TrimSpace(orchestration.Text(existingSel["model"]))
+			}
+		}
+	}
+	selection, err := pluginHostResolveModel(providersList, defaultSel, requestedInst, requestedModel)
+	if err != nil {
+		return nil, err
+	}
+	runKey := strings.TrimSpace(orchestration.Text(args["runKey"]))
+	if runKey == "" {
+		runKey = orchestration.ID()
+	}
+	cmd := Object{
+		"type":            "message.dispatch",
+		"commandId":       "plugin-msg:" + runKey,
+		"threadId":        threadID,
+		"messageId":       "plugin:" + runKey,
+		"text":            prompt,
+		"attachments":     []any{},
+		"modelSelection":  selection,
+		"runtimeMode":     runtimeMode,
+		"interactionMode": interactionMode,
+		"dispatchMode":    Object{"type": "queue_after_active"},
+	}
+	if _, err := s.Engine.Dispatch(ctx, cmd); err != nil {
+		return nil, err
+	}
+	return Object{
+		"threadId":           threadID,
+		"projectId":          orchestration.Text(thread["projectId"]),
+		"title":              orchestration.Text(thread["title"]),
+		"providerInstanceId": selection["instanceId"],
+		"model":              selection["model"],
+		"reused":             true,
+	}, nil
+}
+
+func (s *Server) pluginCoreStopThread(ctx context.Context, args Object) (Object, error) {
+	threadID := strings.TrimSpace(orchestration.Text(args["threadId"]))
+	if threadID == "" {
+		return nil, errors.New("threadId is required")
+	}
+	if _, err := s.Engine.Dispatch(ctx, Object{
+		"type":      "thread.stop",
+		"commandId": "plugin-stop:" + orchestration.ID(),
+		"threadId":  threadID,
+	}); err != nil {
+		return nil, err
+	}
+	return Object{"ok": true, "threadId": threadID}, nil
+}
+
+func (s *Server) pluginKVPath(pluginID string) (string, error) {
+	if s.Plugins == nil {
+		return "", errors.New("plugin service unavailable")
+	}
+	dir, err := s.Plugins.PluginDataDir(pluginID)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "kv.json"), nil
+}
+
+func readPluginKVFile(path string) (map[string]any, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return map[string]any{}, nil
+		}
+		return nil, err
+	}
+	var out map[string]any
+	if err := json.Unmarshal(raw, &out); err != nil || out == nil {
+		return map[string]any{}, nil
+	}
+	return out, nil
+}
+
+func writePluginKVFile(path string, data map[string]any) error {
+	raw, err := json.MarshalIndent(data, "", "  ")
+	if err != nil {
+		return err
+	}
+	if len(raw) > maxPluginKVBytes {
+		return fmt.Errorf("plugin kv store exceeds %d bytes limit", maxPluginKVBytes)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+func validateKVKey(raw any) (string, error) {
+	key := strings.TrimSpace(orchestration.Text(raw))
+	if key == "" {
+		return "", errors.New("key is required")
+	}
+	if len(key) > maxPluginKVKeyBytes {
+		return "", fmt.Errorf("key exceeds %d bytes", maxPluginKVKeyBytes)
+	}
+	return key, nil
+}
+
+func (s *Server) pluginCoreStorageGet(pluginID string, args Object) (Object, error) {
+	key, err := validateKVKey(args["key"])
+	if err != nil {
+		return nil, err
+	}
+	path, err := s.pluginKVPath(pluginID)
+	if err != nil {
+		return nil, err
+	}
+	s.pluginKVmu.Lock()
+	defer s.pluginKVmu.Unlock()
+	store, err := readPluginKVFile(path)
+	if err != nil {
+		return nil, err
+	}
+	val, exists := store[key]
+	return Object{"key": key, "exists": exists, "value": val}, nil
+}
+
+func (s *Server) pluginCoreStorageSet(pluginID string, args Object) (Object, error) {
+	key, err := validateKVKey(args["key"])
+	if err != nil {
+		return nil, err
+	}
+	path, err := s.pluginKVPath(pluginID)
+	if err != nil {
+		return nil, err
+	}
+	s.pluginKVmu.Lock()
+	defer s.pluginKVmu.Unlock()
+	store, err := readPluginKVFile(path)
+	if err != nil {
+		return nil, err
+	}
+	store[key] = args["value"]
+	if err := writePluginKVFile(path, store); err != nil {
+		return nil, err
+	}
+	return Object{"ok": true, "key": key}, nil
+}
+
+func (s *Server) pluginCoreStorageDelete(pluginID string, args Object) (Object, error) {
+	key, err := validateKVKey(args["key"])
+	if err != nil {
+		return nil, err
+	}
+	path, err := s.pluginKVPath(pluginID)
+	if err != nil {
+		return nil, err
+	}
+	s.pluginKVmu.Lock()
+	defer s.pluginKVmu.Unlock()
+	store, err := readPluginKVFile(path)
+	if err != nil {
+		return nil, err
+	}
+	_, existed := store[key]
+	if existed {
+		delete(store, key)
+		if err := writePluginKVFile(path, store); err != nil {
+			return nil, err
+		}
+	}
+	return Object{"ok": true, "key": key, "deleted": existed}, nil
+}
+
+func (s *Server) pluginCoreStorageList(pluginID string, args Object) (Object, error) {
+	prefix := strings.TrimSpace(orchestration.Text(args["prefix"]))
+	path, err := s.pluginKVPath(pluginID)
+	if err != nil {
+		return nil, err
+	}
+	s.pluginKVmu.Lock()
+	defer s.pluginKVmu.Unlock()
+	store, err := readPluginKVFile(path)
+	if err != nil {
+		return nil, err
+	}
+	keys := make([]string, 0, len(store))
+	for k := range store {
+		if prefix == "" || strings.HasPrefix(k, prefix) {
+			keys = append(keys, k)
+		}
+	}
+	return Object{"keys": keys}, nil
 }
 
 func (s *Server) pluginHostGetUsageSummary(ctx context.Context, args Object) (any, error) {

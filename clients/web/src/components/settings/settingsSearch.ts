@@ -143,46 +143,23 @@ type SettingsNavGroup = {
 /** Sidebar order. A group with a hidden heading is set apart on screen by space alone. */
 const ALL_SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
   {
-    heading: msg("Preferences"),
+    heading: msg("Workspace"),
     headingHidden: true,
     paths: [
-      "/settings/general",
-      "/settings/appearance",
-      "/settings/chat",
-      "/settings/diffs",
-      "/settings/keybindings",
-      "/settings/voice",
-      "/settings/snap-shot",
-    ],
-  },
-  {
-    heading: msg("Agents"),
-    paths: [
+      "/settings/connections",
       "/settings/providers",
-      "/settings/threads",
-      "/settings/browser",
-      "/settings/devices",
-      "/settings/scheduled-tasks",
+      "/settings/projects",
+      "/settings/plugins",
     ],
   },
   {
-    heading: msg("Code"),
-    paths: ["/settings/projects", "/settings/source-control", "/settings/worktrees"],
-  },
-  {
-    heading: msg("Connections"),
-    paths: ["/settings/connections", "/settings/access", "/settings/secrets"],
+    heading: msg("Preferences"),
+    paths: ["/settings/general", "/settings/appearance", "/settings/keybindings"],
   },
   {
     heading: msg("More"),
     headingHidden: true,
-    paths: [
-      "/settings/plugins",
-      "/settings/maintenance",
-      "/settings/labs",
-      "/settings/about",
-      "/settings/archived",
-    ],
+    paths: ["/settings/archived", "/settings/about"],
   },
 ];
 
@@ -196,6 +173,7 @@ const REMOVED_SETTINGS_PATHS: ReadonlySet<SettingsPath> = new Set([
   "/settings/voice",
   "/settings/labs",
   "/settings/secrets",
+  "/settings/snap-shot",
 ]);
 
 const CORE_SETTINGS_NAV_GROUPS = ALL_SETTINGS_NAV_GROUPS.map((group) => ({
@@ -294,7 +272,7 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "storage-delete-now",
     title: msg("Delete now"),
-    to: "/settings/maintenance",
+    to: "/settings/connections",
     scope: "environment-defaults",
     searchTerms: [msg("storage cleanup run now results report removed kept failed")],
   },
@@ -319,7 +297,7 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "storage-artifacts",
     title: msg("Artifacts and logs"),
-    to: "/settings/maintenance",
+    to: "/settings/connections",
     scope: "environment-defaults",
     searchTerms: [
       msg(
@@ -330,7 +308,7 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "project-defaults",
     title: msg("Project defaults and overrides"),
-    to: "/settings/threads",
+    to: "/settings/general",
     scope: "project-defaults",
     searchTerms: [msg("model workspace environments projects inheritance checkout")],
   },
@@ -343,14 +321,14 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "default-model",
     title: msg("Default model"),
-    to: "/settings/threads",
+    to: "/settings/general",
     scope: "project-defaults",
     searchTerms: [msg("new thread project provider reasoning effort")],
   },
   {
     id: "fallback-model",
     title: msg("Fallback model"),
-    to: "/settings/threads",
+    to: "/settings/general",
     scope: "environment-defaults",
     searchTerms: [msg("fallback agent provider out of usage new threads")],
     environmentOnly: true,
@@ -358,7 +336,7 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "default-permissions",
     title: msg("Permissions"),
-    to: "/settings/threads",
+    to: "/settings/general",
     scope: "project-defaults",
     searchTerms: [
       msg("new thread default runtime mode supervised approvals auto accept edits full access"),
@@ -509,7 +487,7 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "snooze-options",
     title: msg("Snooze options"),
-    to: "/settings/threads",
+    to: "/settings/general",
     searchTerms: [msg("snooze presets times later tonight tomorrow next week remind")],
     environmentOnly: true,
     scope: "environment-defaults",
@@ -517,13 +495,13 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "snooze-limited-threads",
     title: msg("Snooze until limits reset"),
-    to: "/settings/threads",
+    to: "/settings/general",
     searchTerms: [msg("usage quota rate limit reset wake recover continue")],
   },
   {
     id: "auto-resume-limited-threads",
     title: msg("Resume after usage limits"),
-    to: "/settings/threads",
+    to: "/settings/general",
     searchTerms: [msg("usage quota rate limit reset recover continue")],
   },
   {
@@ -550,7 +528,7 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "tool-call-visibility",
     title: msg("Tool calls in chat"),
-    to: "/settings/chat",
+    to: "/settings/general",
     searchTerms: [
       msg(
         "hide tool calls commands edits searches work log activity quiet chat zen final answers only",
@@ -560,7 +538,7 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "screen-reader-announcements",
     title: msg("Screen reader announcements"),
-    to: "/settings/chat",
+    to: "/settings/general",
     searchTerms: [
       msg(
         "accessibility a11y screen reader nvda jaws voiceover orca narrator speech announce read aloud messages activity steps",
@@ -570,7 +548,7 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "screen-reader-window-title",
     title: msg("Screen reader window title"),
-    to: "/settings/chat",
+    to: "/settings/general",
     searchTerms: [
       msg(
         "accessibility a11y screen reader nvda jaws voiceover orca narrator window title tab title alt tab taskbar thread status order working approval",
@@ -735,7 +713,7 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "auto-settle-inactive-threads",
     title: msg("Auto-settle inactive threads"),
-    to: "/settings/threads",
+    to: "/settings/general",
     searchTerms: [msg("sidebar inactivity days no activity automatically")],
     requiresThreadAutoSettlement: true,
     scope: "project-defaults",
@@ -750,7 +728,7 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "auto-settle-merged-threads",
     title: msg("Auto-settle merged threads"),
-    to: "/settings/threads",
+    to: "/settings/general",
     searchTerms: [msg("pull request merge closed automatically sidebar")],
     requiresThreadAutoSettlement: true,
     scope: "project-defaults",
@@ -758,7 +736,7 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "keep-threads-with-pull-requests",
     title: msg("Keep threads with a PR"),
-    to: "/settings/threads",
+    to: "/settings/general",
     targetId: "auto-settle-inactive-threads",
     searchTerms: [msg("pull request inactivity auto-settle merge close sidebar")],
     requiresThreadAutoSettlement: true,
@@ -767,7 +745,7 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "days-before-auto-settle",
     title: msg("Days of inactivity before auto-settle"),
-    to: "/settings/threads",
+    to: "/settings/general",
     targetId: "auto-settle-inactive-threads",
     searchTerms: [msg("thread timeout activity sidebar")],
     requiresThreadAutoSettlement: true,
@@ -804,7 +782,7 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "response-streaming",
     title: msg("Response streaming"),
-    to: "/settings/threads",
+    to: "/settings/general",
     scope: "project-defaults",
     searchTerms: [msg("output token paragraph buffered wait turn legacy")],
   },
@@ -837,31 +815,31 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "skills-in-slash-menu",
     title: msg("Show skills in slash menu"),
-    to: "/settings/chat",
+    to: "/settings/general",
     searchTerms: [msg("command menu dollar $ slash /")],
   },
   {
     id: "composer-rich-text",
     title: msg("Rich text composer"),
-    to: "/settings/chat",
+    to: "/settings/general",
     searchTerms: [msg("composer rich text tiptap bold italic markdown styled wysiwyg")],
   },
   {
     id: "send-shortcut",
     title: msg("Send shortcut"),
-    to: "/settings/chat",
+    to: "/settings/general",
     searchTerms: [msg("enter return command ctrl multiline prompt new line composer")],
   },
   {
     id: "follow-up-behavior",
     title: msg("Follow-up behavior"),
-    to: "/settings/chat",
+    to: "/settings/general",
     searchTerms: [msg("queue steer running turn send default behavior composer")],
   },
   {
     id: "side-thread-open-target",
     title: msg("Open subagents and side chats in"),
-    to: "/settings/chat",
+    to: "/settings/general",
     searchTerms: [
       msg(
         "subagent side chat linked thread click right panel side panel main view command ctrl middle click",
@@ -871,7 +849,7 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "provider-update-checks",
     title: msg("Provider update checks"),
-    to: "/settings/maintenance",
+    to: "/settings/connections",
     searchTerms: [
       msg("installed cli versions newer available codex claude cursor grok fx kiro opencode"),
     ],
@@ -880,7 +858,7 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "continue-threads-after-server-update",
     title: msg("Continue threads after restarts"),
-    to: "/settings/maintenance",
+    to: "/settings/connections",
     scope: "project-defaults",
     searchTerms: [
       msg(
@@ -891,14 +869,14 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "keep-awake-while-agents-work",
     title: msg("Keep awake while agents work"),
-    to: "/settings/maintenance",
+    to: "/settings/connections",
     scope: "environment-defaults",
     searchTerms: [msg("caffeinate sleep prevent stay awake power laptop lid inhibit")],
   },
   {
     id: "background-activity",
     title: msg("Background activity"),
-    to: "/settings/maintenance",
+    to: "/settings/connections",
     scope: "environment-defaults",
     searchTerms: [
       msg(
@@ -909,7 +887,7 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "new-threads",
     title: msg("New threads"),
-    to: "/settings/threads",
+    to: "/settings/general",
     scope: "project-defaults",
     searchTerms: [msg("default workspace mode draft local worktree")],
   },
@@ -930,14 +908,14 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "add-project-starts-in",
     title: msg("Add project starts in"),
-    to: "/settings/threads",
+    to: "/settings/general",
     scope: "environment-defaults",
     searchTerms: [msg("base directory folder browser path home")],
   },
   {
     id: "ghq-clone-layout",
     title: msg("Clone into host folders"),
-    to: "/settings/threads",
+    to: "/settings/general",
     scope: "environment-defaults",
     searchTerms: [msg("ghq clone destination host owner repository root layout")],
   },
@@ -975,14 +953,14 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "text-generation-model",
     title: msg("Text generation model"),
-    to: "/settings/threads",
+    to: "/settings/general",
     scope: "project-defaults",
     searchTerms: [msg("generated thread titles source control content default provider")],
   },
   {
     id: "thread-title-instructions",
     title: msg("Thread title instructions"),
-    to: "/settings/threads",
+    to: "/settings/general",
     scope: "project-defaults",
     searchTerms: [msg("generated thread titles prompt custom style naming rename regenerate")],
   },
@@ -1024,7 +1002,7 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "diagnostics",
     title: msg("Diagnostics"),
-    to: "/settings/maintenance",
+    to: "/settings/about",
     searchTerms: [msg("logs traces processes resource history failures spans cpu memory")],
   },
   {
@@ -1288,7 +1266,7 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "git-fetch-interval",
     title: msg("Git fetch interval"),
-    to: "/settings/maintenance",
+    to: "/settings/connections",
     targetId: "background-activity",
     searchTerms: [
       msg("automatic remote branch refresh background credentials security keys seconds off"),
@@ -1571,8 +1549,11 @@ const SETTINGS_CATEGORY_SCOPES: Readonly<Record<SettingsPath, SettingsSearchScop
 
 const RENAMED_SETTINGS_PATHS: Readonly<Record<string, SettingsPath>> = {
   "/settings/integrations": "/settings/browser",
-  "/settings/storage": "/settings/maintenance",
+  "/settings/storage": "/settings/connections",
   "/settings/beta": "/settings/labs",
+  "/settings/chat": "/settings/general",
+  "/settings/threads": "/settings/general",
+  "/settings/maintenance": "/settings/connections",
 };
 const SPLIT_SETTINGS_PATHS: ReadonlySet<string> = new Set([
   "/settings/general",
@@ -1584,7 +1565,7 @@ const SPLIT_SETTINGS_PATHS: ReadonlySet<string> = new Set([
 // Section anchors that moved but are not search results themselves.
 const MOVED_SECTION_ANCHORS: Readonly<Record<string, SettingsPath>> = {
   "authorized-clients": "/settings/access",
-  "text-generation": "/settings/threads",
+  "text-generation": "/settings/general",
   about: "/settings/about",
 };
 

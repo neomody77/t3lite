@@ -11,6 +11,7 @@ type Manifest struct {
 	Version           string         `json:"version"`
 	Description       string         `json:"description,omitempty"`
 	AgentInstructions string         `json:"agentInstructions,omitempty"`
+	Capabilities      []string       `json:"capabilities,omitempty"`
 	Contributes       Contributes    `json:"contributes,omitempty"`
 	Runtime           *RuntimeSpec   `json:"runtime,omitempty"`
 	MCP               *MCPSpec       `json:"mcp,omitempty"`
@@ -85,6 +86,7 @@ type Summary struct {
 	HasRuntime     bool           `json:"hasRuntime"`
 	HasMCP         bool           `json:"hasMcp"`
 	MCPServerName  string         `json:"mcpServerName,omitempty"`
+	Capabilities   []string       `json:"capabilities,omitempty"`
 	SidebarPages   []SidebarPage  `json:"sidebarPages"`
 	SettingsSchema []SettingField `json:"settingsSchema"`
 	Config         map[string]any `json:"config"`

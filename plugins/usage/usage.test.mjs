@@ -137,21 +137,21 @@ test("server.mjs and mcp.mjs work end-to-end against mock host bridge", async ()
       assert.equal(req.headers.authorization, "Bearer mock-usage-tok");
       const payload = JSON.parse(body);
       res.setHeader("Content-Type", "application/json");
-      if (payload.method === "host.getUsageSummary") {
+      if (payload.method === "core.telemetry.queryUsageRecords") {
         res.end(
           JSON.stringify({
-            contractVersion: 6,
             readAt: "2026-12-22T06:00:00Z",
-            timeZone: payload.params.timeZone,
-            sinceDay: payload.params.sinceDay,
-            untilDay: payload.params.untilDay,
-            pricing: { status: "cached", knownModels: 42 },
-            scanDurationMs: 7,
-            buckets: [
+            hostId: "test-host",
+            dataDir: dir,
+            malformedRecords: 0,
+            total: 1,
+            hasMore: false,
+            records: [
               {
-                day: payload.params.untilDay,
+                timestampMs: Date.now() - 60_000,
                 provider: "codex",
                 model: "gpt-5",
+                sessionId: "sess-1",
                 totals: {
                   uncachedInputTokens: 1000,
                   cachedInputTokens: 500,
@@ -159,18 +159,24 @@ test("server.mjs and mcp.mjs work end-to-end against mock host bridge", async ()
                   outputTokens: 200,
                   reasoningTokens: 0,
                 },
-                costUsd: 0.05,
-                cacheSavingsUsd: 0.01,
-                costSource: "modelPriced",
-                records: 1,
-                unpricedTokens: 0,
-                sessions: 1,
               },
             ],
-            sources: [],
           }),
         );
-      } else if (payload.method === "host.getProviderLimits") {
+      } else if (payload.method === "core.telemetry.getPricingCatalog") {
+        res.end(
+          JSON.stringify({
+            pricing: { status: payload.params.refresh ? "fresh" : "cached", knownModels: 42 },
+            rates: {
+              "gpt-5": {
+                input_cost_per_token: 0.00002,
+                cache_read_input_token_cost: 0.00001,
+                output_cost_per_token: 0.000125,
+              },
+            },
+          }),
+        );
+      } else if (payload.method === "core.workspace.listProviders") {
         res.end(
           JSON.stringify({
             checkedAt: "2026-12-22T06:00:00Z",
@@ -187,8 +193,6 @@ test("server.mjs and mcp.mjs work end-to-end against mock host bridge", async ()
             ],
           }),
         );
-      } else if (payload.method === "host.refreshUsageRates") {
-        res.end(JSON.stringify({ status: "fresh", knownModels: 50 }));
       } else {
         res.statusCode = 400;
         res.end(JSON.stringify({ error: "unexpected method" }));

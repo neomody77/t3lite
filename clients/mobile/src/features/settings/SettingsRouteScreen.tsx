@@ -184,8 +184,11 @@ function SettingsList(props: { readonly connections: readonly SettingsListRow[] 
   const sections = filterSettingsSections(
     [
       { rows: overflowRows },
-      { title: gt("Connections"), rows: props.connections },
-      ...indexSections,
+      {
+        title: gt("Workspace"),
+        rows: [...props.connections, ...(indexSections[0]?.rows ?? [])],
+      },
+      ...indexSections.slice(1),
     ],
     query,
     m,
@@ -296,31 +299,23 @@ function useSettingsIndexSections(): SettingsListSection[] {
   return [
     {
       rows: [
-        page("SettingsOrganization", "gearshape", gt("General")),
-        page("SettingsAppearance", "paintbrush", gt("Appearance")),
-        page("SettingsFollowUp", "bubble.left.and.bubble.right", gt("Chat")),
-        ...(navigationCustomizationAvailable()
-          ? [page("SettingsNavigation", "line.3.horizontal", gt("Navigation tabs"))]
-          : []),
-        page("SettingsKeyboard", "keyboard", gt("Keyboard")),
-      ],
-    },
-    {
-      title: gt("Agents"),
-      rows: [
         serverPage("SettingsProviderAccounts", "person.crop.circle", gt("Providers")),
-        serverPage("SettingsThreads", "text.bubble", gt("Threads")),
-      ],
-    },
-    {
-      title: gt("Code"),
-      rows: [
         page(
           "SettingsProjectOverview",
           "folder",
           gt("Projects"),
           selectedProjectKey !== null ? { value: projectLabel } : undefined,
         ),
+      ],
+    },
+    {
+      title: gt("Preferences"),
+      rows: [
+        page("SettingsOrganization", "gearshape", gt("General")),
+        page("SettingsAppearance", "paintbrush", gt("Appearance")),
+        ...(navigationCustomizationAvailable()
+          ? [page("SettingsNavigation", "line.3.horizontal", gt("Navigation tabs"))]
+          : []),
       ],
     },
     {
@@ -332,9 +327,8 @@ function useSettingsIndexSections(): SettingsListSection[] {
     },
     {
       rows: [
-        serverPage("SettingsEnvironmentMaintenance", "arrow.clockwise", gt("Maintenance")),
-        page("SettingsAbout", "info.circle", gt("About")),
         page("SettingsArchive", "archivebox", gt("Archive")),
+        page("SettingsAbout", "info.circle", gt("About")),
       ],
     },
   ];

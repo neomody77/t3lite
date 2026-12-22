@@ -1224,11 +1224,14 @@ export function GeneralSettingsPanel() {
           }
         />
       </SettingsSection>
+
+      <ChatSettingsSections />
+      <ThreadsSettingsSections />
     </SettingsPageContainer>
   );
 }
 
-export function ChatSettingsPanel() {
+export function ChatSettingsSections() {
   const setting = useSearchableSetting();
   const gt = useGT();
   const modifierLabel = isMacPlatform(navigator.platform) ? "⌘" : "Ctrl";
@@ -1244,7 +1247,7 @@ export function ChatSettingsPanel() {
   const updateSettings = useUpdateScopedSettings();
 
   return (
-    <SettingsPageContainer>
+    <>
       <SettingsSection id="composer" title={gt("Composer")}>
         <SettingsRow
           {...setting("composer-rich-text")}
@@ -1476,6 +1479,14 @@ export function ChatSettingsPanel() {
         <ScreenReaderAnnouncementsRow />
         <ScreenReaderWindowTitleRow />
       </SettingsSection>
+    </>
+  );
+}
+
+export function ChatSettingsPanel() {
+  return (
+    <SettingsPageContainer>
+      <ChatSettingsSections />
     </SettingsPageContainer>
   );
 }
@@ -1930,7 +1941,7 @@ function ScopedCompactIdleThreadsRow() {
   );
 }
 
-export function ThreadsSettingsPanel() {
+export function ThreadsSettingsSections() {
   const setting = useSearchableSetting();
   const messages = useMessages();
   const gt = useGT();
@@ -1994,7 +2005,7 @@ export function ThreadsSettingsPanel() {
   const mixedTextGenerationModel = useScopedSettingsMixed(["textGenerationModelSelection"]);
 
   return (
-    <SettingsPageContainer>
+    <>
       <SettingsSection id="new-projects" title={gt("New projects")}>
         <SettingsRow
           serverScoped
@@ -2370,11 +2381,23 @@ export function ThreadsSettingsPanel() {
           />
         </AdvancedSettings>
       </SettingsSection>
+    </>
+  );
+}
+
+export function ThreadsSettingsPanel() {
+  return (
+    <SettingsPageContainer>
+      <ThreadsSettingsSections />
     </SettingsPageContainer>
   );
 }
 
-export function MaintenanceSettingsPanel() {
+export function MaintenanceSettingsSections({
+  includeDiagnosticsLink = true,
+}: {
+  readonly includeDiagnosticsLink?: boolean;
+} = {}) {
   const setting = useSearchableSetting();
   const gt = useGT();
   const settings = useScopedSettings();
@@ -2385,7 +2408,7 @@ export function MaintenanceSettingsPanel() {
   const hasServerTargets = connectedEnvironments.length > 0;
 
   return (
-    <SettingsPageContainer>
+    <>
       <SettingsSection id="updates" title={gt("Updates")}>
         <SettingsRow
           serverScoped
@@ -2496,27 +2519,40 @@ export function MaintenanceSettingsPanel() {
 
       <StorageCleanupSections />
 
-      <SettingsSection id="diagnostics-section" title={gt("Diagnostics")}>
-        <SettingsRow
-          {...setting("diagnostics")}
-          description={
-            isEnvironmentScope
-              ? gt("Inspect processes, resource use, and logs on this environment.")
-              : gt("Inspect processes, resource use, and logs on one environment at a time.")
-          }
-          control={
-            <Button
-              render={
-                <Link to="/settings/diagnostics" search={{ machine: environmentId ?? undefined }} />
-              }
-              size="sm"
-              variant="outline"
-            >
-              <T>View diagnostics</T>
-            </Button>
-          }
-        />
-      </SettingsSection>
+      {includeDiagnosticsLink ? (
+        <SettingsSection id="diagnostics-section" title={gt("Diagnostics")}>
+          <SettingsRow
+            {...setting("diagnostics")}
+            description={
+              isEnvironmentScope
+                ? gt("Inspect processes, resource use, and logs on this environment.")
+                : gt("Inspect processes, resource use, and logs on one environment at a time.")
+            }
+            control={
+              <Button
+                render={
+                  <Link
+                    to="/settings/diagnostics"
+                    search={{ machine: environmentId ?? undefined }}
+                  />
+                }
+                size="sm"
+                variant="outline"
+              >
+                <T>View diagnostics</T>
+              </Button>
+            }
+          />
+        </SettingsSection>
+      ) : null}
+    </>
+  );
+}
+
+export function MaintenanceSettingsPanel() {
+  return (
+    <SettingsPageContainer>
+      <MaintenanceSettingsSections />
     </SettingsPageContainer>
   );
 }
@@ -2574,6 +2610,19 @@ export function AboutSettingsPanel() {
             }
           />
         )}
+        <SettingsRow
+          {...setting("diagnostics")}
+          description={gt("Inspect processes, resource use, and logs on one environment at a time.")}
+          control={
+            <Button
+              render={<Link to="/settings/diagnostics" />}
+              size="sm"
+              variant="outline"
+            >
+              <T>View diagnostics</T>
+            </Button>
+          }
+        />
       </SettingsSection>
 
       <SettingsSection id="legal" title={gt("Legal")}>
