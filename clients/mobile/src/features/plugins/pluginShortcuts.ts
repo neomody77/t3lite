@@ -54,6 +54,30 @@ export function togglePluginShortcut(
   return [...current, pluginId];
 }
 
+export function resolveAllEnabledPluginPages(
+  serverConfigs: ReadonlyMap<EnvironmentId, ServerConfig>,
+): readonly MobilePluginShortcutPage[] {
+  const seen = new Set<string>();
+  const pages: MobilePluginShortcutPage[] = [];
+  for (const [environmentId, config] of serverConfigs.entries()) {
+    for (const plugin of config.plugins ?? []) {
+      if (!plugin.enabled || seen.has(plugin.id)) continue;
+      const firstPage = plugin.sidebarPages[0];
+      if (!firstPage) continue;
+      seen.add(plugin.id);
+      pages.push({
+        environmentId,
+        pluginId: plugin.id,
+        pageId: firstPage.id,
+        title: firstPage.title,
+        icon: firstPage.icon,
+        order: firstPage.order ?? 100,
+      });
+    }
+  }
+  return pages.sort((a, b) => a.order - b.order || a.title.localeCompare(b.title));
+}
+
 export function resolvePinnedPluginPages(
   serverConfigs: ReadonlyMap<EnvironmentId, ServerConfig>,
   pinned: readonly string[] | undefined,

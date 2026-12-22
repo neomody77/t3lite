@@ -7,11 +7,13 @@ import { requireNativeView } from "expo";
 import { msg, useGT, useMessages } from "gt-react-native";
 import { CommonActions, useNavigation } from "@react-navigation/native";
 import { useAtomValue } from "@effect/atom-react";
-import { AsyncResult } from "effect/reactivity";
+import { useState } from "react";
 import {
   Keyboard,
+  Modal,
   Pressable,
   processColor,
+  Text,
   useWindowDimensions,
   View,
   type NativeSyntheticEvent,
@@ -23,12 +25,11 @@ import { SymbolView } from "../../../components/ui/AppSymbol";
 import { useAndroidControlSizing } from "../../../components/ui/useAndroidControlSizing";
 import { useToolbarLayout } from "../../../components/ui/useToolbarLayout";
 import { rootNavigationRef } from "../../../lib/rootNavigation";
-import { mobilePreferencesAtom } from "../../../state/preferences";
 import { environmentServerConfigsAtom } from "../../../state/server";
 import { useWorkspaceConnectionState } from "../../../state/workspace";
 import {
+  resolveAllEnabledPluginPages,
   resolveMobilePluginIcon,
-  resolvePinnedPluginPages,
 } from "../../plugins/pluginShortcuts";
 import { androidWorkspaceNavigationColors } from "./android-workspace-navigation-colors";
 import {
@@ -206,33 +207,29 @@ export function FloatingWorkspaceTabs(props: {
   readonly paneWidth?: number;
   readonly onSelect?: () => void;
 }) {
+  const gt = useGT();
   const insets = useSafeAreaInsets();
   const navigation = useNavigation();
   const keyboardVisible = useSoftKeyboardShowing();
-  const preferences = useAtomValue(mobilePreferencesAtom);
   const serverConfigs = useAtomValue(environmentServerConfigsAtom);
   const { themeVariables: colors } = useAppearancePreferences();
   const { scale, fabSize } = useAndroidControlSizing();
   const window = useWindowDimensions();
   const order = useNavigationTabOrder();
   const hidden = useHiddenNavigationTabs();
+  const [pluginsMenuOpen, setPluginsMenuOpen] = useState(false);
   const tabsCount = visibleNavigationTabs(order, hidden, 4).length + 1;
-  const pinnedShortcuts = AsyncResult.isSuccess(preferences)
-    ? preferences.value.pinnedPluginShortcuts
-    : undefined;
-  const pinnedPages = resolvePinnedPluginPages(serverConfigs, pinnedShortcuts);
+  const allPluginPages = resolveAllEnabledPluginPages(serverConfigs);
 
   const barWidth =
     (props.paneWidth ?? window.width) -
     (Math.max(insets.left, FLOATING_TABS.edge) - FLOATING_TABS.edge);
   const baseMetrics = floatingTabsMetrics(tabsCount, scale, fabSize, barWidth, false);
-  const slotWidth = Math.max(44, Math.min(48, baseMetrics.height - 6));
   const pillGap = 8;
-  const fabReserve = 2 * FLOATING_TABS.edge + FLOATING_TABS.gap + baseMetrics.height;
-  const availableForPlugins = Math.max(0, barWidth - baseMetrics.pill - fabReserve - pillGap - 8);
-  const maxPluginButtons = Math.max(0, Math.floor((availableForPlugins - 8) / slotWidth));
-  const visiblePlugins = keyboardVisible ? [] : pinnedPages.slice(0, maxPluginButtons);
+  const showPluginsButton = !keyboardVisible && allPluginPages.length > 0;
   const { containerColor, unselectedColor } = androidWorkspaceNavigationColors(colors, false, true);
+  const menuLeft = Math.max(insets.left, FLOATING_TABS.edge) + baseMetrics.pill + pillGap;
+  const menuBottom = insets.bottom + FLOATING_TABS.bottom + baseMetrics.height + 10;
 
   return (
     <View
@@ -248,19 +245,25 @@ export function FloatingWorkspaceTabs(props: {
     >
       <AndroidWorkspaceNavigation
         {...props}
-        fillWidth={visiblePlugins.length === 0 ? props.fillWidth : false}
+        fillWidth={showPluginsButton ? false : props.fillWidth}
         floating
       />
-      {visiblePlugins.length > 0 ? (
-        <View
-          style={{
+      {showPluginsButton ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={gt("Plugins")}
+          onPress={() => {
+            Keyboard.dismiss();
+            setPluginsMenuOpen(true);
+          }}
+          style={({ pressed }) => ({
             marginLeft: pillGap - FLOATING_TABS.shadow,
+            width: baseMetrics.height,
             height: baseMetrics.height,
             borderRadius: baseMetrics.height / 2,
             backgroundColor: containerColor,
-            flexDirection: "row",
             alignItems: "center",
-            paddingHorizontal: 4,
+            justifyContent: "center",
             borderWidth: 1,
             borderColor: colors["--color-border"],
             elevation: 6,
@@ -268,40 +271,91 @@ export function FloatingWorkspaceTabs(props: {
             shadowOpacity: 0.14,
             shadowRadius: 8,
             shadowOffset: { width: 0, height: 3 },
-          }}
+            opacity: pressed ? 0.72 : 1,
+          })}
         >
-          {visiblePlugins.map((item) => (
-            <Pressable
-              key={`${item.environmentId}:${item.pluginId}:${item.pageId}`}
-              accessibilityRole="button"
-              accessibilityLabel={item.title}
-              onPress={() => {
-                Keyboard.dismiss();
-                navigation.navigate("PluginPage", {
-                  environmentId: String(item.environmentId),
-                  pluginId: item.pluginId,
-                  pageId: item.pageId,
-                  title: item.title,
-                });
-              }}
-              style={({ pressed }) => ({
-                width: slotWidth,
-                height: baseMetrics.height - 8,
-                borderRadius: (baseMetrics.height - 8) / 2,
-                alignItems: "center",
-                justifyContent: "center",
-                opacity: pressed ? 0.6 : 1,
-              })}
-            >
-              <SymbolView
-                name={resolveMobilePluginIcon(item.icon)}
-                size={20}
-                tintColor={unselectedColor}
-              />
-            </Pressable>
-          ))}
-        </View>
+          <SymbolView
+            name="square.grid.2x2"
+            size={20}
+            tintColor={pluginsMenuOpen ? colors["--color-foreground"] : unselectedColor}
+          />
+        </Pressable>
       ) : null}
+      <Modal
+        visible={pluginsMenuOpen}
+        transparent
+        animationType="fade"
+        statusBarTranslucent
+        onRequestClose={() => setPluginsMenuOpen(false)}
+      >
+        <Pressable
+          style={{ flex: 1 }}
+          onPress={() => setPluginsMenuOpen(false)}
+        >
+          <View
+            style={{
+              position: "absolute",
+              left: Math.min(menuLeft, Math.max(16, window.width - 216)),
+              bottom: menuBottom,
+              minWidth: 184,
+              maxWidth: 240,
+              borderRadius: 16,
+              backgroundColor: containerColor,
+              borderWidth: 1,
+              borderColor: colors["--color-border"],
+              paddingVertical: 6,
+              elevation: 10,
+              shadowColor: "#000000",
+              shadowOpacity: 0.18,
+              shadowRadius: 14,
+              shadowOffset: { width: 0, height: 6 },
+            }}
+          >
+            {allPluginPages.map((item) => (
+              <Pressable
+                key={`${item.environmentId}:${item.pluginId}:${item.pageId}`}
+                accessibilityRole="button"
+                accessibilityLabel={item.title}
+                onPress={() => {
+                  setPluginsMenuOpen(false);
+                  Keyboard.dismiss();
+                  navigation.navigate("PluginPage", {
+                    environmentId: String(item.environmentId),
+                    pluginId: item.pluginId,
+                    pageId: item.pageId,
+                    title: item.title,
+                  });
+                }}
+                style={({ pressed }) => ({
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 12,
+                  paddingHorizontal: 14,
+                  paddingVertical: 11,
+                  backgroundColor: pressed ? colors["--color-secondary"] : "transparent",
+                })}
+              >
+                <SymbolView
+                  name={resolveMobilePluginIcon(item.icon)}
+                  size={18}
+                  tintColor={colors["--color-foreground"]}
+                />
+                <Text
+                  numberOfLines={1}
+                  style={{
+                    flexShrink: 1,
+                    fontSize: 15,
+                    fontWeight: "500",
+                    color: colors["--color-foreground"],
+                  }}
+                >
+                  {item.title}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+        </Pressable>
+      </Modal>
     </View>
   );
 }
