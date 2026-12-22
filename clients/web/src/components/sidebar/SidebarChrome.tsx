@@ -38,6 +38,7 @@ import { Button } from "../ui/button";
 import {
   Menu,
   MenuCheckboxItem,
+  MenuGroup,
   MenuGroupLabel,
   MenuItem,
   MenuPopup,
@@ -390,20 +391,22 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
                   <TooltipPopup side="top">{gt("Customize plugin shortcuts")}</TooltipPopup>
                 </Tooltip>
                 <MenuPopup side="top" align="start" sideOffset={8}>
-                  <MenuGroupLabel>{gt("Bottom-left shortcuts")}</MenuGroupLabel>
-                  {pluginShortcutOptions.map((item) => {
-                    const checked = !hiddenPluginSet.has(item.pluginId);
-                    return (
-                      <MenuCheckboxItem
-                        key={item.pluginId}
-                        variant="switch"
-                        checked={checked}
-                        onCheckedChange={(next) => togglePluginShortcut(item.pluginId, next)}
-                      >
-                        {item.title}
-                      </MenuCheckboxItem>
-                    );
-                  })}
+                  <MenuGroup>
+                    <MenuGroupLabel>{gt("Bottom-left shortcuts")}</MenuGroupLabel>
+                    {pluginShortcutOptions.map((item) => {
+                      const checked = !hiddenPluginSet.has(item.pluginId);
+                      return (
+                        <MenuCheckboxItem
+                          key={item.pluginId}
+                          variant="switch"
+                          checked={checked}
+                          onCheckedChange={(next) => togglePluginShortcut(item.pluginId, next)}
+                        >
+                          {item.title}
+                        </MenuCheckboxItem>
+                      );
+                    })}
+                  </MenuGroup>
                   <MenuSeparator />
                   <MenuItem
                     onClick={() => {
