@@ -1021,12 +1021,13 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   );
 
   const tags = thread.source.tags ?? [];
+  const visibleTags = folderTag ? tags.filter((tag) => tag !== folderTag) : tags;
   const rowAccessibilityLabel =
     tags.length > 0
       ? `${baseAccessibilityLabel}, ${gt("Labels: {labels}", { labels: tags.join(", ") })}`
       : baseAccessibilityLabel;
   const tagBadges =
-    tags.length > 0 ? (
+    visibleTags.length > 0 ? (
       <Text
         numberOfLines={1}
         className={cn(
@@ -1036,11 +1037,11 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
             : rowAppearance.mutedForegroundClassName,
         )}
       >
-        {tags
+        {visibleTags
           .slice(0, 2)
           .map((tag) => `#${tag}`)
           .join(" · ")}
-        {tags.length > 2 ? ` +${tags.length - 2}` : ""}
+        {visibleTags.length > 2 ? ` +${visibleTags.length - 2}` : ""}
       </Text>
     ) : null;
 
