@@ -202,11 +202,19 @@ type rpcResponse struct {
 
 type rpcServer struct {
 	store     *secretStore
+	ota       *otaManager
 	mu        sync.Mutex
 	handles   map[string]bool
 	writeMu   sync.Mutex
 	out       io.Writer
 	closeHook func()
+}
+
+func (r *rpcServer) closeAllHandles() {
+	mobile.CloseAll()
+	r.mu.Lock()
+	clear(r.handles)
+	r.mu.Unlock()
 }
 
 func newRPCServer(store *secretStore, out io.Writer) *rpcServer {
@@ -332,10 +340,7 @@ func (r *rpcServer) dispatch(method string, rawParams json.RawMessage) (any, err
 		return result, nil
 
 	case "tailcat.closeAll":
-		mobile.CloseAll()
-		r.mu.Lock()
-		clear(r.handles)
-		r.mu.Unlock()
+		r.closeAllHandles()
 		return true, nil
 
 	case "tailcat.describeAddress":
@@ -385,6 +390,45 @@ func (r *rpcServer) dispatch(method string, rawParams json.RawMessage) (any, err
 		}
 		return true, nil
 
+	case "webUpdate.getState":
+		if r.ota == nil {
+			return disabledOTAState(), nil
+		}
+		return r.ota.GetState(), nil
+
+	case "webUpdate.check":
+		if r.ota == nil {
+			return disabledOTAState(), nil
+		}
+		var params struct {
+			AutoDownload bool `json:"autoDownload"`
+			Quiet        bool `json:"quiet"`
+		}
+		if len(rawParams) > 0 && string(rawParams) != "null" {
+			if err := json.Unmarshal(rawParams, &params); err != nil {
+				return nil, errors.New("invalid webUpdate.check params")
+			}
+		}
+		return r.ota.Check(context.Background(), params.AutoDownload, params.Quiet)
+
+	case "webUpdate.download":
+		if r.ota == nil {
+			return nil, errors.New("web updates are unavailable")
+		}
+		return r.ota.Download(context.Background())
+
+	case "webUpdate.apply":
+		if r.ota == nil {
+			return nil, errors.New("web updates are unavailable")
+		}
+		return r.ota.Apply(r.closeAllHandles)
+
+	case "webUpdate.resetToBundled":
+		if r.ota == nil {
+			return nil, errors.New("web updates are unavailable")
+		}
+		return r.ota.ResetToBundled(r.closeAllHandles)
+
 	default:
 		return nil, fmt.Errorf("unknown method: %s", method)
 	}
@@ -414,6 +458,8 @@ func main() {
 	webDir := flag.String("web-dir", "", "bundled static web directory")
 	dataDir := flag.String("data-dir", filepath.Join(home, "Library", "Application Support", "T3Lite"), "private data directory")
 	port := flag.Int("port", 49371, "loopback web server port (0 for ephemeral)")
+	updateURL := flag.String("update-url", "", "optional self-hosted macOS web OTA manifest URL")
+	allowLocalHTTP := flag.Bool("allow-local-http", false, "allow loopback HTTP update URLs for local testing")
 	flag.Parse()
 
 	store, err := openSecretStore(*dataDir)
@@ -422,14 +468,27 @@ func main() {
 		os.Exit(1)
 	}
 
+	rpc := newRPCServer(store, os.Stdout)
 	var httpServer *http.Server
 	webURL := ""
 	if *webDir != "" {
-		handler, err := makeStaticHandler(*webDir)
+		otaMgr, handler, err := newOTAManager(otaConfig{
+			bundledWebDir:  *webDir,
+			dataDir:        *dataDir,
+			updateURL:      *updateURL,
+			allowLocalHTTP: *allowLocalHTTP,
+		})
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "static handler: %v\n", err)
 			os.Exit(1)
 		}
+		otaMgr.setOnState(func(state otaStateSnapshot) {
+			rpc.writeJSON(map[string]any{
+				"event": "webUpdate.state",
+				"state": state,
+			})
+		})
+		rpc.ota = otaMgr
 		listener, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", *port))
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "listen loopback: %v\n", err)
@@ -444,7 +503,6 @@ func main() {
 		}()
 	}
 
-	rpc := newRPCServer(store, os.Stdout)
 	rpc.writeJSON(map[string]any{
 		"event":  "ready",
 		"webUrl": webURL,

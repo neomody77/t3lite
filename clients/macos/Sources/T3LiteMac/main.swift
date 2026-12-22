@@ -8,6 +8,8 @@ final class HelperProcess {
     private let helperURL: URL
     private let webDirURL: URL
     private let port: Int
+    private let updateURL: String?
+    private let allowLocalHTTP: Bool
     private let queue = DispatchQueue(label: "cc.shdev.t3lite.helper")
 
     private var process: Process?
@@ -22,11 +24,20 @@ final class HelperProcess {
 
     var onReady: ((URL) -> Void)?
     var onHandlesClosed: (([String]) -> Void)?
+    var onWebUpdateState: (([String: Any]) -> Void)?
 
-    init(helperURL: URL, webDirURL: URL, port: Int = defaultWebPort) {
+    init(
+        helperURL: URL,
+        webDirURL: URL,
+        port: Int = defaultWebPort,
+        updateURL: String? = nil,
+        allowLocalHTTP: Bool = false
+    ) {
         self.helperURL = helperURL
         self.webDirURL = webDirURL
         self.port = port
+        self.updateURL = updateURL
+        self.allowLocalHTTP = allowLocalHTTP
     }
 
     func start() {
@@ -88,10 +99,17 @@ final class HelperProcess {
         guard !shuttingDown else { return }
         let proc = Process()
         proc.executableURL = helperURL
-        proc.arguments = [
+        var args = [
             "--web-dir", webDirURL.path,
             "--port", String(port),
         ]
+        if let updateURL = updateURL, !updateURL.isEmpty {
+            args.append(contentsOf: ["--update-url", updateURL])
+        }
+        if allowLocalHTTP {
+            args.append("--allow-local-http")
+        }
+        proc.arguments = args
 
         let inPipe = Pipe()
         let outPipe = Pipe()
@@ -161,15 +179,25 @@ final class HelperProcess {
                   let obj = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any] else {
                 continue
             }
-            if let event = obj["event"] as? String, event == "ready",
-               let webUrlText = obj["webUrl"] as? String,
-               let url = URL(string: webUrlText) {
-                restartCount = 0
-                let callback = onReady
-                DispatchQueue.main.async {
-                    callback?(url)
+            if let event = obj["event"] as? String {
+                if event == "ready",
+                   let webUrlText = obj["webUrl"] as? String,
+                   let url = URL(string: webUrlText) {
+                    restartCount = 0
+                    let callback = onReady
+                    DispatchQueue.main.async {
+                        callback?(url)
+                    }
+                    continue
                 }
-                continue
+                if event == "webUpdate.state",
+                   let state = obj["state"] as? [String: Any] {
+                    let callback = onWebUpdateState
+                    DispatchQueue.main.async {
+                        callback?(state)
+                    }
+                    continue
+                }
             }
             guard let idNumber = obj["id"] as? NSNumber else { continue }
             let id = idNumber.intValue
@@ -206,6 +234,8 @@ private let bridgeBootstrapScript = """
   const openUrlListeners = new Set();
   const handlesClosedListeners = new Set();
   const fullscreenListeners = new Set();
+  const webUpdateStateListeners = new Set();
+  const checkForUpdatesListeners = new Set();
   const openUrlBuffer = [];
 
   function post(payload) {
@@ -253,6 +283,16 @@ private let bridgeBootstrapScript = """
         try { listener(fullscreenState); } catch {}
       }
     },
+    emitWebUpdateState(state) {
+      for (const listener of webUpdateStateListeners) {
+        try { listener(state); } catch {}
+      }
+    },
+    emitCheckForUpdates() {
+      for (const listener of checkForUpdatesListeners) {
+        try { listener(); } catch {}
+      }
+    },
   };
 
   window.__t3NativeMac = {
@@ -297,6 +337,21 @@ private let bridgeBootstrapScript = """
       },
       startWindowDrag: () => post({ action: "shell.startWindowDrag" }),
       toggleMaximize: () => post({ action: "shell.toggleMaximize" }),
+    },
+    webUpdate: {
+      getState: () => invoke("webUpdate.getState"),
+      check: (options) => invoke("webUpdate.check", options || {}),
+      download: () => invoke("webUpdate.download"),
+      apply: () => invoke("webUpdate.apply"),
+      resetToBundled: () => invoke("webUpdate.resetToBundled"),
+      onStateChange(listener) {
+        webUpdateStateListeners.add(listener);
+        return () => webUpdateStateListeners.delete(listener);
+      },
+      onCheckRequested(listener) {
+        checkForUpdatesListeners.add(listener);
+        return () => checkForUpdatesListeners.delete(listener);
+      },
     },
   };
 
@@ -354,7 +409,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         }
         let helperURL = execDir.appendingPathComponent("t3lite-mac-helper")
         let webDirURL = resourcesDir.appendingPathComponent("web")
-        helper = HelperProcess(helperURL: helperURL, webDirURL: webDirURL, port: defaultWebPort)
+        let envUpdateURL = ProcessInfo.processInfo.environment["T3LITE_MACOS_UPDATE_URL"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let plistUpdateURL = (Bundle.main.object(forInfoDictionaryKey: "T3LiteWebUpdateURL") as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let updateURL = (envUpdateURL?.isEmpty == false) ? envUpdateURL : plistUpdateURL
+        let allowLocalHTTP = ProcessInfo.processInfo.environment["T3LITE_MACOS_UPDATE_ALLOW_LOCAL_HTTP"] == "1"
+            || (Bundle.main.object(forInfoDictionaryKey: "T3LiteWebUpdateAllowLocalHTTP") as? Bool) == true
+        helper = HelperProcess(
+            helperURL: helperURL,
+            webDirURL: webDirURL,
+            port: defaultWebPort,
+            updateURL: updateURL,
+            allowLocalHTTP: allowLocalHTTP
+        )
         helper.onReady = { [weak self] url in
             guard let self = self else { return }
             let needsLoad = self.webURL == nil
@@ -365,6 +431,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         }
         helper.onHandlesClosed = { [weak self] handles in
             self?.callJSEvent(method: "emitHandlesClosed", payload: handles)
+        }
+        helper.onWebUpdateState = { [weak self] state in
+            self?.callJSEvent(method: "emitWebUpdateState", payload: state)
         }
         helper.start()
     }
@@ -439,6 +508,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
         let appMenuItem = NSMenuItem()
         let appMenu = NSMenu()
         appMenu.addItem(withTitle: "About T3Lite", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        let checkUpdatesItem = NSMenuItem(title: "Check for Updates…", action: #selector(checkForUpdatesFromMenu), keyEquivalent: "")
+        checkUpdatesItem.target = self
+        appMenu.addItem(checkUpdatesItem)
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Hide T3Lite", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         let hideOthers = appMenu.addItem(withTitle: "Hide Others", action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
@@ -507,6 +579,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
 
     @objc private func reloadWebView() {
         webView?.reload()
+    }
+
+    @objc private func checkForUpdatesFromMenu() {
+        window?.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        callJSEvent(method: "emitCheckForUpdates", payload: true)
+    }
+
+    private func reloadAfterWebUpdate() {
+        guard let webView = webView else { return }
+        let cacheTypes: Set<String> = [
+            WKWebsiteDataTypeDiskCache,
+            WKWebsiteDataTypeMemoryCache,
+        ]
+        webView.configuration.websiteDataStore.removeData(ofTypes: cacheTypes, modifiedSince: .distantPast) { [weak self] in
+            DispatchQueue.main.async {
+                guard let self = self, let webView = self.webView else { return }
+                if webView.url != nil {
+                    webView.reloadFromOrigin()
+                } else if let url = self.webURL {
+                    webView.load(URLRequest(url: url))
+                }
+            }
+        }
     }
 
     @objc private func zoomInWebView() {
@@ -590,6 +686,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKSc
                     self?.resolveJS(id: id, value: path)
                 } else {
                     self?.resolveJS(id: id, value: nil)
+                }
+            }
+            return
+        case "webUpdate.apply", "webUpdate.resetToBundled":
+            guard let id = requestId else { return }
+            helper.call(method: action, params: params) { [weak self] result in
+                DispatchQueue.main.async {
+                    switch result {
+                    case .success(let value):
+                        self?.resolveJS(id: id, value: value)
+                        self?.reloadAfterWebUpdate()
+                    case .failure(let error):
+                        self?.rejectJS(id: id, message: error.localizedDescription)
+                    }
                 }
             }
             return

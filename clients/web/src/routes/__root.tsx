@@ -33,6 +33,7 @@ import { SnapShotCoordinator } from "../components/desktop/SnapShotCoordinator";
 import { DesktopAppActivationCoordinator } from "../components/desktop/DesktopAppActivationCoordinator";
 import { DesktopWebLinkCoordinator } from "../components/desktop/DesktopWebLinkCoordinator";
 import { NativeMacLinkCoordinator } from "../components/desktop/NativeMacLinkCoordinator";
+import { NativeMacUpdateCoordinator } from "../components/desktop/NativeMacUpdateCoordinator";
 import { RunningThreadKeepAlive } from "../components/desktop/RunningThreadKeepAlive";
 import { ReopenClosedViewShortcut } from "../components/ReopenClosedViewShortcut";
 import { ConnectDeviceApprovalCoordinator } from "../components/ConnectDeviceApprovalCoordinator";
@@ -195,6 +196,7 @@ function RootRouteBranch() {
         </>
       ) : null}
       <NativeMacLinkCoordinator />
+      <NativeMacUpdateCoordinator />
       {isElectron ? <RunningThreadKeepAlive /> : null}
       <RelayClientInstallDialog />
       <ConnectOnboardingDialog />

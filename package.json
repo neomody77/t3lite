@@ -18,6 +18,7 @@
     "test:mobile": "vp run --filter @t3tools/mobile test",
     "test:runtime": "vp run --filter @t3tools/client-runtime test",
     "test:wiki": "node --test plugins/wiki/*.test.mjs",
+    "test:scripts": "pnpm --filter @t3tools/scripts test",
     "test:security": "node --test scripts/pre-push-security-check.test.mjs",
     "security:check": "node scripts/pre-push-security-check.mjs --all",
     "security:check:staged": "node scripts/pre-push-security-check.mjs --staged",

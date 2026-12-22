@@ -41,11 +41,74 @@ export interface NativeMacShellBridge {
   readonly toggleMaximize: () => void;
 }
 
+export type NativeMacWebUpdateStatus =
+  | "idle"
+  | "checking"
+  | "up-to-date"
+  | "available"
+  | "downloading"
+  | "ready"
+  | "incompatible"
+  | "error";
+
+export interface NativeMacWebBundleInfo {
+  readonly source: "bundled" | "ota";
+  readonly id?: string;
+  readonly bundleHash: string;
+  readonly version?: string;
+  readonly commit?: string;
+  readonly createdAt?: string;
+}
+
+export interface NativeMacWebUpdateReleaseInfo {
+  readonly id: string;
+  readonly bundleHash: string;
+  readonly version: string;
+  readonly commit?: string;
+  readonly createdAt: string;
+  readonly totalBytes: number;
+  readonly fileCount: number;
+}
+
+export interface NativeMacWebUpdateProgress {
+  readonly downloadedFiles: number;
+  readonly totalFiles: number;
+  readonly reusedFiles: number;
+  readonly downloadedBytes: number;
+  readonly totalBytes: number;
+}
+
+export interface NativeMacWebUpdateState {
+  readonly enabled: boolean;
+  readonly status: NativeMacWebUpdateStatus;
+  readonly bridgeVersion: number;
+  readonly current?: NativeMacWebBundleInfo;
+  readonly available?: NativeMacWebUpdateReleaseInfo;
+  readonly pending?: NativeMacWebUpdateReleaseInfo;
+  readonly progress?: NativeMacWebUpdateProgress;
+  readonly checkedAt?: string;
+  readonly error?: string;
+}
+
+export interface NativeMacWebUpdateBridge {
+  readonly getState: () => Promise<NativeMacWebUpdateState>;
+  readonly check: (options?: {
+    readonly autoDownload?: boolean;
+    readonly quiet?: boolean;
+  }) => Promise<NativeMacWebUpdateState>;
+  readonly download: () => Promise<NativeMacWebUpdateState>;
+  readonly apply: () => Promise<NativeMacWebUpdateState>;
+  readonly resetToBundled: () => Promise<NativeMacWebUpdateState>;
+  readonly onStateChange: (listener: (state: NativeMacWebUpdateState) => void) => () => void;
+  readonly onCheckRequested: (listener: () => void) => () => void;
+}
+
 export interface NativeMacBridge {
   readonly platform: "darwin";
   readonly tailcat: NativeMacTailcatBridge;
   readonly secrets: NativeMacSecretsBridge;
   readonly shell: NativeMacShellBridge;
+  readonly webUpdate?: NativeMacWebUpdateBridge;
 }
 
 declare global {

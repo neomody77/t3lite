@@ -36,7 +36,9 @@ import { resolvePastedPath } from "@t3tools/shared/path";
 import * as Equal from "effect/Equal";
 import * as Schema from "effect/Schema";
 import { APP_VERSION, HOSTED_APP_CHANNEL, HOSTED_APP_CHANNEL_LABEL } from "../../branding";
+import { getNativeMacBridge } from "../../connection/nativeMacBridge";
 import { AboutVersionTitle } from "./AboutVersionTitle";
+import { NativeMacAboutSection } from "./NativeMacAboutSection";
 import { CliCommandSettingsRow } from "./CliCommandSettingsRow";
 import {
   canCheckForUpdate,
@@ -2588,7 +2590,9 @@ export function AboutSettingsPanel() {
             }
           />
         ) : null}
-        {isElectron || HOSTED_APP_CHANNEL ? (
+        {getNativeMacBridge()?.webUpdate ? (
+          <NativeMacAboutSection />
+        ) : isElectron || HOSTED_APP_CHANNEL ? (
           <AboutVersionSection />
         ) : (
           <>
