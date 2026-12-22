@@ -1582,6 +1582,7 @@ function presentationRestart(
     previous.display.toolCallVisibility !== display.toolCallVisibility ||
     previous.display.revealedMessageId !== display.revealedMessageId ||
     previous.display.hasSubagents !== display.hasSubagents ||
+    Boolean(previous.display.hideStandaloneAgentsRow) !== Boolean(display.hideStandaloneAgentsRow) ||
     previous.display.environmentId !== display.environmentId ||
     previous.display.childThreadInputs !== display.childThreadInputs ||
     !setsEqual(previous.expandedRunIds, expandedRunIds) ||
@@ -1736,6 +1737,7 @@ function liveAnswerPreview(feed: ReadonlyArray<ThreadFeedEntry>): string | null 
 
 export interface ThreadFeedDisplay {
   readonly hasSubagents?: boolean;
+  readonly hideStandaloneAgentsRow?: boolean;
   readonly environmentId?: EnvironmentId;
   readonly childThreadInputs?:
     | ReadonlyArray<{ readonly id: ThreadId; readonly environmentId: EnvironmentId }>
@@ -2171,7 +2173,11 @@ export function deriveThreadFeedPresentation(
   }
   // Zen and pruned histories can have an agent family without a visible work fold.
   // Keep it below Thinking so live status stays anchored above secondary agent navigation.
-  if (display.hasSubagents && !result.some((row) => row.type === "run-fold" && row.agents)) {
+  if (
+    display.hasSubagents &&
+    !display.hideStandaloneAgentsRow &&
+    !result.some((row) => row.type === "run-fold" && row.agents)
+  ) {
     const last = result.at(-1);
     const runId = RunId.make("runless:agents");
     result.push({

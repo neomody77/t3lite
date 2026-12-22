@@ -2381,3 +2381,24 @@ it("places the standalone Agents row below Thinking", () => {
   expect(thinkingIndex).toBeGreaterThanOrEqual(0);
   expect(agentsIndex).toBeGreaterThan(thinkingIndex);
 });
+
+it("omits the standalone Agents row when hideStandaloneAgentsRow is enabled", () => {
+  const at = "2026-06-20T00:00:02.000Z";
+  const feed = buildThreadFeed([projected(userMessage(), 0)]);
+  const rows = deriveThreadFeedPresentation(
+    feed,
+    { runId, status: "running", startedAt: at, completedAt: null },
+    new Set(),
+    new Set(),
+    at,
+    false,
+    undefined,
+    {
+      toolCallVisibility: "hideAll",
+      revealedMessageId: null,
+      hasSubagents: true,
+      hideStandaloneAgentsRow: true,
+    },
+  );
+  expect(rows.some((row) => row.type === "run-fold" && row.id === "thread-agents")).toBe(false);
+});

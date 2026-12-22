@@ -1509,6 +1509,7 @@ function ThreadDetailBody(
   };
 
   const showScrollToEndButton = !props.draftMode && contentPresentationKind === "ready" && !isAtEnd;
+  const showBottomAgentsEntry = hasSubagents && !props.draftMode && !composerSlotHidden;
   const { themeAppearance } = useAppearancePreferences();
   const isDarkMode = themeAppearance === "dark";
 
@@ -1590,6 +1591,7 @@ function ThreadDetailBody(
                   feed={props.selectedThreadFeed}
                   childThreadInputs={childThreadInputs}
                   onOpenAgents={hasSubagents ? handleOpenAgents : undefined}
+                  hideStandaloneAgentsRow={showBottomAgentsEntry}
                   pendingHandoff={props.pendingHandoff}
                   statusLines={statusLines}
                   worktreeSetup={props.worktreeSetup}
@@ -1919,7 +1921,7 @@ function ThreadDetailBody(
                   </ComposerPanels>
                 </View>
 
-                {hasSubagents && !props.draftMode && !composerSlotHidden ? (
+                {showBottomAgentsEntry ? (
                   <View
                     pointerEvents="box-none"
                     className="w-full flex-row items-center self-center px-4 pb-1.5 pt-0.5"
