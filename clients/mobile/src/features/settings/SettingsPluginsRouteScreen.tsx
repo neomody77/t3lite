@@ -16,6 +16,13 @@ import * as Dialog from "../../components/ui/Dialog";
 import { ListRow } from "../../components/ui/ListRow";
 import { ListToggleRow } from "../../components/ui/ListToggleRow";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
+import { AsyncResult } from "effect/reactivity";
+import {
+  isPluginShortcutPinned,
+  resolveMobilePluginIcon,
+  togglePluginShortcut,
+} from "../plugins/pluginShortcuts";
+import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
 import { environmentServerConfigsAtom, serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { SettingsScreen } from "./components/SettingsScreen";
@@ -27,28 +34,6 @@ function failureMessage(result: AtomCommandResult<unknown, unknown>) {
   return err instanceof Error && err.message.trim() ? err.message : "Operation failed.";
 }
 
-function resolveMobilePluginIcon(icon?: string) {
-  switch (icon?.trim().toLowerCase()) {
-    case "chart-bar":
-    case "bar-chart":
-    case "usage":
-      return "chart.bar.xaxis" as const;
-    case "clock":
-    case "timer":
-      return "clock" as const;
-    case "layout-dashboard":
-    case "dashboard":
-    case "board":
-    case "kanban":
-    case "columns":
-      return "square.split.2x1" as const;
-    case "terminal":
-      return "terminal" as const;
-    default:
-      return "doc.text" as const;
-  }
-}
-
 function PluginMobileCard(props: {
   readonly environmentId: EnvironmentId;
   readonly plugin: PluginSummary;
@@ -57,6 +42,12 @@ function PluginMobileCard(props: {
   const navigation = useNavigation();
   const setEnabled = useAtomCommand(serverEnvironment.setPluginEnabled, { reportFailure: false });
   const updateConfig = useAtomCommand(serverEnvironment.updatePluginConfig, { reportFailure: false });
+  const preferences = useAtomValue(mobilePreferencesAtom);
+  const savePreferences = useAtomCommand(saveMobilePreferences, { reportFailure: false });
+  const pinnedShortcuts = AsyncResult.isSuccess(preferences)
+    ? preferences.value.pinnedPluginShortcuts
+    : undefined;
+  const shortcutPinned = isPluginShortcutPinned(props.plugin.id, pinnedShortcuts);
   const [draft, setDraft] = useState<Record<string, unknown>>(() => ({ ...props.plugin.config }));
   const [saving, setSaving] = useState(false);
 
@@ -126,6 +117,24 @@ function PluginMobileCard(props: {
             />
           ))
         : null}
+      {props.plugin.sidebarPages.length > 0 ? (
+        <ListToggleRow
+          icon="pin"
+          label={gt("Bottom-left shortcut")}
+          description={gt("Show in bottom-left quick access bar")}
+          value={shortcutPinned}
+          onValueChange={() => {
+            void savePreferences({
+              transform: (current) => ({
+                pinnedPluginShortcuts: togglePluginShortcut(
+                  props.plugin.id,
+                  current.pinnedPluginShortcuts,
+                ),
+              }),
+            });
+          }}
+        />
+      ) : null}
       {props.plugin.settingsSchema.map((field) => {
         const rawVal = draft[field.key] ?? props.plugin.config[field.key] ?? field.default;
         if (field.type === "boolean") {

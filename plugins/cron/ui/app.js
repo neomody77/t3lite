@@ -56,27 +56,30 @@
   function syncNativeHeader() {
     if (!isNative) return;
     const job = currentJob();
-    const actions = [
-      { id: "jobs", label: "Jobs", icon: "menu" },
-      { id: "new", label: "New Job", icon: "plus" },
-    ];
-    if (job) {
-      actions.push({ id: "run", label: "Run Now", icon: "refresh" });
-      actions.push({ id: "edit", label: "Edit", icon: "edit", overflow: true });
-      actions.push({
-        id: "toggle",
-        label: job.enabled ? "Disable" : "Enable",
-        icon: "save",
-        overflow: true,
-      });
-      actions.push({
-        id: "delete",
-        label: "Delete",
-        icon: "delete",
-        overflow: true,
-        destructive: true,
-      });
-    }
+    const actions = job
+      ? [
+          { id: "jobs", label: "Jobs", icon: "menu" },
+          { id: "run", label: "Run Now", icon: "refresh" },
+          { id: "new", label: "New Job", icon: "plus", overflow: true },
+          { id: "edit", label: "Edit", icon: "edit", overflow: true },
+          {
+            id: "toggle",
+            label: job.enabled ? "Disable" : "Enable",
+            icon: "save",
+            overflow: true,
+          },
+          {
+            id: "delete",
+            label: "Delete",
+            icon: "delete",
+            overflow: true,
+            destructive: true,
+          },
+        ]
+      : [
+          { id: "new", label: "New Job", icon: "plus" },
+          { id: "refresh", label: "Refresh", icon: "refresh" },
+        ];
     plugin.host
       .setHeader({
         title: job ? job.name : "Crontab",
@@ -167,6 +170,7 @@
 
   async function renderDetail() {
     const job = currentJob();
+    document.body.classList.toggle("is-list-view", !job);
     syncNativeHeader();
     if (!job) {
       $("detail-pane").classList.add("hidden");
@@ -382,9 +386,6 @@
     state.jobs = res.jobs || [];
     if (state.selectedJobId && !state.jobs.some((j) => j.id === state.selectedJobId)) {
       state.selectedJobId = null;
-    }
-    if (!state.selectedJobId && state.jobs.length > 0) {
-      state.selectedJobId = state.jobs[0].id;
     }
     renderJobList();
     await renderDetail();
@@ -743,8 +744,10 @@
     }
   });
 
-  plugin.onHeaderAction((actionId) => {
+  plugin.onHeaderAction((action) => {
+    const actionId = typeof action === "string" ? action : action?.id;
     if (actionId === "jobs") toggleSidebar();
+    else if (actionId === "refresh") void refreshJobs();
     else if (actionId === "new") openModal(null);
     else if (actionId === "run") void handleRunNow();
     else if (actionId === "edit") {

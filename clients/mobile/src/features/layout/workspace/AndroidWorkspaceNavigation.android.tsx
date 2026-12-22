@@ -6,8 +6,11 @@ import {
 import { requireNativeView } from "expo";
 import { msg, useGT, useMessages } from "gt-react-native";
 import { CommonActions, useNavigation } from "@react-navigation/native";
+import { useAtomValue } from "@effect/atom-react";
+import { AsyncResult } from "effect/reactivity";
 import {
   Keyboard,
+  Pressable,
   processColor,
   useWindowDimensions,
   View,
@@ -16,10 +19,17 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { SymbolView } from "../../../components/ui/AppSymbol";
 import { useAndroidControlSizing } from "../../../components/ui/useAndroidControlSizing";
 import { useToolbarLayout } from "../../../components/ui/useToolbarLayout";
 import { rootNavigationRef } from "../../../lib/rootNavigation";
+import { mobilePreferencesAtom } from "../../../state/preferences";
+import { environmentServerConfigsAtom } from "../../../state/server";
 import { useWorkspaceConnectionState } from "../../../state/workspace";
+import {
+  resolveMobilePluginIcon,
+  resolvePinnedPluginPages,
+} from "../../plugins/pluginShortcuts";
 import { androidWorkspaceNavigationColors } from "./android-workspace-navigation-colors";
 import {
   androidWorkspaceTabNavigationState,
@@ -197,6 +207,33 @@ export function FloatingWorkspaceTabs(props: {
   readonly onSelect?: () => void;
 }) {
   const insets = useSafeAreaInsets();
+  const navigation = useNavigation();
+  const keyboardVisible = useSoftKeyboardShowing();
+  const preferences = useAtomValue(mobilePreferencesAtom);
+  const serverConfigs = useAtomValue(environmentServerConfigsAtom);
+  const { themeVariables: colors } = useAppearancePreferences();
+  const { scale, fabSize } = useAndroidControlSizing();
+  const window = useWindowDimensions();
+  const order = useNavigationTabOrder();
+  const hidden = useHiddenNavigationTabs();
+  const tabsCount = visibleNavigationTabs(order, hidden, 4).length + 1;
+  const pinnedShortcuts = AsyncResult.isSuccess(preferences)
+    ? preferences.value.pinnedPluginShortcuts
+    : undefined;
+  const pinnedPages = resolvePinnedPluginPages(serverConfigs, pinnedShortcuts);
+
+  const barWidth =
+    (props.paneWidth ?? window.width) -
+    (Math.max(insets.left, FLOATING_TABS.edge) - FLOATING_TABS.edge);
+  const baseMetrics = floatingTabsMetrics(tabsCount, scale, fabSize, barWidth, false);
+  const slotWidth = Math.max(44, Math.min(48, baseMetrics.height - 6));
+  const pillGap = 8;
+  const fabReserve = 2 * FLOATING_TABS.edge + FLOATING_TABS.gap + baseMetrics.height;
+  const availableForPlugins = Math.max(0, barWidth - baseMetrics.pill - fabReserve - pillGap - 8);
+  const maxPluginButtons = Math.max(0, Math.floor((availableForPlugins - 8) / slotWidth));
+  const visiblePlugins = keyboardVisible ? [] : pinnedPages.slice(0, maxPluginButtons);
+  const { containerColor, unselectedColor } = androidWorkspaceNavigationColors(colors, false, true);
+
   return (
     <View
       pointerEvents="box-none"
@@ -205,10 +242,66 @@ export function FloatingWorkspaceTabs(props: {
         left: Math.max(insets.left, FLOATING_TABS.edge) - FLOATING_TABS.shadow,
         right: 0,
         bottom: insets.bottom + FLOATING_TABS.bottom - FLOATING_TABS.shadow,
-        alignItems: "flex-start",
+        flexDirection: "row",
+        alignItems: "center",
       }}
     >
-      <AndroidWorkspaceNavigation {...props} floating />
+      <AndroidWorkspaceNavigation
+        {...props}
+        fillWidth={visiblePlugins.length === 0 ? props.fillWidth : false}
+        floating
+      />
+      {visiblePlugins.length > 0 ? (
+        <View
+          style={{
+            marginLeft: pillGap - FLOATING_TABS.shadow,
+            height: baseMetrics.height,
+            borderRadius: baseMetrics.height / 2,
+            backgroundColor: containerColor,
+            flexDirection: "row",
+            alignItems: "center",
+            paddingHorizontal: 4,
+            borderWidth: 1,
+            borderColor: colors["--color-border"],
+            elevation: 6,
+            shadowColor: "#000000",
+            shadowOpacity: 0.14,
+            shadowRadius: 8,
+            shadowOffset: { width: 0, height: 3 },
+          }}
+        >
+          {visiblePlugins.map((item) => (
+            <Pressable
+              key={`${item.environmentId}:${item.pluginId}:${item.pageId}`}
+              accessibilityRole="button"
+              accessibilityLabel={item.title}
+              onPress={() => {
+                Keyboard.dismiss();
+                navigation.navigate("PluginPage", {
+                  environmentId: String(item.environmentId),
+                  pluginId: item.pluginId,
+                  pageId: item.pageId,
+                  title: item.title,
+                });
+              }}
+              style={({ pressed }) => ({
+                width: slotWidth,
+                height: baseMetrics.height - 8,
+                borderRadius: (baseMetrics.height - 8) / 2,
+                alignItems: "center",
+                justifyContent: "center",
+                opacity: pressed ? 0.6 : 1,
+              })}
+            >
+              <SymbolView
+                name={resolveMobilePluginIcon(item.icon)}
+                size={20}
+                tintColor={unselectedColor}
+              />
+            </Pressable>
+          ))}
+        </View>
+      ) : null}
     </View>
   );
 }

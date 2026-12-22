@@ -36,15 +36,15 @@ Eight standardized namespaces cover current and foreseeable plugin use cases:
 | `workspace.read` | `core.workspace.listProjects`, `core.workspace.listProviders({ includeLimits?, refreshLimits? })`, `core.workspace.getEnvironment` | `cron`, `usage`, dashboards, automations |
 | `threads.read` | `core.threads.list`, `core.threads.get` | `cron`, summaries, notifications |
 | `threads.write` | `core.threads.create` (optional `initialPrompt`), `core.threads.sendMessage`, `core.threads.stop` | `cron`, webhook/bot triggers, workflows |
-| `telemetry.read` | `core.telemetry.queryUsageRecords`, `core.telemetry.getPricingCatalog` (raw normalized usage records + baseline rates; plugins compute rollups/buckets/cost) | `usage`, budget alerts, billing exports |
-| `storage.kv` | Plugin-scoped atomic KV store under `userdata/plugins/<pluginId>/` (`get`, `set`, `delete`, `list`) | `cron`, `usage`, stateful plugins |
+| `telemetry.read` | `core.telemetry.queryUsageRecords`, `core.telemetry.getPricingCatalog` (raw normalized usage records + baseline rates; plugins compute rollups/buckets/cost) | `board` (built-in Usage), budget alerts, billing exports |
+| `storage.kv` | Plugin-scoped atomic KV store under `userdata/plugins/<pluginId>/` (`get`, `set`, `delete`, `list`) | `cron`, stateful plugins |
 | `plugins.call` | `core.plugins.list`, `core.plugins.call({ pluginId, method, params })` (self-call & cycle guarded, 30s timeout, audited as `actorType: "plugin"`) | `board`, workflow/automation compositions |
 | `events.subscribe` | Core lifecycle events (`thread.completed`, `thread.failed`, `run.finished`, `project.changed`, `provider.statusChanged`, `settings.changed`) via stdio notification or cursor pull | automations, notifications, live dashboards |
 | `ui.contribute` | Declarative `plugin.json` extension points: `sidebarPages` (live), plus planned `composerMentions` (replacing hardcoded wiki `@` search), `threadActions`, `settingsSections` | `wiki`, `usage`, `cron`, future UI extensions |
 
 ### Why Raw Primitives Matter
 
-Instead of exposing `host.getUsageSummary` (which couples server code to period buckets, chart layout, and override logic), `core.telemetry.queryUsageRecords` returns normalized usage events and `core.telemetry.getPricingCatalog` returns baseline model pricing. `plugins/usage`, a future budget-alert plugin, or a billing exporter can all compute their own metrics without touching `server/internal/host`.
+Instead of exposing `host.getUsageSummary` (which couples server code to period buckets, chart layout, and override logic), `core.telemetry.queryUsageRecords` returns normalized usage events and `core.telemetry.getPricingCatalog` returns baseline model pricing. `plugins/board` (which now includes the built-in Usage dashboard & live widgets), a future budget-alert plugin, or a billing exporter can all compute their own metrics without touching `server/internal/host`.
 
 ## Isolation & Operations Contract
 

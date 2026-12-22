@@ -210,12 +210,8 @@ export function PluginPageView(props: {
     if (explicitRoutePath || Object.keys(params).length > 0) {
       return { path: explicitRoutePath, params };
     }
-    if (routeStorageKey) {
-      const stored = readLastPluginRoute(routeStorageKey);
-      if (stored) return stored;
-    }
     return { path: "", params: {} };
-  }, [explicitRoutePath, explicitRouteParamsKey, routeStorageKey]);
+  }, [explicitRoutePath, explicitRouteParamsKey]);
   const effectiveRouteKey = serializeRouteKey(effectiveRoute);
   const effectiveRouteRef = useRef<PluginRouteState>(effectiveRoute);
   useEffect(() => {

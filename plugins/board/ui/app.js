@@ -1,15 +1,29 @@
 (function () {
   const plugin = window.t3Plugin;
-  const isNative = Boolean(window.ReactNativeWebView);
+  const isNative = Boolean(window.ReactNativeWebView || window.__t3PluginNativeHeader);
   if (isNative) document.body.classList.add("has-native-header");
 
+  const USAGE_BOARD_ID = "usage";
   const SERIES_COLORS = ["#2563eb", "#16a34a", "#d97706", "#7c3aed", "#dc2626", "#0d9488"];
   const PRIORITY_DOT = { low: "info", medium: "ok", high: "warn", urgent: "error" };
+  const PROVIDER_COLORS = {
+    claude: "#d97706",
+    codex: "#2563eb",
+    antigravity: "#7c3aed",
+    pi: "#059669",
+    grok: "#0ea5e9",
+    cursor: "#db2777",
+    opencode: "#14b8a6",
+    muse: "#ea580c",
+  };
+  const FALLBACK_COLORS = ["#64748b", "#0d9488", "#9333ea", "#ca8a04", "#e11d48"];
 
   const state = {
     boards: [],
     boardId: null,
     board: null,
+    searchQuery: "",
+    sidebarOpen: false,
     meta: { cliPath: "~/.local/share/t3lite/plugins/board/cli.mjs", projects: [], providers: [], cronAvailable: false },
     cronJobs: [],
     cronAvailable: false,
@@ -19,6 +33,16 @@
     editingCardWidgetId: null,
     editingCardId: null,
     busyCronIds: new Set(),
+    usage: {
+      period: "7d",
+      metric: "cost",
+      provider: "",
+      overview: null,
+      limits: null,
+      loading: false,
+      error: "",
+      widgetOverviews: {},
+    },
   };
 
   const $ = (id) => document.getElementById(id);
@@ -29,6 +53,42 @@
       .replaceAll("<", "&lt;")
       .replaceAll(">", "&gt;")
       .replaceAll('"', "&quot;");
+  }
+
+  function colorForProvider(name) {
+    const key = String(name || "").toLowerCase();
+    if (PROVIDER_COLORS[key]) return PROVIDER_COLORS[key];
+    let hash = 0;
+    for (let i = 0; i < key.length; i += 1) hash = (hash * 31 + key.charCodeAt(i)) | 0;
+    return FALLBACK_COLORS[Math.abs(hash) % FALLBACK_COLORS.length];
+  }
+
+  function fmtUsd(val) {
+    const n = Number(val) || 0;
+    if (n === 0) return "$0.00";
+    if (n < 0.01) return "$" + n.toFixed(4);
+    if (n < 10) return "$" + n.toFixed(2);
+    return "$" + n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  }
+
+  function fmtTokens(val) {
+    const n = Number(val) || 0;
+    if (n >= 1_000_000_000) return (n / 1_000_000_000).toFixed(2) + "B";
+    if (n >= 1_000_000) return (n / 1_000_000).toFixed(2) + "M";
+    if (n >= 1_000) return (n / 1_000).toFixed(1) + "K";
+    return String(Math.round(n));
+  }
+
+  function fmtResetIn(iso) {
+    if (!iso) return "";
+    const ms = new Date(iso).getTime() - Date.now();
+    if (!Number.isFinite(ms) || ms <= 0) return "resetting";
+    const mins = Math.ceil(ms / 60000);
+    if (mins < 60) return `resets in ${mins}m`;
+    const hours = Math.floor(mins / 60);
+    if (hours < 48) return `resets in ${hours}h ${mins % 60}m`;
+    const days = Math.floor(hours / 24);
+    return `resets in ${days}d ${hours % 24}h`;
   }
 
   function showError(msg) {
@@ -75,25 +135,88 @@
     $(id).classList.add("hidden");
   }
 
+  function setSidebarOpen(open) {
+    state.sidebarOpen = Boolean(open);
+    $("sidebar").classList.toggle("open", state.sidebarOpen);
+    $("sidebar-backdrop").classList.toggle("hidden", !state.sidebarOpen);
+    syncNativeHeader();
+  }
+
+  function toggleSidebar() {
+    setSidebarOpen(!state.sidebarOpen);
+  }
+
+  function syncLayoutView() {
+    document.body.classList.toggle("is-list-view", !state.boardId);
+    if (!state.boardId) {
+      state.sidebarOpen = false;
+      $("sidebar").classList.remove("open");
+      $("sidebar-backdrop").classList.add("hidden");
+    }
+  }
+
   function pushRoute() {
-    if (!plugin?.host?.setRoute || !state.boardId) return;
-    plugin.host.setRoute({ params: { boardId: state.boardId } }).catch(() => {});
+    if (!plugin?.host?.setRoute) return;
+    if (!state.boardId) {
+      plugin.host.setRoute({ path: "", params: {} }).catch(() => {});
+      return;
+    }
+    if (state.boardId === USAGE_BOARD_ID) {
+      const params = { boardId: USAGE_BOARD_ID, period: state.usage.period, metric: state.usage.metric };
+      if (state.usage.provider) params.provider = state.usage.provider;
+      plugin.host.setRoute({ path: "", params }).catch(() => {});
+      return;
+    }
+    plugin.host.setRoute({ path: "", params: { boardId: state.boardId } }).catch(() => {});
   }
 
   function syncNativeHeader() {
-    if (!isNative || !plugin?.host?.setHeader) return;
-    const actions = [
-      { id: "boards", label: "Boards", icon: "menu" },
-      { id: "refresh", label: "Refresh", icon: "refresh" },
-      { id: "new-widget", label: "Widget", icon: "plus", overflow: true },
-      { id: "automation", label: "Automation", icon: "edit", overflow: true },
-      { id: "new-board", label: "New Board", icon: "plus", overflow: true },
-    ];
+    if (!plugin?.host?.setHeader) return;
+    if (!document.body.classList.contains("has-native-header")) return;
+
+    if (!state.boardId) {
+      plugin.host
+        .setHeader({
+          title: "Boards",
+          subtitle: `${state.boards.length} boards`,
+          actions: [
+            { id: "new-board", label: "New Board", icon: "plus" },
+            { id: "refresh", label: "Refresh", icon: "refresh" },
+          ],
+        })
+        .catch(() => {});
+      return;
+    }
+
+    if (state.boardId === USAGE_BOARD_ID) {
+      const cost = state.usage.overview ? fmtUsd(state.usage.overview.totals?.costUsd) : "";
+      plugin.host
+        .setHeader({
+          title: "Usage",
+          subtitle: cost ? `${state.usage.period} · ${cost}` : "Built-in",
+          actions: [
+            { id: "boards", label: "Boards", icon: "menu", selected: state.sidebarOpen },
+            { id: "refresh", label: "Refresh", icon: "refresh" },
+            { id: "all-boards", label: "All Boards", icon: "search", overflow: true },
+            { id: "new-board", label: "New Board", icon: "plus", overflow: true },
+          ],
+        })
+        .catch(() => {});
+      return;
+    }
+
     plugin.host
       .setHeader({
         title: state.board ? state.board.name : "Boards",
-        subtitle: state.board ? `${state.board.widgets.length} widgets` : `${state.boards.length} boards`,
-        actions,
+        subtitle: state.board ? `${state.board.widgets.length} widgets` : "",
+        actions: [
+          { id: "boards", label: "Boards", icon: "menu", selected: state.sidebarOpen },
+          { id: "refresh", label: "Refresh", icon: "refresh" },
+          { id: "all-boards", label: "All Boards", icon: "search", overflow: true },
+          { id: "new-widget", label: "Widget", icon: "plus", overflow: true },
+          { id: "automation", label: "Automation", icon: "edit", overflow: true },
+          { id: "new-board", label: "New Board", icon: "plus", overflow: true },
+        ],
       })
       .catch(() => {});
   }
@@ -104,7 +227,7 @@
       state.refreshTimer = null;
     }
     $("select-refresh").value = String(state.refreshSec);
-    if (state.refreshSec > 0 && state.boardId) {
+    if (state.refreshSec > 0 && state.boardId && state.boardId !== USAGE_BOARD_ID) {
       state.refreshTimer = setInterval(() => {
         if (document.visibilityState === "hidden") return;
         void loadBoard(state.boardId, { silent: true });
@@ -115,6 +238,78 @@
   async function rpc(method, params = {}) {
     if (!plugin?.call) throw new Error("Plugin bridge unavailable");
     return plugin.call(method, params);
+  }
+
+  function filteredBoards() {
+    const q = state.searchQuery.trim().toLowerCase();
+    if (!q) return state.boards;
+    return state.boards.filter(
+      (b) =>
+        String(b.name || "").toLowerCase().includes(q) ||
+        String(b.id || "").toLowerCase().includes(q) ||
+        String(b.description || "").toLowerCase().includes(q),
+    );
+  }
+
+  function renderSidebarList() {
+    const list = $("board-list");
+    const items = filteredBoards();
+    if (items.length === 0) {
+      list.innerHTML = `<div class="meta-text" style="padding:12px 8px;">No matching boards.</div>`;
+      return;
+    }
+    list.innerHTML = items
+      .map((b) => {
+        const isActive = b.id === state.boardId;
+        const badge = b.system
+          ? `<span class="pill">Built-in</span>`
+          : `<span class="mono" style="font-size:10px;color:var(--t3-muted);">${b.widgetCount}w</span>`;
+        const desc = b.description || (b.system ? "Tokens & quotas" : b.id);
+        return `<button class="board-nav-item ${isActive ? "is-active" : ""}" type="button" data-nav-board="${esc(b.id)}">
+          <div class="board-nav-top">
+            <span class="board-nav-name">${esc(b.name)}</span>
+            ${badge}
+          </div>
+          <div class="board-nav-meta">
+            <span class="board-nav-desc">${esc(desc)}</span>
+            ${b.updatedAt ? `<span>${esc(fmtShortTime(b.updatedAt))}</span>` : ""}
+          </div>
+        </button>`;
+      })
+      .join("");
+    list.querySelectorAll("[data-nav-board]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        void selectBoard(btn.dataset.navBoard);
+      });
+    });
+  }
+
+  async function selectBoard(boardId) {
+    setSidebarOpen(false);
+    if (!boardId) {
+      state.boardId = null;
+      state.board = null;
+      resetAutoRefresh();
+      syncLayoutView();
+      pushRoute();
+      renderSidebarList();
+      renderMain();
+      syncNativeHeader();
+      return;
+    }
+    state.boardId = boardId;
+    syncLayoutView();
+    pushRoute();
+    renderSidebarList();
+    if (boardId === USAGE_BOARD_ID) {
+      state.board = { id: USAGE_BOARD_ID, name: "Usage", system: true, kind: "usage", widgets: [] };
+      resetAutoRefresh();
+      renderMain();
+      syncNativeHeader();
+      void Promise.all([loadUsageOverview(), loadUsageLimits(false)]);
+      return;
+    }
+    await loadBoard(boardId);
   }
 
   async function loadMeta() {
@@ -134,17 +329,20 @@
       const res = await rpc("board.list", {});
       state.boards = Array.isArray(res?.boards) ? res.boards : [];
       const targetId =
-        (preferredId && state.boards.some((b) => b.id === preferredId) && preferredId) ||
-        (state.boardId && state.boards.some((b) => b.id === state.boardId) && state.boardId) ||
-        state.boards[0]?.id ||
-        null;
+        preferredId && state.boards.some((b) => b.id === preferredId) ? preferredId : null;
       state.boardId = targetId;
-      renderTabs();
-      if (targetId) {
+      syncLayoutView();
+      renderSidebarList();
+      if (targetId === USAGE_BOARD_ID) {
+        state.board = { id: USAGE_BOARD_ID, name: "Usage", system: true, kind: "usage", widgets: [] };
+        renderMain();
+        syncNativeHeader();
+        void Promise.all([loadUsageOverview(), loadUsageLimits(false)]);
+      } else if (targetId) {
         await loadBoard(targetId);
       } else {
         state.board = null;
-        renderBoard();
+        renderMain();
         syncNativeHeader();
       }
     } catch (err) {
@@ -154,6 +352,10 @@
 
   async function loadBoard(boardId, { silent = false } = {}) {
     if (!boardId) return;
+    if (boardId === USAGE_BOARD_ID) {
+      await Promise.all([loadUsageOverview(), loadUsageLimits(false)]);
+      return;
+    }
     try {
       const res = await rpc("board.get", { boardId });
       if (res?.board) {
@@ -167,33 +369,81 @@
           state.cronAvailable = res.board.cronAvailable;
         }
         showError("");
-        renderTabs();
-        renderBoard();
+        renderSidebarList();
+        renderMain();
         syncNativeHeader();
+        void hydrateLiveUsageWidgets(res.board);
       }
     } catch (err) {
       if (!silent) showError(err instanceof Error ? err.message : String(err));
     }
   }
 
-  function renderTabs() {
-    const nav = $("board-tabs");
-    nav.innerHTML = state.boards
-      .map(
-        (b) =>
-          `<button class="tab-btn ${b.id === state.boardId ? "is-active" : ""}" type="button" data-board-id="${esc(b.id)}">${esc(b.name)}</button>`,
-      )
-      .join("");
-    nav.querySelectorAll("[data-board-id]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const id = btn.dataset.boardId;
-        if (id && id !== state.boardId) {
-          state.boardId = id;
-          pushRoute();
-          void loadBoard(id);
-        }
+  async function loadUsageOverview() {
+    state.usage.loading = true;
+    state.usage.error = "";
+    try {
+      const data = await rpc("usage.overview", {
+        period: state.usage.period,
+        provider: state.usage.provider,
       });
-    });
+      state.usage.overview = data;
+      showError("");
+    } catch (err) {
+      state.usage.error = err instanceof Error ? err.message : String(err);
+      showError(state.usage.error);
+    } finally {
+      state.usage.loading = false;
+      if (state.boardId === USAGE_BOARD_ID) {
+        renderMain();
+        syncNativeHeader();
+      }
+    }
+  }
+
+  async function loadUsageLimits(refresh) {
+    try {
+      const data = await rpc("usage.limits", { refresh: Boolean(refresh) });
+      state.usage.limits = data;
+    } catch (err) {
+      if (state.boardId === USAGE_BOARD_ID) {
+        showError(err instanceof Error ? err.message : String(err));
+      }
+    } finally {
+      if (state.boardId === USAGE_BOARD_ID) renderMain();
+    }
+  }
+
+  async function hydrateLiveUsageWidgets(board) {
+    const widgets = Array.isArray(board?.widgets) ? board.widgets : [];
+    const summaryWidgets = widgets.filter((w) => w.type === "usage-summary");
+    const quotaWidgets = widgets.filter((w) => w.type === "usage-quotas");
+    if (summaryWidgets.length === 0 && quotaWidgets.length === 0) return;
+
+    const tasks = [];
+    for (const w of summaryWidgets) {
+      const period = w.data?.period || "7d";
+      const provider = w.data?.provider || "";
+      const key = `${period}:${provider}`;
+      tasks.push(
+        rpc("usage.overview", { period, provider })
+          .then((res) => {
+            state.usage.widgetOverviews[key] = res;
+          })
+          .catch(() => {}),
+      );
+    }
+    if (quotaWidgets.length > 0) {
+      tasks.push(
+        rpc("usage.limits", { refresh: false })
+          .then((res) => {
+            state.usage.limits = res;
+          })
+          .catch(() => {}),
+      );
+    }
+    await Promise.all(tasks);
+    if (state.boardId === board.id) renderMain();
   }
 
   function renderSparklineSvg(history, status) {
@@ -274,7 +524,7 @@
         const poly = coords.map((c) => `${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(" ");
         shapes += `<polyline fill="none" stroke="${color}" stroke-width="1.8" points="${poly}" />`;
         coords.forEach((c) => {
-          shapes += `<circle cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="3" fill="${color}" opacity="0.01" data-tip="${esc(`${s.name}: ${c.p.value}${s.unit || data.unit || ""} @ ${fmtShortTime(c.p.ts)}`)}"/>`;
+          shapes += `<circle cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="4" fill="${color}" opacity="0.01" data-tip="${esc(`${s.name}: ${c.p.value}${s.unit || data.unit || ""} @ ${fmtShortTime(c.p.ts)}`)}"/>`;
         });
       }
     });
@@ -309,8 +559,7 @@
       const lines = blocks[i].split("\n");
       let inList = false;
       for (const raw of lines) {
-        const line = raw.trimEnd();
-        const trimmed = line.trim();
+        const trimmed = raw.trim();
         if (!trimmed) {
           if (inList) {
             html += "</ul>";
@@ -344,9 +593,312 @@
     return `<div class="md-body">${html}</div>`;
   }
 
+  function renderQuotaCells(limits, singleCol = false) {
+    const list = limits?.providers || [];
+    if (!list.length) {
+      return `<div class="meta-text" style="padding:8px 0;">${limits ? "No enabled providers reporting quotas." : "Loading quotas…"}</div>`;
+    }
+    return `<div class="usage-limits-grid ${singleCol ? "single-col" : ""}">${list
+      .map((p) => {
+        const ul = p.usageLimits || {};
+        const windows = Array.isArray(ul.windows) ? ul.windows : [];
+        let body = "";
+        if (windows.length > 0) {
+          body = windows
+            .map((w) => {
+              const pct = Math.max(0, Math.min(100, Math.round(Number(w.usedPercent) || 0)));
+              const cls = pct >= 90 ? "is-high" : pct >= 70 ? "is-warn" : "";
+              const reset = fmtResetIn(w.resetsAt);
+              return `<div class="window-row">
+                <div class="window-meta"><span>${esc(w.label || w.kind)}</span><strong>${pct}%</strong></div>
+                <div class="bar-track"><div class="bar-fill ${cls}" style="width:${pct}%"></div></div>
+                ${reset ? `<div class="window-meta"><span>${esc(reset)}</span></div>` : ""}
+              </div>`;
+            })
+            .join("");
+        } else if (ul.unavailable?.message) {
+          body = `<div class="meta-text">${esc(ul.unavailable.message)}</div>`;
+        } else {
+          body = `<div class="meta-text">No active quota windows.</div>`;
+        }
+        const credits = ul.resetCredits?.availableCount
+          ? `<span class="pill pill-accent">${ul.resetCredits.availableCount} resets</span>`
+          : "";
+        return `<div class="usage-limit-cell">
+          <div class="usage-limit-head">
+            <span class="usage-limit-name">${esc(p.displayName || p.instanceId)}</span>
+            <span class="pill">${esc(p.driver)}</span>
+          </div>
+          ${credits ? `<div>${credits}</div>` : ""}
+          ${body}
+        </div>`;
+      })
+      .join("")}</div>`;
+  }
+
+  function renderUsageChartSvg(data) {
+    const isCost = state.usage.metric === "cost";
+    const providers = (data.providers || []).map((p) => p.provider);
+    const series = data.series || [];
+    if (!series.length) {
+      return `<div class="meta-text">No usage recorded in this window.</div>`;
+    }
+    const width = 760;
+    const height = 190;
+    const padL = 52;
+    const padR = 12;
+    const padT = 12;
+    const padB = 26;
+    const innerW = width - padL - padR;
+    const innerH = height - padT - padB;
+    const maxVal = Math.max(1e-9, ...series.map((s) => (isCost ? s.costUsd : s.totalTokens)));
+    const step = innerW / series.length;
+    const barW = Math.max(4, Math.min(34, step * 0.72));
+
+    let grid = "";
+    for (let i = 0; i <= 3; i += 1) {
+      const ratio = i / 3;
+      const y = padT + innerH - innerH * ratio;
+      const val = maxVal * ratio;
+      grid += `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${width - padR}" y2="${y.toFixed(1)}" stroke="var(--t3-border)" stroke-width="1" />`;
+      grid += `<text x="${padL - 6}" y="${(y + 3).toFixed(1)}" text-anchor="end" fill="var(--t3-muted)" font-size="10" font-family="var(--t3-font-mono)">${esc(isCost ? fmtUsd(val) : fmtTokens(val))}</text>`;
+    }
+
+    const labelStep = Math.max(1, Math.ceil(series.length / 10));
+    let bars = "";
+    series.forEach((entry, idx) => {
+      const x = padL + idx * step + (step - barW) / 2;
+      let yCursor = padT + innerH;
+      const segs = [];
+      const tipLines = [`${entry.label} · ${isCost ? fmtUsd(entry.costUsd) : fmtTokens(entry.totalTokens)}`];
+      for (const p of providers) {
+        const seg = entry.byProvider?.[p];
+        if (!seg) continue;
+        const v = isCost ? seg.costUsd : seg.totalTokens;
+        if (v <= 0) continue;
+        const h = (v / maxVal) * innerH;
+        yCursor -= h;
+        segs.push(
+          `<rect x="${x.toFixed(1)}" y="${yCursor.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(1, h).toFixed(1)}" fill="${colorForProvider(p)}" rx="1.5" />`,
+        );
+        tipLines.push(`${p}: ${isCost ? fmtUsd(seg.costUsd) : fmtTokens(seg.totalTokens)}`);
+      }
+      bars += `<g data-tip="${esc(tipLines.join(" | "))}">
+        <rect x="${(padL + idx * step).toFixed(1)}" y="${padT}" width="${step.toFixed(1)}" height="${innerH}" fill="transparent" />
+        ${segs.join("")}
+      </g>`;
+      if (idx % labelStep === 0 || idx === series.length - 1) {
+        bars += `<text x="${(x + barW / 2).toFixed(1)}" y="${height - 8}" text-anchor="middle" fill="var(--t3-muted)" font-size="10" font-family="var(--t3-font-mono)">${esc(entry.label)}</text>`;
+      }
+    });
+
+    const legend = providers
+      .map((p) => `<span class="legend-item"><span class="legend-dot" style="background:${colorForProvider(p)}"></span>${esc(p)}</span>`)
+      .join("");
+    return `<div class="chart-legend">${legend}</div>
+      <div class="usage-chart-wrap"><svg class="usage-chart-svg" viewBox="0 0 ${width} ${height}">${grid}${bars}</svg></div>`;
+  }
+
+  function renderUsageDashboard(content) {
+    const u = state.usage;
+    const data = u.overview;
+    const t = data?.totals || {};
+    const cacheShare = t.totalTokens > 0 ? Math.round((t.cachedInputTokens / t.totalTokens) * 100) : 0;
+    const isHourly = data?.window?.resolution === "hour";
+    const isCost = u.metric === "cost";
+    const providers = data?.availableProviders || [];
+    const models = data?.models || [];
+    const pricing = data?.pricing || {};
+
+    content.innerHTML = `
+      <div class="usage-controls">
+        <div class="usage-controls-left">
+          <div class="segmented" role="group" aria-label="Period">
+            ${["24h", "7d", "30d", "90d"].map((p) => `<button type="button" class="seg-btn ${u.period === p ? "is-active" : ""}" data-u-period="${p}">${p}</button>`).join("")}
+          </div>
+          <div class="segmented" role="group" aria-label="Metric">
+            <button type="button" class="seg-btn ${u.metric === "cost" ? "is-active" : ""}" data-u-metric="cost">Cost</button>
+            <button type="button" class="seg-btn ${u.metric === "tokens" ? "is-active" : ""}" data-u-metric="tokens">Tokens</button>
+          </div>
+        </div>
+        <div class="usage-controls-right">
+          <span class="meta-text mono">${data?.window ? `${esc(data.window.sinceDay)} → ${esc(data.window.untilDay)}` : ""}</span>
+          <button type="button" id="u-refresh-rates" class="btn btn-sm">Refresh Rates</button>
+        </div>
+      </div>
+
+      <section class="usage-kpi-grid" aria-label="Usage Summary">
+        <div class="usage-kpi-cell">
+          <div class="usage-kpi-label">Estimated Cost</div>
+          <div class="usage-kpi-value">${data ? esc(fmtUsd(t.costUsd)) : "—"}</div>
+          <div class="usage-kpi-sub">${data ? (t.unpricedTokens > 0 ? `${fmtTokens(t.unpricedTokens)} unpriced` : `${t.records} records`) : "Loading…"}</div>
+        </div>
+        <div class="usage-kpi-cell">
+          <div class="usage-kpi-label">Total Tokens</div>
+          <div class="usage-kpi-value">${data ? esc(fmtTokens(t.totalTokens)) : "—"}</div>
+          <div class="usage-kpi-sub">${data ? `in ${fmtTokens(t.uncachedInputTokens)} · cache ${fmtTokens(t.cachedInputTokens)} · out ${fmtTokens(t.outputTokens)}` : ""}</div>
+        </div>
+        <div class="usage-kpi-cell">
+          <div class="usage-kpi-label">Cache Savings</div>
+          <div class="usage-kpi-value">${data ? esc(fmtUsd(t.cacheSavingsUsd)) : "—"}</div>
+          <div class="usage-kpi-sub">${data ? `${cacheShare}% cached input` : ""}</div>
+        </div>
+        <div class="usage-kpi-cell">
+          <div class="usage-kpi-label">Coverage</div>
+          <div class="usage-kpi-value">${data ? `${(data.providers || []).length} / ${models.length}` : "—"}</div>
+          <div class="usage-kpi-sub">${data ? `providers / models · ${t.sessions} sessions` : ""}</div>
+        </div>
+      </section>
+
+      <section class="usage-section">
+        <div class="usage-section-head">
+          <h2>Provider Quotas</h2>
+          <button type="button" id="u-refresh-limits" class="btn btn-sm">Refresh Quotas</button>
+        </div>
+        ${renderQuotaCells(u.limits, false)}
+      </section>
+
+      <section class="usage-section">
+        <div class="usage-section-head">
+          <h2>${isHourly ? "Hourly" : "Daily"} ${isCost ? "Cost" : "Tokens"}</h2>
+        </div>
+        ${data ? renderUsageChartSvg(data) : `<div class="meta-text">Loading usage chart…</div>`}
+      </section>
+
+      <section class="usage-section">
+        <div class="usage-section-head">
+          <h2>Models</h2>
+          <div class="usage-chips">
+            ${["", ...providers].map((p) => `<button type="button" class="usage-chip ${u.provider === p ? "is-active" : ""}" data-u-provider="${esc(p)}">${esc(p || "All")}</button>`).join("")}
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Provider</th>
+                <th>Model</th>
+                <th class="num">Tokens</th>
+                <th class="num">Cached</th>
+                <th class="num">Output</th>
+                <th class="num">Cost</th>
+                <th>Pricing</th>
+                <th class="num">Action</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${
+                !data
+                  ? `<tr><td colspan="8" class="empty-cell">Loading models…</td></tr>`
+                  : models.length === 0
+                    ? `<tr><td colspan="8" class="empty-cell">No model usage in this window.</td></tr>`
+                    : models
+                        .map((m) => {
+                          const key = `${m.provider}/${m.model}`;
+                          const pillCls =
+                            m.costSource === "override"
+                              ? "pill-accent"
+                              : m.costSource === "unpriced"
+                                ? "pill-warn"
+                                : "";
+                          return `<tr>
+                            <td><span class="legend-dot" style="background:${colorForProvider(m.provider)};margin-right:6px"></span>${esc(m.provider)}</td>
+                            <td class="mono">${esc(m.model)}</td>
+                            <td class="num">${fmtTokens(m.totalTokens)}</td>
+                            <td class="num">${fmtTokens(m.cachedInputTokens)}</td>
+                            <td class="num">${fmtTokens(m.outputTokens)}</td>
+                            <td class="num">${fmtUsd(m.costUsd)}</td>
+                            <td><span class="pill ${pillCls}">${esc(m.costSource)}</span></td>
+                            <td class="num"><button type="button" class="btn btn-sm" data-price-key="${esc(key)}" data-price-model="${esc(m.model)}">${m.hasOverride ? "Edit" : "Set price"}</button></td>
+                          </tr>`;
+                        })
+                        .join("")
+              }
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <footer class="usage-footer">
+        <span>Rates: ${esc(pricing.status || "unavailable")} (${pricing.knownModels || 0} models)</span>
+        <span>${data ? `Scan: ${data.scanDurationMs || 0}ms · TZ: ${esc(data.window.timeZone)}` : ""}</span>
+      </footer>
+    `;
+
+    content.querySelectorAll("[data-u-period]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.usage.period = btn.dataset.uPeriod;
+        pushRoute();
+        void loadUsageOverview();
+      });
+    });
+    content.querySelectorAll("[data-u-metric]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.usage.metric = btn.dataset.uMetric;
+        pushRoute();
+        renderMain();
+      });
+    });
+    content.querySelectorAll("[data-u-provider]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.usage.provider = btn.dataset.uProvider || "";
+        pushRoute();
+        void loadUsageOverview();
+      });
+    });
+    $("u-refresh-limits")?.addEventListener("click", () => void loadUsageLimits(true));
+    $("u-refresh-rates")?.addEventListener("click", async () => {
+      const btn = $("u-refresh-rates");
+      btn.disabled = true;
+      try {
+        await rpc("usage.refreshRates", {});
+        await loadUsageOverview();
+      } catch (err) {
+        showError(err instanceof Error ? err.message : String(err));
+      } finally {
+        btn.disabled = false;
+      }
+    });
+    content.querySelectorAll("[data-price-key]").forEach((btn) => {
+      btn.addEventListener("click", () => openPriceModal(btn.dataset.priceKey, btn.dataset.priceModel));
+    });
+    wireTooltips(content);
+  }
+
+  function openPriceModal(qualifiedKey, bareModel) {
+    const overrides = state.usage.overview?.overrides || {};
+    const existing = overrides[qualifiedKey] || overrides[bareModel] || null;
+    const keyToEdit = overrides[bareModel] && !overrides[qualifiedKey] ? bareModel : qualifiedKey;
+    $("price-model-key").value = keyToEdit;
+    $("price-in").value = existing ? String(existing.inputPer1M ?? "") : "";
+    $("price-out").value = existing ? String(existing.outputPer1M ?? "") : "";
+    $("price-read").value = existing && existing.cacheReadPer1M !== undefined ? String(existing.cacheReadPer1M) : "";
+    $("price-write").value = existing && existing.cacheWritePer1M !== undefined ? String(existing.cacheWritePer1M) : "";
+    $("btn-delete-price").classList.toggle("hidden", !existing);
+    openModal("price-modal");
+  }
+
   function renderWidgetBody(widget) {
     const d = widget.data || {};
     switch (widget.type) {
+      case "usage-summary": {
+        const key = `${d.period || "7d"}:${d.provider || ""}`;
+        const ov = state.usage.widgetOverviews[key];
+        if (!ov) return `<div class="meta-text">Loading live usage (${esc(d.period || "7d")})…</div>`;
+        const t = ov.totals || {};
+        return `<div class="usage-kpi-grid compact">
+          <div class="usage-kpi-cell">
+            <div class="usage-kpi-label">Cost (${esc(d.period || "7d")})</div>
+            <div class="usage-kpi-value">${esc(fmtUsd(t.costUsd))}</div>
+          </div>
+          <div class="usage-kpi-cell">
+            <div class="usage-kpi-label">Tokens</div>
+            <div class="usage-kpi-value">${esc(fmtTokens(t.totalTokens))}</div>
+          </div>
+        </div>`;
+      }
+      case "usage-quotas":
+        return renderQuotaCells(state.usage.limits, widget.span !== 2);
       case "metric": {
         const deltaHtml = d.delta ? `<span class="metric-delta">${esc(d.delta)}</span>` : "";
         const subHtml = d.subtitle ? `<div class="meta-text">${esc(d.subtitle)}</div>` : "";
@@ -364,9 +916,7 @@
       case "table": {
         const cols = Array.isArray(d.columns) ? d.columns : [];
         const rows = Array.isArray(d.rows) ? d.rows : [];
-        if (cols.length === 0 && rows.length === 0) {
-          return `<div class="meta-text">No rows yet.</div>`;
-        }
+        if (cols.length === 0 && rows.length === 0) return `<div class="meta-text">No rows yet.</div>`;
         const thead = cols.length ? `<thead><tr>${cols.map((c) => `<th>${esc(c)}</th>`).join("")}</tr></thead>` : "";
         const tbody = rows.map((r) => `<tr>${(Array.isArray(r) ? r : [r]).map((c) => `<td>${esc(c)}</td>`).join("")}</tr>`).join("");
         return `<div class="table-wrap"><table class="data-table">${thead}<tbody>${tbody}</tbody></table></div>`;
@@ -377,14 +927,8 @@
         return `<div class="status-list">${items
           .map(
             (i) => `<div class="status-row">
-              <div class="status-left">
-                <span class="dot ${dotClass(i.status)}"></span>
-                <span class="status-name">${esc(i.name)}</span>
-              </div>
-              <div class="status-right">
-                <span>${esc(i.detail || i.status)}</span>
-                <span>${esc(fmtShortTime(i.updatedAt))}</span>
-              </div>
+              <div class="status-left"><span class="dot ${dotClass(i.status)}"></span><span class="status-name">${esc(i.name)}</span></div>
+              <div class="status-right"><span>${esc(i.detail || i.status)}</span><span>${esc(fmtShortTime(i.updatedAt))}</span></div>
             </div>`,
           )
           .join("")}</div>`;
@@ -471,41 +1015,79 @@
         </div>`;
       })
       .join("");
+    bar.querySelectorAll("[data-run-cron]").forEach((btn) => btn.addEventListener("click", () => void runCronJob(btn.dataset.runCron)));
+    bar.querySelectorAll("[data-unbind-cron]").forEach((btn) => btn.addEventListener("click", () => void unbindCronJob(btn.dataset.unbindCron)));
+    bar.querySelectorAll("[data-open-thread]").forEach((btn) => btn.addEventListener("click", () => plugin?.host?.openThread?.({ threadId: btn.dataset.openThread }).catch(() => {})));
+  }
 
-    bar.querySelectorAll("[data-run-cron]").forEach((btn) => {
-      btn.addEventListener("click", () => void runCronJob(btn.dataset.runCron));
+  function renderDirectory(content) {
+    const items = filteredBoards();
+    content.innerHTML = `
+      <div class="directory-head">
+        <h2>All Boards</h2>
+        <div class="empty-actions">
+          <button class="btn btn-sm btn-primary" type="button" data-quick-template="monitor">+ Monitor</button>
+          <button class="btn btn-sm" type="button" data-quick-template="kanban">+ Kanban</button>
+        </div>
+      </div>
+      <div class="directory-list">
+        ${items
+          .map(
+            (b) => `<button class="directory-row" type="button" data-open-board="${esc(b.id)}">
+              <div class="directory-row-main">
+                <div class="directory-row-title">
+                  <span>${esc(b.name)}</span>
+                  ${b.system ? `<span class="pill">Built-in</span>` : `<span class="chip mono">${esc(b.id)}</span>`}
+                </div>
+                <div class="meta-text">${esc(b.description || (b.system ? "Token usage, cost breakdown & live quotas" : "Custom board"))}</div>
+              </div>
+              <div class="directory-row-meta">
+                <span>${b.system ? "live" : `${b.widgetCount} widgets`}</span>
+                <span>→</span>
+              </div>
+            </button>`,
+          )
+          .join("")}
+      </div>`;
+    content.querySelectorAll("[data-open-board]").forEach((btn) => {
+      btn.addEventListener("click", () => void selectBoard(btn.dataset.openBoard));
     });
-    bar.querySelectorAll("[data-unbind-cron]").forEach((btn) => {
-      btn.addEventListener("click", () => void unbindCronJob(btn.dataset.unbindCron));
-    });
-    bar.querySelectorAll("[data-open-thread]").forEach((btn) => {
-      btn.addEventListener("click", () => plugin?.host?.openThread?.({ threadId: btn.dataset.openThread }).catch(() => {}));
+    content.querySelectorAll("[data-quick-template]").forEach((btn) => {
+      btn.addEventListener("click", () => openBoardModal(null, btn.dataset.quickTemplate));
     });
   }
 
-  function renderBoard() {
+  function renderMain() {
     const metaBar = $("board-meta-bar");
     const content = $("board-content");
+    const isUsage = state.boardId === USAGE_BOARD_ID;
+    const isList = !state.boardId;
+
+    $("topbar-title").textContent = isList ? "Boards" : isUsage ? "Usage" : state.board?.name || "Board";
+    $("select-refresh").classList.toggle("hidden", isList || isUsage);
+    $("btn-automation").classList.toggle("hidden", isList || isUsage);
+    $("btn-new-widget").classList.toggle("hidden", isList || isUsage);
+    $("btn-ask-agent").classList.toggle("hidden", isList);
+
+    if (isList) {
+      metaBar.classList.add("hidden");
+      $("cron-bar").classList.add("hidden");
+      renderDirectory(content);
+      return;
+    }
+
+    if (isUsage) {
+      metaBar.classList.add("hidden");
+      $("cron-bar").classList.add("hidden");
+      renderUsageDashboard(content);
+      return;
+    }
+
     const board = state.board;
-
-    $("btn-automation").disabled = !board;
-    $("btn-ask-agent").disabled = !board;
-    $("btn-new-widget").disabled = !board;
-
     if (!board) {
       metaBar.classList.add("hidden");
       $("cron-bar").classList.add("hidden");
-      content.innerHTML = `<div class="empty-state">
-        <h3>No boards yet</h3>
-        <div>Create a dashboard or Kanban board, then connect Crontab jobs, CLI scripts, or MCP agents.</div>
-        <div class="empty-actions">
-          <button class="btn btn-primary" type="button" data-quick-template="monitor">Create Monitor Board</button>
-          <button class="btn" type="button" data-quick-template="kanban">Create Kanban Board</button>
-        </div>
-      </div>`;
-      content.querySelectorAll("[data-quick-template]").forEach((btn) => {
-        btn.addEventListener("click", () => openBoardModal(null, btn.dataset.quickTemplate));
-      });
+      content.innerHTML = `<div class="meta-text" style="padding:20px 0;">Loading board…</div>`;
       return;
     }
 
@@ -534,6 +1116,7 @@
     content.innerHTML = `<div class="widget-grid">${widgets
       .map((w) => {
         const busy = w.cronJobId && state.busyCronIds.has(w.cronJobId);
+        const isLive = w.type === "usage-summary" || w.type === "usage-quotas";
         return `<article class="widget ${w.span === 2 ? "widget-span-2" : ""}">
           <div class="widget-head">
             <div class="widget-title-wrap">
@@ -542,7 +1125,7 @@
             </div>
             <div class="widget-actions">
               ${w.cronJobId ? `<button class="btn-link" type="button" data-run-cron="${esc(w.cronJobId)}" ${busy ? "disabled" : ""}>${busy ? "…" : "Run"}</button>` : ""}
-              <button class="btn-link mono" type="button" data-cli-widget="${esc(w.id)}">CLI</button>
+              ${!isLive ? `<button class="btn-link mono" type="button" data-cli-widget="${esc(w.id)}">CLI</button>` : ""}
               <button class="btn-link" type="button" data-edit-widget="${esc(w.id)}">Edit</button>
               <button class="icon-btn" type="button" data-del-widget="${esc(w.id)}" title="Delete widget">×</button>
             </div>
@@ -559,13 +1142,22 @@
     wireWidgetEvents(content);
   }
 
+  function wireTooltips(root) {
+    const tip = $("chart-tooltip");
+    root.querySelectorAll("[data-tip]").forEach((el) => {
+      el.addEventListener("pointerenter", (ev) => {
+        tip.textContent = el.getAttribute("data-tip") || "";
+        tip.classList.remove("hidden");
+        tip.style.left = `${Math.min(window.innerWidth - 240, ev.clientX + 10)}px`;
+        tip.style.top = `${Math.max(8, ev.clientY - 28)}px`;
+      });
+      el.addEventListener("pointerleave", () => tip.classList.add("hidden"));
+    });
+  }
+
   function wireWidgetEvents(root) {
-    root.querySelectorAll("[data-run-cron]").forEach((btn) => {
-      btn.addEventListener("click", () => void runCronJob(btn.dataset.runCron));
-    });
-    root.querySelectorAll("[data-cli-widget]").forEach((btn) => {
-      btn.addEventListener("click", () => openCliModal(btn.dataset.cliWidget));
-    });
+    root.querySelectorAll("[data-run-cron]").forEach((btn) => btn.addEventListener("click", () => void runCronJob(btn.dataset.runCron)));
+    root.querySelectorAll("[data-cli-widget]").forEach((btn) => btn.addEventListener("click", () => openCliModal(btn.dataset.cliWidget)));
     root.querySelectorAll("[data-edit-widget]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const w = state.board?.widgets?.find((x) => x.id === btn.dataset.editWidget);
@@ -578,15 +1170,13 @@
         try {
           const res = await rpc("board.deleteWidget", { boardId: state.boardId, widgetId: btn.dataset.delWidget });
           if (res?.board) state.board = res.board;
-          renderBoard();
+          renderMain();
         } catch (err) {
           showError(err instanceof Error ? err.message : String(err));
         }
       });
     });
-    root.querySelectorAll("[data-add-card]").forEach((btn) => {
-      btn.addEventListener("click", () => openCardModal(btn.dataset.addCard, null, btn.dataset.colId));
-    });
+    root.querySelectorAll("[data-add-card]").forEach((btn) => btn.addEventListener("click", () => openCardModal(btn.dataset.addCard, null, btn.dataset.colId)));
     root.querySelectorAll("[data-edit-card]").forEach((el) => {
       el.addEventListener("click", () => {
         const w = state.board?.widgets?.find((x) => x.id === el.dataset.widgetId);
@@ -604,29 +1194,18 @@
             columnId: btn.dataset.targetCol,
           });
           if (res?.board) state.board = res.board;
-          renderBoard();
+          renderMain();
         } catch (err) {
           showError(err instanceof Error ? err.message : String(err));
         }
       });
     });
-    root.querySelectorAll("[data-open-thread]").forEach((btn) => {
-      btn.addEventListener("click", () => plugin?.host?.openThread?.({ threadId: btn.dataset.openThread }).catch(() => {}));
-    });
-
-    const tip = $("chart-tooltip");
-    root.querySelectorAll("[data-tip]").forEach((el) => {
-      el.addEventListener("pointerenter", (ev) => {
-        tip.textContent = el.getAttribute("data-tip") || "";
-        tip.classList.remove("hidden");
-        tip.style.left = `${Math.min(window.innerWidth - 220, ev.clientX + 10)}px`;
-        tip.style.top = `${Math.max(8, ev.clientY - 28)}px`;
-      });
-      el.addEventListener("pointerleave", () => tip.classList.add("hidden"));
-    });
+    root.querySelectorAll("[data-open-thread]").forEach((btn) => btn.addEventListener("click", () => plugin?.host?.openThread?.({ threadId: btn.dataset.openThread }).catch(() => {})));
+    wireTooltips(root);
   }
 
   function openBoardModal(board, defaultTemplate = "monitor") {
+    setSidebarOpen(false);
     $("board-modal-title").textContent = board ? "Edit Board" : "New Board";
     $("bf-editing-id").value = board ? board.id : "";
     $("bf-name").value = board ? board.name : defaultTemplate === "kanban" ? "Project Kanban" : defaultTemplate === "monitor" ? "System Monitor" : "";
@@ -693,21 +1272,11 @@
     const cli = state.meta.cliPath || "~/.local/share/t3lite/plugins/board/cli.mjs";
     const wId = widget?.id || "cpu-usage";
     const type = widget?.type || "metric";
-    if (type === "timeseries") {
-      return `node "${cli}" push ${boardId} ${wId} --type timeseries --series p95 --value 128 --unit ms --source cron`;
-    }
-    if (type === "table") {
-      return `node "${cli}" push ${boardId} ${wId} --type table --json '{"columns":["Host","Load"],"rows":[["studio","0.42"]]}' --source cron`;
-    }
-    if (type === "status") {
-      return `node "${cli}" push ${boardId} ${wId} --type status --json '{"items":[{"id":"api","name":"API","status":"ok","detail":"200"}]}' --source cron`;
-    }
-    if (type === "markdown") {
-      return `node "${cli}" push ${boardId} ${wId} --type markdown --json '{"content":"### Summary\\n- All checks passed"}' --source cron`;
-    }
-    if (type === "kanban") {
-      return `node "${cli}" card-upsert ${boardId} ${wId} --title "Review nightly build" --column todo --priority high --tags ci`;
-    }
+    if (type === "timeseries") return `node "${cli}" push ${boardId} ${wId} --type timeseries --series p95 --value 128 --unit ms --source cron`;
+    if (type === "table") return `node "${cli}" push ${boardId} ${wId} --type table --json '{"columns":["Host","Load"],"rows":[["studio","0.42"]]}' --source cron`;
+    if (type === "status") return `node "${cli}" push ${boardId} ${wId} --type status --json '{"items":[{"id":"api","name":"API","status":"ok","detail":"200"}]}' --source cron`;
+    if (type === "markdown") return `node "${cli}" push ${boardId} ${wId} --type markdown --json '{"content":"### Summary\\n- All checks passed"}' --source cron`;
+    if (type === "kanban") return `node "${cli}" card-upsert ${boardId} ${wId} --title "Review nightly build" --column todo --priority high --tags ci`;
     return `node "${cli}" push ${boardId} ${wId} --type metric --value 42.5 --unit "%" --status ok --append-point --source cron`;
   }
 
@@ -721,59 +1290,38 @@
 
   function populateCronModalFields() {
     const board = state.board;
-    if (!board) return;
+    if (!board || board.system) return;
     $("cron-unavailable").classList.toggle("hidden", state.cronAvailable);
     $("cron-bind-section").classList.toggle("hidden", !state.cronAvailable);
     $("cron-create-section").classList.toggle("hidden", !state.cronAvailable);
 
     const linked = Array.isArray(board.linkedCronJobs) ? board.linkedCronJobs : [];
     const listEl = $("cron-linked-list");
-    if (linked.length === 0) {
-      listEl.innerHTML = `<div class="meta-text">No Crontab jobs bound yet.</div>`;
-    } else {
-      listEl.innerHTML = linked
-        .map(
-          (j) => `<div class="flat-row">
-            <div>
-              <span class="dot ${dotClass(j.lastRun?.status || (j.missing ? "warn" : "info"))}"></span>
-              <strong>${esc(j.name || j.id)}</strong>
-              ${j.schedule ? `<span class="chip mono">${esc(j.schedule)}</span>` : ""}
-            </div>
-            <div class="cron-item-actions">
-              ${!j.missing ? `<button class="btn btn-sm" type="button" data-modal-run="${esc(j.id)}">Run Now</button>` : ""}
-              <button class="btn-link is-danger" type="button" data-modal-unbind="${esc(j.id)}">Unbind</button>
-            </div>
-          </div>`,
-        )
-        .join("");
-      listEl.querySelectorAll("[data-modal-run]").forEach((btn) => {
-        btn.addEventListener("click", () => void runCronJob(btn.dataset.modalRun));
-      });
-      listEl.querySelectorAll("[data-modal-unbind]").forEach((btn) => {
-        btn.addEventListener("click", () => void unbindCronJob(btn.dataset.modalUnbind));
-      });
-    }
+    listEl.innerHTML = linked.length === 0
+      ? `<div class="meta-text">No Crontab jobs bound yet.</div>`
+      : linked
+          .map(
+            (j) => `<div class="flat-row">
+              <div><span class="dot ${dotClass(j.lastRun?.status || (j.missing ? "warn" : "info"))}"></span> <strong>${esc(j.name || j.id)}</strong> ${j.schedule ? `<span class="chip mono">${esc(j.schedule)}</span>` : ""}</div>
+              <div class="cron-item-actions">
+                ${!j.missing ? `<button class="btn btn-sm" type="button" data-modal-run="${esc(j.id)}">Run Now</button>` : ""}
+                <button class="btn-link is-danger" type="button" data-modal-unbind="${esc(j.id)}">Unbind</button>
+              </div>
+            </div>`,
+          )
+          .join("");
+    listEl.querySelectorAll("[data-modal-run]").forEach((btn) => btn.addEventListener("click", () => void runCronJob(btn.dataset.modalRun)));
+    listEl.querySelectorAll("[data-modal-unbind]").forEach((btn) => btn.addEventListener("click", () => void unbindCronJob(btn.dataset.modalUnbind)));
 
-    const widgetOpts =
-      `<option value="">Whole board</option>` +
-      (board.widgets || []).map((w) => `<option value="${esc(w.id)}">${esc(w.title)} (${esc(w.id)})</option>`).join("");
+    const widgetOpts = `<option value="">Whole board</option>` + (board.widgets || []).map((w) => `<option value="${esc(w.id)}">${esc(w.title)} (${esc(w.id)})</option>`).join("");
     $("cb-widget").innerHTML = widgetOpts;
     $("cc-widget").innerHTML = widgetOpts;
-    $("cb-job").innerHTML = state.cronJobs
-      .map((j) => `<option value="${esc(j.id)}">${esc(j.name)} (${esc(j.schedule)})</option>`)
-      .join("");
+    $("cb-job").innerHTML = state.cronJobs.map((j) => `<option value="${esc(j.id)}">${esc(j.name)} (${esc(j.schedule)})</option>`).join("");
     $("cc-name").value = `[Board] ${board.name}`;
-    const firstWidget = board.widgets?.[0] || null;
-    $("cc-command").value = buildCliExample(board.id, firstWidget);
+    $("cc-command").value = buildCliExample(board.id, board.widgets?.[0] || null);
     $("cc-prompt").value = `Refresh T3Lite board "${board.name}" (boardId: "${board.id}"). Gather the latest data and update the relevant widgets using t3lite_board MCP tool board_push_data.`;
-    $("cc-project").innerHTML =
-      `<option value="">Default</option>` +
-      (state.meta.projects || []).map((p) => `<option value="${esc(p.id)}">${esc(p.title || p.id)}</option>`).join("");
-    $("cc-provider").innerHTML =
-      `<option value="">Default</option>` +
-      (state.meta.providers || [])
-        .map((p) => `<option value="${esc(p.instanceId)}">${esc(p.displayName || p.instanceId)}</option>`)
-        .join("");
+    $("cc-project").innerHTML = `<option value="">Default</option>` + (state.meta.projects || []).map((p) => `<option value="${esc(p.id)}">${esc(p.title || p.id)}</option>`).join("");
+    $("cc-provider").innerHTML = `<option value="">Default</option>` + (state.meta.providers || []).map((p) => `<option value="${esc(p.instanceId)}">${esc(p.displayName || p.instanceId)}</option>`).join("");
     syncCronKindFields();
   }
 
@@ -784,7 +1332,7 @@
   }
 
   async function openCronModal() {
-    if (!state.board) return;
+    if (!state.board || state.board.system) return;
     await refreshCronJobsCache();
     await loadBoard(state.board.id, { silent: true });
     populateCronModalFields();
@@ -794,7 +1342,7 @@
   async function runCronJob(jobId) {
     if (!jobId || !state.boardId) return;
     state.busyCronIds.add(jobId);
-    renderBoard();
+    renderMain();
     try {
       const res = await rpc("board.cronRunNow", { jobId, boardId: state.boardId });
       if (res?.board) state.board = res.board;
@@ -804,7 +1352,7 @@
       showError(err instanceof Error ? err.message : String(err));
     } finally {
       state.busyCronIds.delete(jobId);
-      renderBoard();
+      renderMain();
     }
   }
 
@@ -813,68 +1361,42 @@
     try {
       const res = await rpc("board.cronBind", { boardId: state.boardId, jobId, unbind: true });
       if (res?.board) state.board = res.board;
-      renderBoard();
+      renderMain();
       if (!$("cron-modal").classList.contains("hidden")) populateCronModalFields();
     } catch (err) {
       showError(err instanceof Error ? err.message : String(err));
     }
   }
 
-  function openPickerModal() {
-    const list = $("picker-list");
-    list.innerHTML =
-      state.boards.length === 0
-        ? `<div class="meta-text">No boards yet.</div>`
-        : state.boards
-            .map((b) => {
-              const isActive = b.id === state.boardId;
-              return `<div class="flat-row">
-                <button class="picker-item ${isActive ? "is-active" : ""}" type="button" data-pick-board="${esc(b.id)}">
-                  <span class="picker-item-main">
-                    <strong>${esc(b.name)}</strong>
-                    <span class="meta-text">${b.widgetCount} widgets</span>
-                  </span>
-                  ${isActive ? `<span class="chip">Current</span>` : ""}
-                </button>
-              </div>`;
-            })
-            .join("");
-    list.querySelectorAll("[data-pick-board]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const id = btn.dataset.pickBoard;
-        closeModal("picker-modal");
-        if (id) {
-          state.boardId = id;
-          pushRoute();
-          void loadBoard(id);
-        }
-      });
-    });
-    openModal("picker-modal");
-  }
-
-  // Wire global buttons and forms
-  document.querySelectorAll("[data-close]").forEach((el) => {
-    el.addEventListener("click", () => closeModal(el.dataset.close));
+  // Global wiring
+  document.querySelectorAll("[data-close]").forEach((el) => el.addEventListener("click", () => closeModal(el.dataset.close)));
+  $("btn-home-boards").addEventListener("click", () => void selectBoard(null));
+  $("btn-all-boards").addEventListener("click", () => void selectBoard(null));
+  $("btn-toggle-sidebar").addEventListener("click", toggleSidebar);
+  $("sidebar-backdrop").addEventListener("click", () => setSidebarOpen(false));
+  $("btn-sidebar-refresh").addEventListener("click", () => void loadBoards(state.boardId));
+  $("board-search").addEventListener("input", (ev) => {
+    state.searchQuery = ev.target.value || "";
+    renderSidebarList();
+    if (!state.boardId) renderMain();
   });
   $("btn-new-board").addEventListener("click", () => openBoardModal(null, "monitor"));
-  $("btn-picker-new").addEventListener("click", () => {
-    closeModal("picker-modal");
-    openBoardModal(null, "monitor");
-  });
-  $("btn-edit-board").addEventListener("click", () => state.board && openBoardModal(state.board));
+  $("btn-edit-board").addEventListener("click", () => state.board && !state.board.system && openBoardModal(state.board));
   $("btn-delete-board").addEventListener("click", async () => {
-    if (!state.boardId) return;
+    if (!state.boardId || state.boardId === USAGE_BOARD_ID) return;
     if (!window.confirm(`Delete board "${state.board?.name}"?`)) return;
     try {
       await rpc("board.delete", { boardId: state.boardId });
-      state.boardId = null;
-      await loadBoards();
+      await loadBoards(null);
     } catch (err) {
       showError(err instanceof Error ? err.message : String(err));
     }
   });
-  $("btn-refresh").addEventListener("click", () => state.boardId && void loadBoard(state.boardId));
+  $("btn-refresh").addEventListener("click", () => {
+    if (state.boardId === USAGE_BOARD_ID) void Promise.all([loadUsageOverview(), loadUsageLimits(false)]);
+    else if (state.boardId) void loadBoard(state.boardId);
+    else void loadBoards(null);
+  });
   $("select-refresh").addEventListener("change", (ev) => {
     state.refreshSec = Number(ev.target.value) || 0;
     resetAutoRefresh();
@@ -882,8 +1404,11 @@
   $("btn-automation").addEventListener("click", () => void openCronModal());
   $("btn-new-widget").addEventListener("click", () => openWidgetModal(null));
   $("btn-ask-agent").addEventListener("click", () => {
-    if (!state.board) return;
-    const prompt = `Inspect and update T3Lite board "${state.board.name}" (boardId: "${state.board.id}") using the t3lite_board MCP tools. Current widgets: ${(state.board.widgets || []).map((w) => `${w.id}(${w.type})`).join(", ") || "none"}.`;
+    if (!state.boardId) return;
+    const prompt =
+      state.boardId === USAGE_BOARD_ID
+        ? "Inspect my recent token usage, estimated cost breakdown, and live provider quotas using t3lite_board MCP tools (usage_summary, usage_limits)."
+        : `Inspect and update T3Lite board "${state.board?.name}" (boardId: "${state.boardId}") using the t3lite_board MCP tools. Current widgets: ${(state.board?.widgets || []).map((w) => `${w.id}(${w.type})`).join(", ") || "none"}.`;
     plugin?.host?.startThread?.({ prompt }).catch((err) => showError(err instanceof Error ? err.message : String(err)));
   });
   $("btn-copy-cli").addEventListener("click", async () => {
@@ -899,11 +1424,7 @@
     const w = state.board?.widgets?.find((x) => x.id === ev.target.value) || null;
     if (state.board) $("cc-command").value = buildCliExample(state.board.id, w);
   });
-  document.querySelectorAll("[data-sched]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      $("cc-schedule").value = btn.dataset.sched;
-    });
-  });
+  document.querySelectorAll("[data-sched]").forEach((btn) => btn.addEventListener("click", () => { $("cc-schedule").value = btn.dataset.sched; }));
 
   $("board-form").addEventListener("submit", async (ev) => {
     ev.preventDefault();
@@ -920,9 +1441,8 @@
       });
       closeModal("board-modal");
       if (res?.board?.id) {
-        state.boardId = res.board.id;
-        pushRoute();
         await loadBoards(res.board.id);
+        pushRoute();
       }
     } catch (err) {
       showError(err instanceof Error ? err.message : String(err));
@@ -931,7 +1451,7 @@
 
   $("widget-form").addEventListener("submit", async (ev) => {
     ev.preventDefault();
-    if (!state.boardId) return;
+    if (!state.boardId || state.boardId === USAGE_BOARD_ID) return;
     let parsedData;
     const rawData = $("wf-data").value.trim();
     if (rawData) {
@@ -956,7 +1476,8 @@
       });
       closeModal("widget-modal");
       if (res?.board) state.board = res.board;
-      renderBoard();
+      renderMain();
+      if (res?.board) void hydrateLiveUsageWidgets(res.board);
     } catch (err) {
       showError(err instanceof Error ? err.message : String(err));
     }
@@ -975,16 +1496,13 @@
           columnId: $("cf-column").value,
           priority: $("cf-priority").value,
           description: $("cf-desc").value,
-          tags: $("cf-tags").value
-            .split(",")
-            .map((t) => t.trim())
-            .filter(Boolean),
+          tags: $("cf-tags").value.split(",").map((t) => t.trim()).filter(Boolean),
           threadId: $("cf-thread").value.trim(),
         },
       });
       closeModal("card-modal");
       if (res?.board) state.board = res.board;
-      renderBoard();
+      renderMain();
     } catch (err) {
       showError(err instanceof Error ? err.message : String(err));
     }
@@ -1000,7 +1518,34 @@
       });
       closeModal("card-modal");
       if (res?.board) state.board = res.board;
-      renderBoard();
+      renderMain();
+    } catch (err) {
+      showError(err instanceof Error ? err.message : String(err));
+    }
+  });
+
+  $("price-form").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    try {
+      await rpc("usage.setOverride", {
+        modelKey: $("price-model-key").value.trim(),
+        inputPer1M: Number($("price-in").value),
+        outputPer1M: Number($("price-out").value),
+        cacheReadPer1M: $("price-read").value === "" ? null : Number($("price-read").value),
+        cacheWritePer1M: $("price-write").value === "" ? null : Number($("price-write").value),
+      });
+      closeModal("price-modal");
+      await loadUsageOverview();
+    } catch (err) {
+      showError(err instanceof Error ? err.message : String(err));
+    }
+  });
+
+  $("btn-delete-price").addEventListener("click", async () => {
+    try {
+      await rpc("usage.deleteOverride", { modelKey: $("price-model-key").value.trim() });
+      closeModal("price-modal");
+      await loadUsageOverview();
     } catch (err) {
       showError(err instanceof Error ? err.message : String(err));
     }
@@ -1016,7 +1561,7 @@
         widgetId: $("cb-widget").value,
       });
       if (res?.board) state.board = res.board;
-      renderBoard();
+      renderMain();
       populateCronModalFields();
     } catch (err) {
       showError(err instanceof Error ? err.message : String(err));
@@ -1042,7 +1587,7 @@
       if (res?.board) state.board = res.board;
       notify("Crontab job created & linked", "success");
       await refreshCronJobsCache();
-      renderBoard();
+      renderMain();
       populateCronModalFields();
     } catch (err) {
       showError(err instanceof Error ? err.message : String(err));
@@ -1050,6 +1595,14 @@
   });
 
   let booted = false;
+  function applyRouteParams(route) {
+    const p = route?.params || {};
+    if (p.period && ["24h", "7d", "30d", "90d"].includes(p.period)) state.usage.period = p.period;
+    if (p.metric && ["cost", "tokens"].includes(p.metric)) state.usage.metric = p.metric;
+    if (typeof p.provider === "string") state.usage.provider = p.provider;
+    return p.boardId ? String(p.boardId) : null;
+  }
+
   function boot() {
     if (booted) return;
     booted = true;
@@ -1059,26 +1612,36 @@
         if (ctx?.nativeHeader || ctx?.isMobileNativeHeader || window.__t3PluginNativeHeader) {
           document.body.classList.add("has-native-header");
         }
-        if (ctx?.route?.params?.boardId) initialBoardId = String(ctx.route.params.boardId);
+        const id = applyRouteParams(ctx?.route);
+        if (id) initialBoardId = id;
+        syncNativeHeader();
       });
     }
     if (plugin?.onRouteChange) {
       plugin.onRouteChange((route) => {
-        const nextId = route?.params?.boardId;
-        if (nextId && nextId !== state.boardId && state.boards.some((b) => b.id === nextId)) {
-          state.boardId = nextId;
-          void loadBoard(nextId);
+        const nextId = applyRouteParams(route);
+        if (nextId !== state.boardId) {
+          void selectBoard(nextId);
         }
       });
     }
     if (plugin?.onHeaderAction) {
       plugin.onHeaderAction((action) => {
         const actionId = typeof action === "string" ? action : action?.id;
-        if (actionId === "boards") openPickerModal();
-        else if (actionId === "refresh") state.boardId && void loadBoard(state.boardId);
-        else if (actionId === "new-widget") state.board ? openWidgetModal(null) : openBoardModal(null, "monitor");
-        else if (actionId === "automation") state.board ? void openCronModal() : openBoardModal(null, "monitor");
-        else if (actionId === "new-board") openBoardModal(null, "monitor");
+        if (actionId === "boards") toggleSidebar();
+        else if (actionId === "all-boards") void selectBoard(null);
+        else if (actionId === "refresh") {
+          if (state.boardId === USAGE_BOARD_ID) void Promise.all([loadUsageOverview(), loadUsageLimits(false)]);
+          else if (state.boardId) void loadBoard(state.boardId);
+          else void loadBoards(null);
+        } else if (actionId === "new-widget") {
+          if (state.board && !state.board.system) openWidgetModal(null);
+          else openBoardModal(null, "monitor");
+        } else if (actionId === "automation") {
+          if (state.board && !state.board.system) void openCronModal();
+        } else if (actionId === "new-board") {
+          openBoardModal(null, "monitor");
+        }
       });
     }
     void loadMeta().then(() => loadBoards(initialBoardId));

@@ -3,6 +3,7 @@ import {
   ArrowRightIcon,
   SearchIcon,
   SettingsIcon,
+  SlidersHorizontalIcon,
 } from "lucide-react";
 import type { ReactNode } from "react";
 import { T, useGT } from "gt-react";
@@ -10,7 +11,11 @@ import { memo } from "react";
 import { Link, useLocation, useNavigate } from "@tanstack/react-router";
 
 import { useAtomValue } from "@effect/atom-react";
-import { useEnvironmentIdentificationMode } from "../../hooks/useSettings";
+import {
+  updateClientSettings,
+  useClientSettings,
+  useEnvironmentIdentificationMode,
+} from "../../hooks/useSettings";
 import { shortcutLabelForCommand } from "../../keybindings";
 import {
   navigateHistory,
@@ -30,6 +35,15 @@ import {
 } from "../SidebarStageBackdrop";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
+import {
+  Menu,
+  MenuCheckboxItem,
+  MenuGroupLabel,
+  MenuItem,
+  MenuPopup,
+  MenuSeparator,
+  MenuTrigger,
+} from "../ui/menu";
 import {
   SidebarFooter,
   SidebarMenu,
@@ -268,7 +282,9 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
     select: (location) => isSidebarUtilityPage(location.pathname),
   });
   const serverConfigs = useAtomValue(environmentServerConfigsAtom);
-  const pluginPages = [...serverConfigs.entries()]
+  const hiddenSidebarPluginIds = useClientSettings((s) => s.hiddenSidebarPluginIds);
+  const hiddenPluginSet = new Set(hiddenSidebarPluginIds);
+  const allPluginPages = [...serverConfigs.entries()]
     .flatMap(([environmentId, config]) =>
       (config.plugins ?? [])
         .filter((plugin) => plugin.enabled)
@@ -276,6 +292,7 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
           plugin.sidebarPages.map((page) => ({
             environmentId,
             pluginId: plugin.id,
+            pluginName: plugin.name,
             pageId: page.id,
             title: page.title,
             icon: page.icon,
@@ -284,6 +301,16 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
         ),
     )
     .toSorted((a, b) => a.order - b.order || a.title.localeCompare(b.title));
+  const pluginPages = allPluginPages.filter((item) => !hiddenPluginSet.has(item.pluginId));
+  const pluginShortcutOptions = [
+    ...new Map(allPluginPages.map((item) => [item.pluginId, item])).values(),
+  ];
+  const togglePluginShortcut = (pluginId: string, show: boolean) => {
+    const next = new Set(hiddenSidebarPluginIds);
+    if (show) next.delete(pluginId);
+    else next.add(pluginId);
+    void updateClientSettings({ hiddenSidebarPluginIds: [...next] });
+  };
   const closeMobileSidebar = () => {
     if (isMobile) {
       setOpenMobile(false);
@@ -320,7 +347,7 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
           {pluginPages.map((item) => {
             const Icon = resolvePluginIcon(item.icon);
             const multipleEnvs =
-              pluginPages.filter((candidate) => candidate.pluginId === item.pluginId).length > 1;
+              allPluginPages.filter((candidate) => candidate.pluginId === item.pluginId).length > 1;
             const search: Record<string, string> = {
               ...(multipleEnvs ? { env: item.environmentId } : {}),
               ...(item.pageId === item.pluginId ? {} : { page: item.pageId }),
@@ -341,6 +368,54 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
               />
             );
           })}
+          {pluginShortcutOptions.length > 0 ? (
+            <SidebarMenuItem className="shrink-0">
+              <Menu>
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <MenuTrigger
+                        render={
+                          <SidebarMenuButton
+                            aria-label={gt("Customize plugin shortcuts")}
+                            size="icon"
+                          >
+                            <SlidersHorizontalIcon />
+                          </SidebarMenuButton>
+                        }
+                      />
+                    }
+                  />
+                  <TooltipPopup side="top">{gt("Customize plugin shortcuts")}</TooltipPopup>
+                </Tooltip>
+                <MenuPopup side="top" align="start" sideOffset={8}>
+                  <MenuGroupLabel>{gt("Bottom-left shortcuts")}</MenuGroupLabel>
+                  {pluginShortcutOptions.map((item) => {
+                    const checked = !hiddenPluginSet.has(item.pluginId);
+                    return (
+                      <MenuCheckboxItem
+                        key={item.pluginId}
+                        variant="switch"
+                        checked={checked}
+                        onCheckedChange={(next) => togglePluginShortcut(item.pluginId, next)}
+                      >
+                        {item.title}
+                      </MenuCheckboxItem>
+                    );
+                  })}
+                  <MenuSeparator />
+                  <MenuItem
+                    onClick={() => {
+                      closeMobileSidebar();
+                      void navigate({ to: "/settings/plugins" });
+                    }}
+                  >
+                    <T>Manage plugins</T>
+                  </MenuItem>
+                </MenuPopup>
+              </Menu>
+            </SidebarMenuItem>
+          ) : null}
         </>
       )}
       <SidebarThreadUndoNotice />

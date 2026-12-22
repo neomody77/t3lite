@@ -11,6 +11,14 @@ import {
   upsertCard,
   upsertWidget,
 } from "./board-core.mjs";
+import {
+  deleteOverride,
+  getLimits,
+  getOverview,
+  getUsageSettings,
+  refreshRates,
+  setOverride,
+} from "./usage-core.mjs";
 
 const TOOLS = [
   {
@@ -171,6 +179,56 @@ const TOOLS = [
       required: ["boardId", "widgetId", "cardId"],
     },
   },
+  {
+    name: "usage_summary",
+    description:
+      "Read token usage, estimated cost breakdown (with custom overrides applied), cache savings, and per-provider/model totals for a window.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        period: { type: "string", enum: ["24h", "7d", "30d", "90d"], description: "Window preset." },
+        sinceDay: { type: "string", description: "Optional explicit start day (YYYY-MM-DD)." },
+        untilDay: { type: "string", description: "Optional explicit end day (YYYY-MM-DD)." },
+        timeZone: { type: "string", description: "Optional IANA timezone (e.g. Asia/Shanghai)." },
+        provider: { type: "string", description: "Optional provider filter." },
+      },
+    },
+  },
+  {
+    name: "usage_limits",
+    description: "Read live provider quota windows and reset credits.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        refresh: { type: "boolean", description: "Probe providers freshly if true." },
+      },
+    },
+  },
+  {
+    name: "usage_refresh_rates",
+    description: "Refresh cached LiteLLM model pricing rates on the host.",
+    inputSchema: {
+      type: "object",
+      properties: {},
+    },
+  },
+  {
+    name: "usage_set_price_override",
+    description:
+      "Set or remove a custom $/1M token pricing override for a model (e.g. 'local-qwen' or 'pi/qwen4'). Omit rates and set remove=true to delete.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        modelKey: { type: "string", description: "Model id or provider/model key." },
+        inputPer1M: { type: "number", description: "USD per 1M uncached input tokens." },
+        outputPer1M: { type: "number", description: "USD per 1M output tokens." },
+        cacheReadPer1M: { type: "number", description: "Optional USD per 1M cache read tokens." },
+        cacheWritePer1M: { type: "number", description: "Optional USD per 1M cache write tokens." },
+        remove: { type: "boolean", description: "Delete the override instead of setting it." },
+      },
+      required: ["modelKey"],
+    },
+  },
 ];
 
 let useContentLength = false;
@@ -221,6 +279,15 @@ async function handleTool(name, args) {
       const res = deleteCard(args.boardId, args.widgetId, args.cardId, settings);
       return { deleted: true, cardId: res.cardId, boardId: res.board.id, widgetId: res.widget.id };
     }
+    case "usage_summary":
+      return getOverview(args, getUsageSettings());
+    case "usage_limits":
+      return getLimits(args);
+    case "usage_refresh_rates":
+      return refreshRates();
+    case "usage_set_price_override":
+      if (args.remove) return deleteOverride(args, getUsageSettings());
+      return setOverride(args, getUsageSettings());
     default:
       throw new Error(`Unknown tool: ${name}`);
   }
@@ -243,7 +310,7 @@ function handleRequest(msg) {
           capabilities: { tools: {} },
           serverInfo: { name: "t3lite_board", version: "0.1.0" },
           instructions:
-            "Manage local T3Lite monitoring dashboards and Kanban boards. Call board_list first, board_upsert to create boards, board_push_data to update metrics/timeseries/tables/status/markdown widgets, and board_upsert_card / board_move_card for Kanban workflows.",
+            "Manage local T3Lite monitoring dashboards, Kanban boards, and built-in Usage & provider quotas. Call board_list first, board_upsert to create boards, board_push_data to update widgets, board_upsert_card / board_move_card for Kanban workflows, and usage_summary / usage_limits / usage_refresh_rates / usage_set_price_override for token usage and pricing.",
         },
       });
     }

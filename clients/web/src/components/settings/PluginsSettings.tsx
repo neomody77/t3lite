@@ -9,6 +9,7 @@ import { T, useGT } from "gt-react";
 import { RefreshCwIcon, ExternalLinkIcon, ChevronDownIcon, ChevronRightIcon } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 
+import { updateClientSettings, useClientSettings } from "../../hooks/useSettings";
 import { environmentServerConfigsAtom, serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { resolvePluginIcon } from "../plugins/pluginIcons";
@@ -37,7 +38,16 @@ function PluginCard(props: {
   const [draft, setDraft] = useState<Record<string, unknown>>(() => ({ ...props.plugin.config }));
   const [saving, setSaving] = useState(false);
   const [toggling, setToggling] = useState(false);
+  const hiddenSidebarPluginIds = useClientSettings((s) => s.hiddenSidebarPluginIds);
+  const showInShortcutBar = !hiddenSidebarPluginIds.includes(props.plugin.id);
   const Icon = resolvePluginIcon(props.plugin.sidebarPages[0]?.icon);
+
+  const handleShortcutToggle = (show: boolean) => {
+    const next = new Set(hiddenSidebarPluginIds);
+    if (show) next.delete(props.plugin.id);
+    else next.add(props.plugin.id);
+    void updateClientSettings({ hiddenSidebarPluginIds: [...next] });
+  };
 
   const handleToggle = async (enabled: boolean) => {
     setToggling(true);
@@ -129,6 +139,21 @@ function PluginCard(props: {
           />
         </div>
       </div>
+
+      {props.plugin.sidebarPages.length > 0 ? (
+        <div className="border-t border-border pt-3">
+          <SettingsRow
+            title={gt("Show in bottom-left shortcut bar")}
+            description={gt("Pin a quick-access icon for this plugin in the sidebar footer.")}
+            control={
+              <Switch
+                checked={showInShortcutBar}
+                onCheckedChange={(checked) => handleShortcutToggle(checked)}
+              />
+            }
+          />
+        </div>
+      ) : null}
 
       {props.plugin.settingsSchema.length > 0 ? (
         <div className="space-y-2 border-t border-border pt-3">

@@ -5,7 +5,18 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
-const VALID_WIDGET_TYPES = new Set(["metric", "timeseries", "table", "status", "kanban", "markdown"]);
+export const USAGE_BOARD_ID = "usage";
+const VALID_WIDGET_TYPES = new Set([
+  "metric",
+  "timeseries",
+  "table",
+  "status",
+  "kanban",
+  "markdown",
+  "usage-summary",
+  "usage-quotas",
+]);
+const VALID_USAGE_PERIODS = new Set(["24h", "7d", "30d", "90d"]);
 const VALID_STATUSES = new Set(["ok", "warn", "error", "info"]);
 const VALID_PRIORITIES = new Set(["low", "medium", "high", "urgent"]);
 const MAX_TABLE_ROWS = 500;
@@ -260,6 +271,15 @@ function normalizeWidgetData(type, raw = {}, maxHistoryPoints = 200) {
         : [];
       return { columns, cards };
     }
+    case "usage-summary": {
+      const period = String(d.period || "7d").trim().toLowerCase();
+      return {
+        period: VALID_USAGE_PERIODS.has(period) ? period : "7d",
+        provider: typeof d.provider === "string" ? d.provider.trim() : "",
+      };
+    }
+    case "usage-quotas":
+      return {};
     case "markdown":
     default:
       return { content: typeof d.content === "string" ? d.content : "" };
@@ -405,11 +425,43 @@ function sortWidgets(widgets) {
   return [...(Array.isArray(widgets) ? widgets : [])].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
 }
 
+function buildUsageSystemBoard() {
+  return {
+    id: USAGE_BOARD_ID,
+    name: "Usage",
+    description: "Token usage, estimated cost breakdown, and live provider quotas",
+    system: true,
+    kind: "usage",
+    refreshSec: 0,
+    cronJobIds: [],
+    widgets: [],
+    updatedAt: "",
+  };
+}
+
+function assertMutableBoard(boardId) {
+  if (String(boardId || "").trim() === USAGE_BOARD_ID) {
+    throw new Error("Usage is a built-in system board and cannot be modified or deleted");
+  }
+}
+
 export function listBoards(filter = {}, settings = getSettings()) {
   const store = readStore(settings);
   const query = String(filter?.query || "").trim().toLowerCase();
-  return store.boards
+  const usageBoard = {
+    id: USAGE_BOARD_ID,
+    name: "Usage",
+    description: "Token usage, estimated cost breakdown, and live provider quotas",
+    system: true,
+    kind: "usage",
+    widgetCount: 4,
+    cronJobIds: [],
+    refreshSec: 0,
+    updatedAt: "",
+  };
+  const customBoards = store.boards
     .filter((b) => {
+      if (b.id === USAGE_BOARD_ID) return false;
       if (!query) return true;
       return (
         String(b.name || "").toLowerCase().includes(query) ||
@@ -419,10 +471,17 @@ export function listBoards(filter = {}, settings = getSettings()) {
     })
     .sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")))
     .map(summarizeBoard);
+  const includeUsage =
+    !query ||
+    usageBoard.name.toLowerCase().includes(query) ||
+    usageBoard.id.includes(query) ||
+    usageBoard.description.toLowerCase().includes(query);
+  return includeUsage ? [usageBoard, ...customBoards] : customBoards;
 }
 
 export function getBoard(boardId, settings = getSettings()) {
   const id = String(boardId || "").trim();
+  if (id === USAGE_BOARD_ID) return buildUsageSystemBoard();
   const store = readStore(settings);
   const board = store.boards.find((b) => b.id === id);
   if (!board) throw new Error(`Board not found: ${id}`);
@@ -435,6 +494,7 @@ export function upsertBoard(input = {}, settings = getSettings()) {
   const store = readStore(settings);
   const requestedId = typeof input?.id === "string" ? input.id.trim() : "";
   const id = requestedId ? safeId(requestedId, "board") : safeId(name, "board");
+  assertMutableBoard(id);
   const idx = store.boards.findIndex((b) => b.id === id);
   const ts = nowIso();
 
@@ -484,6 +544,7 @@ export function upsertBoard(input = {}, settings = getSettings()) {
 
 export function deleteBoard(boardId, settings = getSettings()) {
   const id = String(boardId || "").trim();
+  assertMutableBoard(id);
   const store = readStore(settings);
   const next = store.boards.filter((b) => b.id !== id);
   if (next.length === store.boards.length) {
@@ -496,6 +557,7 @@ export function deleteBoard(boardId, settings = getSettings()) {
 
 export function upsertWidget(boardId, widgetInput = {}, settings = getSettings()) {
   const id = String(boardId || "").trim();
+  assertMutableBoard(id);
   const store = readStore(settings);
   const board = store.boards.find((b) => b.id === id);
   if (!board) throw new Error(`Board not found: ${id}`);
@@ -540,6 +602,7 @@ export function upsertWidget(boardId, widgetInput = {}, settings = getSettings()
 
 export function deleteWidget(boardId, widgetId, settings = getSettings()) {
   const bId = String(boardId || "").trim();
+  assertMutableBoard(bId);
   const wId = String(widgetId || "").trim();
   const store = readStore(settings);
   const board = store.boards.find((b) => b.id === bId);
@@ -554,6 +617,7 @@ export function deleteWidget(boardId, widgetId, settings = getSettings()) {
 
 export function pushWidgetData(boardId, widgetId, payload = {}, settings = getSettings()) {
   const bId = String(boardId || "").trim();
+  assertMutableBoard(bId);
   const wId = safeId(widgetId, "w");
   const store = readStore(settings);
   const board = store.boards.find((b) => b.id === bId);
@@ -849,6 +913,7 @@ export function deleteCard(boardId, widgetId, cardId, settings = getSettings()) 
 }
 
 export function bindCronJob(boardId, { widgetId = "", jobId = "", unbind = false } = {}, settings = getSettings()) {
+  assertMutableBoard(boardId);
   const store = readStore(settings);
   const board = store.boards.find((b) => b.id === String(boardId || "").trim());
   if (!board) throw new Error(`Board not found: ${boardId}`);

@@ -1,10 +1,10 @@
 {
   "id": "board",
   "name": "Boards",
-  "version": "0.1.0",
-  "description": "Composable monitoring dashboards and Kanban boards with MCP, CLI, and Crontab integration.",
-  "capabilities": ["workspace.read", "plugins.call", "ui.contribute"],
-  "agentInstructions": "Use the t3lite_board MCP tools (board_list, board_get, board_upsert, board_delete, board_upsert_widget, board_delete_widget, board_push_data, board_upsert_card, board_move_card, board_delete_card) to create and update dashboards and Kanban boards. Supported widget types: 'metric', 'timeseries', 'table', 'status', 'kanban', 'markdown'. Call board_list first to avoid duplicate boards. To keep a board automatically updated from a Crontab job (via t3lite_cron): use kind='script' invoking `node ~/.local/share/t3lite/plugins/board/cli.mjs push <boardId> <widgetId> ...` (zero LLM cost), or kind='agent' with a prompt that fetches data and calls board_push_data.",
+  "version": "0.2.0",
+  "description": "Composable dashboards, built-in Usage & provider quotas, and Kanban boards with MCP, CLI, and Crontab integration.",
+  "capabilities": ["workspace.read", "telemetry.read", "plugins.call", "ui.contribute"],
+  "agentInstructions": "Use the t3lite_board MCP tools to manage dashboards, Kanban boards, and token/cost usage. Board tools: board_list, board_get, board_upsert, board_delete, board_upsert_widget, board_delete_widget, board_push_data, board_upsert_card, board_move_card, board_delete_card. Supported widget types: 'metric', 'timeseries', 'table', 'status', 'kanban', 'markdown', 'usage-summary', 'usage-quotas'. Usage tools: usage_summary, usage_limits, usage_refresh_rates, usage_set_price_override. Note: 'usage' is a built-in system board. To keep custom boards automatically updated from a Crontab job (via t3lite_cron): use kind='script' invoking `node ~/.local/share/t3lite/plugins/board/cli.mjs push <boardId> <widgetId> ...` (zero LLM cost), or kind='agent' with a prompt that fetches data and calls board_push_data.",
   "contributes": {
     "sidebarPages": [
       {
@@ -28,10 +28,33 @@
   "settingsSchema": [
     {
       "key": "dataDir",
-      "label": "Data directory",
+      "label": "Boards data directory",
       "description": "Local folder storing boards.json (default: ~/.local/share/t3lite/board).",
       "type": "string",
       "placeholder": "~/.local/share/t3lite/board"
+    },
+    {
+      "key": "usageDataDir",
+      "label": "Usage data directory",
+      "description": "Local folder storing custom price overrides (default: ~/.local/share/t3lite/usage).",
+      "type": "string",
+      "placeholder": "~/.local/share/t3lite/usage"
+    },
+    {
+      "key": "defaultUsagePeriod",
+      "label": "Default usage period",
+      "description": "Initial Usage board window: 24h, 7d, 30d, or 90d.",
+      "type": "string",
+      "default": "7d",
+      "placeholder": "24h | 7d | 30d | 90d"
+    },
+    {
+      "key": "defaultTimezone",
+      "label": "Default timezone",
+      "description": "Optional IANA timezone for Usage aggregation (e.g. Asia/Shanghai). Empty uses local timezone.",
+      "type": "string",
+      "default": "",
+      "placeholder": "Asia/Shanghai"
     },
     {
       "key": "maxHistoryPoints",

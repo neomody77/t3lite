@@ -13,10 +13,20 @@ import {
   listCronJobsSafe,
   moveCard,
   pushWidgetData,
+  USAGE_BOARD_ID,
   upsertBoard,
   upsertCard,
   upsertWidget,
 } from "./board-core.mjs";
+import {
+  deleteOverride,
+  getLimits,
+  getOverrides,
+  getOverview,
+  getUsageSettings,
+  refreshRates,
+  setOverride,
+} from "./usage-core.mjs";
 
 const HANDLERS = {
   "board.meta": async () => getHostMeta(getSettings()),
@@ -24,8 +34,18 @@ const HANDLERS = {
   "board.get": async (params) => {
     const settings = getSettings();
     const board = getBoard(params?.boardId, settings);
+    if (board.id === USAGE_BOARD_ID) return { board };
     return { board: await enrichBoardWithCron(board) };
   },
+  "usage.overview": (params) => getOverview(params || {}, getUsageSettings()),
+  "usage.limits": (params) => getLimits(params || {}),
+  "usage.refreshRates": () => refreshRates(),
+  "usage.getOverrides": () => {
+    const s = getUsageSettings();
+    return { overrides: getOverrides(s), dataDir: s.dataDir };
+  },
+  "usage.setOverride": (params) => setOverride(params || {}, getUsageSettings()),
+  "usage.deleteOverride": (params) => deleteOverride(params || {}, getUsageSettings()),
   "board.upsert": async (params) => {
     const settings = getSettings();
     const board = upsertBoard(params?.board || params || {}, settings);

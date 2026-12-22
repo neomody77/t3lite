@@ -204,12 +204,8 @@ export function PluginRouteScreen({ route }: PluginRouteScreenProps) {
     if (explicitRoutePath || Object.keys(params).length > 0) {
       return { path: explicitRoutePath, params };
     }
-    if (routeStorageKey) {
-      const stored = lastPluginRouteByKey.get(routeStorageKey);
-      if (stored) return stored;
-    }
     return { path: "", params: {} };
-  }, [explicitRoutePath, explicitRouteParamsKey, routeStorageKey]);
+  }, [explicitRoutePath, explicitRouteParamsKey]);
   const effectiveRouteKey = serializeRouteKey(effectiveRoute);
   const effectiveRouteRef = useRef<PluginRouteState>(effectiveRoute);
   useEffect(() => {

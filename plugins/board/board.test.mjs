@@ -38,10 +38,19 @@ function makeSettings(maxHistoryPoints = 5) {
 test("board-core CRUD, all widget types, history cap, and kanban card flow", () => {
   const settings = makeSettings(3);
   try {
+    const initialBoards = listBoards({}, settings);
+    assert.equal(initialBoards.length, 1);
+    assert.equal(initialBoards[0].id, "usage");
+    assert.equal(initialBoards[0].system, true);
+    assert.equal(getBoard("usage", settings).system, true);
+    assert.throws(() => deleteBoard("usage", settings), /built-in system board/);
+    assert.throws(() => upsertBoard({ id: "usage", name: "Override" }, settings), /built-in system board/);
+
     const mon = upsertBoard({ id: "ops", name: "Ops Monitor", template: "monitor" }, settings);
     assert.equal(mon.id, "ops");
     assert.equal(mon.widgets.length, 4);
-    assert.equal(listBoards({}, settings).length, 1);
+    assert.equal(listBoards({}, settings).length, 2);
+    assert.equal(listBoards({}, settings)[0].id, "usage");
 
     // metric sparkline rolling cap
     for (let i = 1; i <= 5; i += 1) {
@@ -88,7 +97,8 @@ test("board-core CRUD, all widget types, history cap, and kanban card flow", () 
     assert.equal(getBoard("ops", settings).widgets.find((w) => w.id === "tasks").data.cards.length, 0);
 
     deleteBoard("ops", settings);
-    assert.equal(listBoards({}, settings).length, 0);
+    assert.equal(listBoards({}, settings).length, 1);
+    assert.equal(listBoards({}, settings)[0].id, "usage");
   } finally {
     fs.rmSync(settings.dataDir, { recursive: true, force: true });
   }
@@ -136,7 +146,10 @@ test("cli.mjs supports flags, piped stdin JSON, card-upsert, card-move, list, ge
 
     const listRes = spawnSync(process.execPath, [CLI_PATH, "list"], { env, encoding: "utf8" });
     assert.equal(listRes.status, 0, listRes.stderr);
-    assert.equal(JSON.parse(listRes.stdout).boards.length, 1);
+    const listBoardsOut = JSON.parse(listRes.stdout).boards;
+    assert.equal(listBoardsOut.length, 2);
+    assert.equal(listBoardsOut[0].id, "usage");
+    assert.equal(listBoardsOut[1].id, "cli-demo");
 
     const getRes = spawnSync(process.execPath, [CLI_PATH, "get", "cli-demo"], { env, encoding: "utf8" });
     assert.equal(getRes.status, 0, getRes.stderr);
@@ -309,16 +322,20 @@ test("mcp.mjs stdio MCP round-trip (NDJSON)", async () => {
   }
 });
 
-test("ui handles string actionId in onHeaderAction and uses only --t3-* CSS custom properties", () => {
+test("ui uses side drawer, list-first initial view, string actionId, and --t3-* CSS custom properties", () => {
   const appJs = fs.readFileSync(path.join(PLUGIN_DIR, "ui", "app.js"), "utf8");
   const stylesCss = fs.readFileSync(path.join(PLUGIN_DIR, "ui", "styles.css"), "utf8");
+  const indexHtml = fs.readFileSync(path.join(PLUGIN_DIR, "ui", "index.html"), "utf8");
 
   assert.match(
     appJs,
     /plugin\.onHeaderAction\(\(action\)\s*=>\s*\{\s*const actionId = typeof action === "string" \? action : action\?\.id;/,
     "onHeaderAction must accept string actionId emitted by host bridge",
   );
-  assert.doesNotMatch(appJs, /action\?\.id === "boards"/, "must not ignore string actionId in boards handler");
+  assert.match(appJs, /if \(actionId === "boards"\) toggleSidebar\(\);/, "boards header action must toggle side drawer");
+  assert.match(appJs, /document\.body\.classList\.toggle\("is-list-view", !state\.boardId\)/, "must toggle is-list-view for list-first landing");
+  assert.match(indexHtml, /id="sidebar-backdrop"/, "must include side drawer backdrop");
+  assert.doesNotMatch(indexHtml, /id="picker-modal"/, "picker modal must be replaced by side drawer");
   assert.match(appJs, /ctx\?\.nativeHeader/, "must detect ctx.nativeHeader from mobile host");
 
   const customProps = [...stylesCss.matchAll(/--([a-zA-Z0-9-]+)\s*:/g)].map((m) => `--${m[1]}`);

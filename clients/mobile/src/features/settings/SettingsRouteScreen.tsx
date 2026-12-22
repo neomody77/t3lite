@@ -35,6 +35,7 @@ import { useSettingsEnvironmentMenu } from "./components/SettingsEnvironmentFilt
 import { useSettingsEnvironmentFilter } from "./settings-environment-filter";
 import { filterSettingsSections } from "./settings-search";
 import { usePaneRole } from "../../components/ui/Pane";
+import { resolveMobilePluginIcon } from "../plugins/pluginShortcuts";
 import { useGT, useMessages } from "gt-react-native";
 
 export function SettingsRouteScreen() {
@@ -229,28 +230,6 @@ function SettingsList(props: { readonly connections: readonly SettingsListRow[] 
       </ScrollView>
     </View>
   );
-}
-
-function resolveMobilePluginIcon(icon?: string): SettingsListRow["icon"] {
-  switch (icon?.trim().toLowerCase()) {
-    case "chart-bar":
-    case "bar-chart":
-    case "usage":
-      return "chart.bar.xaxis";
-    case "clock":
-    case "timer":
-      return "clock";
-    case "layout-dashboard":
-    case "dashboard":
-    case "board":
-    case "kanban":
-    case "columns":
-      return "square.split.2x1";
-    case "terminal":
-      return "terminal";
-    default:
-      return "doc.text";
-  }
 }
 
 function useSettingsIndexSections(): SettingsListSection[] {

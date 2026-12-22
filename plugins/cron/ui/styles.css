@@ -784,6 +784,24 @@ body.has-native-header .sidebar.open {
   transform: translateX(0);
 }
 
+body.has-native-header.is-list-view .sidebar {
+  position: relative;
+  inset: auto;
+  width: 100%;
+  max-width: none;
+  transform: none;
+  box-shadow: none;
+  border-right: none;
+}
+
+body.has-native-header.is-list-view .main {
+  display: none;
+}
+
+body.has-native-header.is-list-view .sidebar-backdrop {
+  display: none !important;
+}
+
 @media (min-width: 721px) {
   body:not(.has-native-header) .sidebar-backdrop {
     display: none !important;
@@ -791,6 +809,21 @@ body.has-native-header .sidebar.open {
 }
 
 @media (max-width: 720px) {
+  body.is-list-view .sidebar {
+    position: relative;
+    inset: auto;
+    width: 100%;
+    max-width: none;
+    transform: none;
+    box-shadow: none;
+    border-right: none;
+  }
+  body.is-list-view .main {
+    display: none;
+  }
+  body.is-list-view .sidebar-backdrop {
+    display: none !important;
+  }
   .mobile-only {
     display: inline-flex;
   }

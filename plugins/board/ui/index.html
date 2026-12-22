@@ -6,47 +6,74 @@
     <title>Boards</title>
     <link rel="stylesheet" href="styles.css" />
   </head>
-  <body>
-    <div class="shell">
-      <header class="topbar">
-        <div class="topbar-left">
-          <div class="brand">Boards</div>
-          <nav id="board-tabs" class="board-tabs" aria-label="Boards"></nav>
-          <button id="btn-new-board" class="btn btn-sm" type="button">+ Board</button>
+  <body class="is-list-view">
+    <div id="app" class="app">
+      <aside id="sidebar" class="sidebar">
+        <div class="sidebar-top">
+          <div class="brand-row">
+            <button id="btn-home-boards" class="brand-btn" type="button">Boards</button>
+            <div class="icon-actions">
+              <button id="btn-sidebar-refresh" class="icon-btn" type="button" title="Refresh" aria-label="Refresh">↻</button>
+              <button id="btn-new-board" class="btn btn-sm btn-primary" type="button">+ New</button>
+            </div>
+          </div>
+          <input
+            id="board-search"
+            class="input"
+            type="search"
+            placeholder="Search boards…"
+            aria-label="Search boards"
+          />
         </div>
-        <div class="topbar-right">
-          <select id="select-refresh" class="input input-sm" title="Auto refresh interval" aria-label="Auto refresh interval">
-            <option value="0">Auto: Off</option>
-            <option value="5">5s</option>
-            <option value="15">15s</option>
-            <option value="30">30s</option>
-            <option value="60">60s</option>
-          </select>
-          <button id="btn-refresh" class="btn btn-sm" type="button">Refresh</button>
-          <button id="btn-automation" class="btn btn-sm" type="button">Automation</button>
-          <button id="btn-ask-agent" class="btn btn-sm" type="button">Ask Agent</button>
-          <button id="btn-new-widget" class="btn btn-sm btn-primary" type="button">+ Widget</button>
+        <div id="sidebar-back-row" class="sidebar-back-row">
+          <button id="btn-all-boards" class="sidebar-back-btn" type="button">← All Boards</button>
         </div>
-      </header>
+        <nav id="board-list" class="sidebar-list" aria-label="Boards"></nav>
+      </aside>
+      <div id="sidebar-backdrop" class="sidebar-backdrop hidden"></div>
 
-      <div id="banner" class="banner hidden" role="alert"></div>
+      <main class="main">
+        <header class="topbar">
+          <div class="topbar-left">
+            <button id="btn-toggle-sidebar" class="icon-btn mobile-only" type="button" aria-label="Toggle boards">☰</button>
+            <span id="topbar-title" class="topbar-title">Boards</span>
+          </div>
+          <div class="topbar-right">
+            <select id="select-refresh" class="input input-sm" title="Auto refresh interval" aria-label="Auto refresh interval">
+              <option value="0">Auto: Off</option>
+              <option value="5">5s</option>
+              <option value="15">15s</option>
+              <option value="30">30s</option>
+              <option value="60">60s</option>
+            </select>
+            <button id="btn-refresh" class="btn btn-sm" type="button">Refresh</button>
+            <button id="btn-automation" class="btn btn-sm" type="button">Automation</button>
+            <button id="btn-ask-agent" class="btn btn-sm" type="button">Ask Agent</button>
+            <button id="btn-new-widget" class="btn btn-sm btn-primary" type="button">+ Widget</button>
+          </div>
+        </header>
 
-      <section id="board-meta-bar" class="meta-bar hidden">
-        <div class="meta-bar-main">
-          <span id="board-title" class="board-title"></span>
-          <span id="board-desc" class="meta-text"></span>
-          <span id="board-id-chip" class="chip mono"></span>
+        <div class="main-scroll">
+          <div id="banner" class="banner hidden" role="alert"></div>
+
+          <section id="board-meta-bar" class="meta-bar hidden">
+            <div class="meta-bar-main">
+              <span id="board-title" class="board-title"></span>
+              <span id="board-desc" class="meta-text"></span>
+              <span id="board-id-chip" class="chip mono"></span>
+            </div>
+            <div class="meta-bar-actions">
+              <span id="last-updated" class="meta-text"></span>
+              <button id="btn-edit-board" class="btn-link" type="button">Edit</button>
+              <button id="btn-delete-board" class="btn-link is-danger" type="button">Delete</button>
+            </div>
+          </section>
+
+          <section id="cron-bar" class="cron-bar hidden" aria-label="Linked Crontab Jobs"></section>
+
+          <section id="board-content" class="board-content"></section>
         </div>
-        <div class="meta-bar-actions">
-          <span id="last-updated" class="meta-text"></span>
-          <button id="btn-edit-board" class="btn-link" type="button">Edit</button>
-          <button id="btn-delete-board" class="btn-link is-danger" type="button">Delete</button>
-        </div>
-      </section>
-
-      <section id="cron-bar" class="cron-bar hidden" aria-label="Linked Crontab Jobs"></section>
-
-      <main id="board-content" class="board-content"></main>
+      </main>
     </div>
 
     <div id="chart-tooltip" class="chart-tooltip hidden"></div>
@@ -125,6 +152,8 @@
                 <option value="status">Status List</option>
                 <option value="kanban">Kanban Columns</option>
                 <option value="markdown">Markdown Note</option>
+                <option value="usage-summary">Usage Summary (Live)</option>
+                <option value="usage-quotas">Provider Quotas (Live)</option>
               </select>
             </label>
             <label class="field">
@@ -320,20 +349,46 @@
       </div>
     </div>
 
-    <!-- Mobile Board Switcher Modal -->
-    <div id="picker-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="picker-modal-title">
-      <div class="modal-backdrop" data-close="picker-modal"></div>
+    <!-- Model Price Override Modal (Built-in Usage) -->
+    <div id="price-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="price-modal-title">
+      <div class="modal-backdrop" data-close="price-modal"></div>
       <div class="modal-panel">
         <div class="modal-head">
-          <h2 id="picker-modal-title">Select Board</h2>
-          <button class="icon-btn" type="button" data-close="picker-modal" aria-label="Close">×</button>
+          <h2 id="price-modal-title">Set Model Price</h2>
+          <button class="icon-btn" type="button" data-close="price-modal" aria-label="Close">×</button>
         </div>
-        <div class="modal-body">
-          <div id="picker-list" class="flat-list"></div>
-          <div class="modal-foot">
-            <button id="btn-picker-new" class="btn btn-primary" type="button">+ New Board</button>
+        <form id="price-form" class="modal-body">
+          <label class="field">
+            <span>Model Key</span>
+            <input id="price-model-key" class="input mono" type="text" required readonly />
+          </label>
+          <div class="field-row">
+            <label class="field">
+              <span>Input ($ / 1M)</span>
+              <input id="price-in" class="input mono" type="number" step="0.0001" min="0" required placeholder="0.50" />
+            </label>
+            <label class="field">
+              <span>Output ($ / 1M)</span>
+              <input id="price-out" class="input mono" type="number" step="0.0001" min="0" required placeholder="2.00" />
+            </label>
           </div>
-        </div>
+          <div class="field-row">
+            <label class="field">
+              <span>Cache Read ($ / 1M)</span>
+              <input id="price-read" class="input mono" type="number" step="0.0001" min="0" placeholder="Same as input" />
+            </label>
+            <label class="field">
+              <span>Cache Write ($ / 1M)</span>
+              <input id="price-write" class="input mono" type="number" step="0.0001" min="0" placeholder="Same as input" />
+            </label>
+          </div>
+          <div class="modal-foot">
+            <button id="btn-delete-price" class="btn is-danger hidden" type="button">Remove Override</button>
+            <div class="spacer"></div>
+            <button class="btn" type="button" data-close="price-modal">Cancel</button>
+            <button class="btn btn-primary" type="submit">Save</button>
+          </div>
+        </form>
       </div>
     </div>
 

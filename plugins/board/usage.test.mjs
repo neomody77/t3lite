@@ -13,7 +13,7 @@ import {
   computeWindow,
   deleteOverride,
   getOverrides,
-  getSettings,
+  getUsageSettings,
   setOverride,
 } from "./usage-core.mjs";
 
@@ -90,7 +90,6 @@ test("applyOverridesAndAggregate computes totals, cache savings, and custom pric
     },
   });
 
-  // local-qwen: 1M*1 + 0.5M*0.2 + 0.5M*2 = 1 + 0.1 + 1 = $2.10, savings = 0.5M*(1-0.2) = $0.40
   assert.ok(Math.abs(agg.totals.costUsd - 3.6) < 1e-9);
   assert.ok(Math.abs(agg.totals.cacheSavingsUsd - 0.8) < 1e-9);
   assert.equal(agg.totals.unpricedTokens, 0);
@@ -105,10 +104,10 @@ test("applyOverridesAndAggregate computes totals, cache savings, and custom pric
   assert.deepEqual(filtered.availableProviders, ["claude", "pi"]);
 });
 
-test("price override CRUD persists atomically", () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "t3lite-usage-ov-"));
+test("price override CRUD persists atomically in usageDataDir", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "t3lite-board-usage-ov-"));
   try {
-    const settings = getSettings({ config: { dataDir: dir } });
+    const settings = getUsageSettings({ config: { usageDataDir: dir } });
     const saved = setOverride(
       { modelKey: "pi/local-qwen", inputPer1M: 0.5, outputPer1M: 1.5, cacheReadPer1M: 0.1 },
       settings,
@@ -123,18 +122,25 @@ test("price override CRUD persists atomically", () => {
   }
 });
 
-test("server.mjs and mcp.mjs work end-to-end against mock host bridge", async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "t3lite-usage-rpc-"));
+test("board server.mjs and mcp.mjs serve merged usage.* RPCs and usage_* MCP tools", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "t3lite-board-usage-rpc-"));
   const ctxFile = path.join(dir, "ctx.json");
   fs.writeFileSync(
     ctxFile,
-    JSON.stringify({ pluginId: "usage", pluginDir: __dirname, baseDir: dir, config: { dataDir: dir }, projects: [] }),
+    JSON.stringify({
+      pluginId: "board",
+      pluginDir: __dirname,
+      baseDir: dir,
+      config: { dataDir: dir, usageDataDir: dir },
+      projects: [],
+    }),
   );
   const server = http.createServer((req, res) => {
     let body = "";
     req.on("data", (c) => (body += c));
     req.on("end", () => {
-      assert.equal(req.headers.authorization, "Bearer mock-usage-tok");
+      assert.equal(req.headers.authorization, "Bearer mock-board-tok");
+      assert.equal(req.headers["x-t3lite-plugin-id"], "board");
       const payload = JSON.parse(body);
       res.setHeader("Content-Type", "application/json");
       if (payload.method === "core.telemetry.queryUsageRecords") {
@@ -204,8 +210,10 @@ test("server.mjs and mcp.mjs work end-to-end against mock host bridge", async ()
   const env = {
     ...process.env,
     T3LITE_PLUGIN_CONTEXT_FILE: ctxFile,
+    T3LITE_BOARD_DATA_DIR: dir,
+    T3LITE_USAGE_DATA_DIR: dir,
     T3LITE_HOST_ENDPOINT: `http://127.0.0.1:${addr.port}/internal/plugin/v1/call`,
-    T3LITE_HOST_TOKEN: "mock-usage-tok",
+    T3LITE_HOST_TOKEN: "mock-board-tok",
   };
 
   const srv = spawn(process.execPath, [path.join(__dirname, "server.mjs")], { env });
@@ -229,11 +237,13 @@ test("server.mjs and mcp.mjs work end-to-end against mock host bridge", async ()
 
     mcp.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }) + "\n");
     const init = await mcpNext();
-    assert.equal(init.result.serverInfo.name, "t3lite_usage");
+    assert.equal(init.result.serverInfo.name, "t3lite_board");
 
     mcp.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }) + "\n");
     const tools = await mcpNext();
-    assert.equal(tools.result.tools.length, 4);
+    assert.equal(tools.result.tools.length, 14);
+    assert.ok(tools.result.tools.some((t) => t.name === "usage_summary"));
+    assert.ok(tools.result.tools.some((t) => t.name === "usage_set_price_override"));
 
     mcp.stdin.write(
       JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "usage_summary", arguments: { period: "7d" } } }) + "\n",

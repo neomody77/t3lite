@@ -16,27 +16,30 @@ function expandHome(p) {
 export function loadPluginContext() {
   const ctxPath = process.env.T3LITE_PLUGIN_CONTEXT_FILE;
   if (!ctxPath) {
-    return { pluginId: "usage", pluginDir: process.cwd(), baseDir: "", config: {}, projects: [] };
+    return { pluginId: "board", pluginDir: process.cwd(), baseDir: "", config: {}, projects: [] };
   }
   try {
     const parsed = JSON.parse(fs.readFileSync(ctxPath, "utf8"));
     return {
-      pluginId: parsed.pluginId || "usage",
+      pluginId: parsed.pluginId || "board",
       pluginDir: parsed.pluginDir || process.cwd(),
       baseDir: parsed.baseDir || "",
       config: parsed.config && typeof parsed.config === "object" ? parsed.config : {},
       projects: Array.isArray(parsed.projects) ? parsed.projects : [],
     };
   } catch {
-    return { pluginId: "usage", pluginDir: process.cwd(), baseDir: "", config: {}, projects: [] };
+    return { pluginId: "board", pluginDir: process.cwd(), baseDir: "", config: {}, projects: [] };
   }
 }
 
-export function getSettings(ctx = loadPluginContext()) {
+export function getUsageSettings(ctx = loadPluginContext(), overrides = {}) {
   const cfg = ctx.config || {};
   const dataDir =
-    expandHome(cfg.dataDir) || path.join(os.homedir(), ".local", "share", "t3lite", "usage");
-  const rawPeriod = String(cfg.defaultPeriod || "7d").trim().toLowerCase();
+    expandHome(overrides.usageDataDir) ||
+    expandHome(process.env.T3LITE_USAGE_DATA_DIR) ||
+    expandHome(cfg.usageDataDir) ||
+    path.join(os.homedir(), ".local", "share", "t3lite", "usage");
+  const rawPeriod = String(cfg.defaultUsagePeriod || cfg.defaultPeriod || "7d").trim().toLowerCase();
   const defaultPeriod = VALID_PERIODS.has(rawPeriod) ? rawPeriod : "7d";
   const defaultTimezone = String(cfg.defaultTimezone || "").trim();
   return { dataDir, defaultPeriod, defaultTimezone };
@@ -53,7 +56,7 @@ function atomicWriteJson(filePath, data) {
   fs.renameSync(tmp, filePath);
 }
 
-export function getOverrides(settings = getSettings()) {
+export function getOverrides(settings = getUsageSettings()) {
   const file = overridesFilePath(settings);
   if (!fs.existsSync(file)) return {};
   try {
@@ -73,7 +76,7 @@ function toRateNumber(val, label) {
   return n;
 }
 
-export function setOverride(params = {}, settings = getSettings()) {
+export function setOverride(params = {}, settings = getUsageSettings()) {
   const modelKey = String(params.modelKey || params.model || "").trim();
   if (!modelKey) {
     throw new Error("modelKey is required");
@@ -98,7 +101,7 @@ export function setOverride(params = {}, settings = getSettings()) {
   return { modelKey, override: entry, overrides };
 }
 
-export function deleteOverride(params = {}, settings = getSettings()) {
+export function deleteOverride(params = {}, settings = getUsageSettings()) {
   const modelKey = String(params.modelKey || params.model || "").trim();
   if (!modelKey) throw new Error("modelKey is required");
   const overrides = getOverrides(settings);
@@ -189,6 +192,7 @@ export async function callHost(method, params = {}) {
     headers: {
       "Content-Type": "application/json",
       Authorization: `Bearer ${token}`,
+      "X-T3Lite-Plugin-Id": "board",
     },
     body: JSON.stringify({ method, params }),
   });
@@ -618,7 +622,7 @@ export function buildSummaryFromRecords(recordsRes, catalogRes, win) {
   };
 }
 
-export async function getOverview(params = {}, settings = getSettings()) {
+export async function getOverview(params = {}, settings = getUsageSettings()) {
   const win = computeWindow({
     period: params.period || settings.defaultPeriod,
     sinceDay: params.sinceDay,

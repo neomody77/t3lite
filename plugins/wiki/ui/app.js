@@ -707,11 +707,10 @@
     if (!page) {
       payload = {
         title: "Wiki",
-        subtitle: "",
+        subtitle: `${state.pages.length} pages`,
         actions: [
-          { id: "toggle-sidebar", label: "Pages", icon: "menu", selected: state.sidebarOpen },
           { id: "new-page", label: "New page", icon: "plus" },
-          { id: "refresh", label: "Refresh", icon: "refresh", overflow: true },
+          { id: "refresh", label: "Refresh", icon: "refresh" },
         ],
       };
     } else if (state.editing) {
@@ -1439,6 +1438,7 @@
     const webLive = isWebLiveMode();
     els.docActions.innerHTML = "";
     if (!page) {
+      document.body.classList.add("is-list-view");
       els.docTitle.classList.remove("hidden");
       els.docTitleInput.classList.add("hidden");
       els.docTitle.textContent = "Wiki";
@@ -1451,6 +1451,7 @@
       syncNativeHeader();
       return;
     }
+    document.body.classList.remove("is-list-view");
     els.emptyState.classList.add("hidden");
     els.docPath.textContent = `${page.spaceLabel || page.space} / ${page.path}`;
 
@@ -1643,20 +1644,16 @@
     state.searchResults = null;
     els.searchInput.value = "";
     await loadTree(els.spaceSelect.value);
-    if (state.pages.length > 0) {
-      await openPage(state.pages[0].space, state.pages[0].path, { syncRoute: true, replaceRoute: false });
-    } else {
-      state.currentPage = null;
-      state.editing = false;
-      state.dirty = false;
-      state.sourceMode = false;
-      state.saveState = "idle";
-      state.livePageKey = "";
-      syncDraftsFromPage(null);
-      hideFloatingToolbars();
-      renderMain();
-      void syncRoute(null, { replace: false });
-    }
+    state.currentPage = null;
+    state.editing = false;
+    state.dirty = false;
+    state.sourceMode = false;
+    state.saveState = "idle";
+    state.livePageKey = "";
+    syncDraftsFromPage(null);
+    hideFloatingToolbars();
+    renderMain();
+    void syncRoute(null, { replace: false });
   });
   els.searchInput.addEventListener("input", () => {
     clearTimeout(searchTimer);
@@ -1842,9 +1839,6 @@
             void syncRoute(null, { replace: true });
           }
         }
-      } else if (state.pages.length > 0) {
-        const welcome = state.pages.find((p) => /welcome\.md$/i.test(p.path)) || state.pages[0];
-        await openPage(welcome.space, welcome.path, { syncRoute: true, replaceRoute: true });
       } else {
         renderMain();
         void syncRoute(null, { replace: true });

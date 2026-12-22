@@ -136,6 +136,7 @@ const isThreadProject = Schema.is(ThreadProject);
 export interface Preferences {
   readonly navigationTabOrder?: readonly string[];
   readonly hiddenNavigationTabs?: readonly string[];
+  readonly pinnedPluginShortcuts?: readonly string[];
   /** Whether pull requests or issues last held the tab bar slot they share. */
   readonly sharedSlotTab?: "pullRequests" | "issues";
   readonly pullRequestHideTestFiles?: boolean;
@@ -232,6 +233,7 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   const preferences: {
     navigationTabOrder?: readonly string[];
     hiddenNavigationTabs?: readonly string[];
+    pinnedPluginShortcuts?: readonly string[];
     sharedSlotTab?: "pullRequests" | "issues";
     pullRequestHideTestFiles?: boolean;
     pullRequestActivityVisibility?: PullRequestActivityVisibility;
@@ -277,6 +279,12 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   if (Array.isArray(parsed.hiddenNavigationTabs)) {
     preferences.hiddenNavigationTabs = parsed.hiddenNavigationTabs.filter(
       (tab): tab is string => typeof tab === "string",
+    );
+  }
+
+  if (Array.isArray(parsed.pinnedPluginShortcuts)) {
+    preferences.pinnedPluginShortcuts = parsed.pinnedPluginShortcuts.filter(
+      (id): id is string => typeof id === "string",
     );
   }
 
