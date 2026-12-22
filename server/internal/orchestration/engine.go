@@ -510,6 +510,15 @@ func (e *Engine) MutateProject(ctx context.Context, cmd Object) (any, error) {
 			}
 			// Receipt replay must not touch a moved or removed workspace.
 			root := Text(cmd["workspaceRoot"])
+			if root == "~" || strings.HasPrefix(root, "~/") {
+				if home, err := os.UserHomeDir(); err == nil && home != "" {
+					if root == "~" {
+						root = home
+					} else {
+						root = filepath.Join(home, strings.TrimPrefix(root, "~/"))
+					}
+				}
+			}
 			if !filepath.IsAbs(root) {
 				return nil, errors.New("workspaceRoot must be absolute")
 			}
@@ -526,7 +535,7 @@ func (e *Engine) MutateProject(ctx context.Context, cmd Object) (any, error) {
 			if !info.IsDir() {
 				return nil, errors.New("workspaceRoot is not a directory")
 			}
-			p = Object{"id": id, "title": cmd["title"], "workspaceRoot": cmd["workspaceRoot"], "defaultModelSelection": nil, "scripts": []any{}, "createdAt": Now(), "updatedAt": Now(), "deletedAt": nil}
+			p = Object{"id": id, "title": cmd["title"], "workspaceRoot": root, "defaultModelSelection": nil, "scripts": []any{}, "createdAt": Now(), "updatedAt": Now(), "deletedAt": nil}
 			copyFields(p, cmd, "defaultModelSelection", "scripts", "trackedFolders")
 		case "project.update":
 			if err != nil {
