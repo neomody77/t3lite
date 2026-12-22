@@ -308,3 +308,21 @@ test("mcp.mjs stdio MCP round-trip (NDJSON)", async () => {
     fs.rmSync(settings.dataDir, { recursive: true, force: true });
   }
 });
+
+test("ui handles string actionId in onHeaderAction and uses only --t3-* CSS custom properties", () => {
+  const appJs = fs.readFileSync(path.join(PLUGIN_DIR, "ui", "app.js"), "utf8");
+  const stylesCss = fs.readFileSync(path.join(PLUGIN_DIR, "ui", "styles.css"), "utf8");
+
+  assert.match(
+    appJs,
+    /plugin\.onHeaderAction\(\(action\)\s*=>\s*\{\s*const actionId = typeof action === "string" \? action : action\?\.id;/,
+    "onHeaderAction must accept string actionId emitted by host bridge",
+  );
+  assert.doesNotMatch(appJs, /action\?\.id === "boards"/, "must not ignore string actionId in boards handler");
+  assert.match(appJs, /ctx\?\.nativeHeader/, "must detect ctx.nativeHeader from mobile host");
+
+  const customProps = [...stylesCss.matchAll(/--([a-zA-Z0-9-]+)\s*:/g)].map((m) => `--${m[1]}`);
+  assert.ok(customProps.length > 0, "expected custom properties in styles.css");
+  const nonPrefixed = customProps.filter((name) => !name.startsWith("--t3-"));
+  assert.deepEqual(nonPrefixed, [], `expected only --t3-* custom properties, found: ${nonPrefixed.join(", ")}`);
+});

@@ -87,7 +87,7 @@
       { id: "refresh", label: "Refresh", icon: "refresh" },
       { id: "new-widget", label: "Widget", icon: "plus", overflow: true },
       { id: "automation", label: "Automation", icon: "edit", overflow: true },
-      { id: "new-board", label: "New Board", icon: "save", overflow: true },
+      { id: "new-board", label: "New Board", icon: "plus", overflow: true },
     ];
     plugin.host
       .setHeader({
@@ -826,11 +826,18 @@
       state.boards.length === 0
         ? `<div class="meta-text">No boards yet.</div>`
         : state.boards
-            .map(
-              (b) => `<div class="flat-row">
-                <button class="btn-link" type="button" data-pick-board="${esc(b.id)}"><strong>${esc(b.name)}</strong> <span class="meta-text">(${b.widgetCount} widgets)</span></button>
-              </div>`,
-            )
+            .map((b) => {
+              const isActive = b.id === state.boardId;
+              return `<div class="flat-row">
+                <button class="picker-item ${isActive ? "is-active" : ""}" type="button" data-pick-board="${esc(b.id)}">
+                  <span class="picker-item-main">
+                    <strong>${esc(b.name)}</strong>
+                    <span class="meta-text">${b.widgetCount} widgets</span>
+                  </span>
+                  ${isActive ? `<span class="chip">Current</span>` : ""}
+                </button>
+              </div>`;
+            })
             .join("");
     list.querySelectorAll("[data-pick-board]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -1049,7 +1056,9 @@
     let initialBoardId = null;
     if (plugin?.onContextChange) {
       plugin.onContextChange((ctx) => {
-        if (ctx?.isMobileNativeHeader) document.body.classList.add("has-native-header");
+        if (ctx?.nativeHeader || ctx?.isMobileNativeHeader || window.__t3PluginNativeHeader) {
+          document.body.classList.add("has-native-header");
+        }
         if (ctx?.route?.params?.boardId) initialBoardId = String(ctx.route.params.boardId);
       });
     }
@@ -1064,11 +1073,12 @@
     }
     if (plugin?.onHeaderAction) {
       plugin.onHeaderAction((action) => {
-        if (action?.id === "boards") openPickerModal();
-        else if (action?.id === "refresh") state.boardId && void loadBoard(state.boardId);
-        else if (action?.id === "new-widget") openWidgetModal(null);
-        else if (action?.id === "automation") void openCronModal();
-        else if (action?.id === "new-board") openBoardModal(null, "monitor");
+        const actionId = typeof action === "string" ? action : action?.id;
+        if (actionId === "boards") openPickerModal();
+        else if (actionId === "refresh") state.boardId && void loadBoard(state.boardId);
+        else if (actionId === "new-widget") state.board ? openWidgetModal(null) : openBoardModal(null, "monitor");
+        else if (actionId === "automation") state.board ? void openCronModal() : openBoardModal(null, "monitor");
+        else if (actionId === "new-board") openBoardModal(null, "monitor");
       });
     }
     void loadMeta().then(() => loadBoards(initialBoardId));
