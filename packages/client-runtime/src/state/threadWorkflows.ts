@@ -1,6 +1,7 @@
 import {
   type ChatAttachment,
   isCompactionCommandMessage,
+  type ModelSelection,
   type OrchestrationV2ProjectedTurnItem,
   type OrchestrationV2ProviderCapabilities,
 } from "@t3tools/contracts";
@@ -112,6 +113,27 @@ function supportsSteering(turns: OrchestrationV2ProviderCapabilities["turns"]): 
   );
 }
 
+function sameSteerModelSelection(left: ModelSelection, right: ModelSelection): boolean {
+  if (left.instanceId !== right.instanceId || left.model !== right.model) return false;
+  const normalizeOptions = (selection: ModelSelection): Map<string, string | boolean> | null => {
+    const map = new Map<string, string | boolean>();
+    for (const option of selection.options ?? []) {
+      if (!option.id || map.has(option.id)) return null;
+      if (typeof option.value !== "boolean" && typeof option.value !== "string") return null;
+      if (option.id === "fastMode" && option.value === false) continue;
+      map.set(option.id, option.value);
+    }
+    return map;
+  };
+  const a = normalizeOptions(left);
+  const b = normalizeOptions(right);
+  if (a === null || b === null || a.size !== b.size) return false;
+  for (const [key, value] of a.entries()) {
+    if (b.get(key) !== value) return false;
+  }
+  return true;
+}
+
 export function threadCanSteer(
   projection: Projection | null,
   input: {
@@ -119,19 +141,29 @@ export function threadCanSteer(
     readonly compactionRunning: boolean;
     readonly activeRunId: Run["id"] | null | undefined;
     readonly hasAttachments?: boolean;
+    readonly modelSelection?: ModelSelection | null | undefined;
   },
 ): boolean {
+  if (!input.activeRunId) return false;
   const turns = projection && resolveThreadProviderSession(projection)?.capabilities.turns;
   // A steer submitted before the session attaches can wait for its provider turn.
   if (turns && !supportsSteering(turns)) return false;
   if (turns && input.hasAttachments && turns.activeSteeringAcceptsAttachments === false) {
     return false;
   }
+  const activeRun = projection?.runs.find((run) => run.id === input.activeRunId);
+  if (
+    input.modelSelection != null &&
+    activeRun?.modelSelection != null &&
+    !sameSteerModelSelection(input.modelSelection, activeRun.modelSelection)
+  ) {
+    return false;
+  }
   return !compactionBlocksSteering({
     compactCommandIsActive: input.compactCommandIsActive,
     compactionRunning: input.compactionRunning,
     steersDuringCompaction: turns?.activeSteeringDuringCompaction === true,
-    run: projection?.runs.find((run) => run.id === input.activeRunId),
+    run: activeRun,
     messages: projection?.messages,
   });
 }

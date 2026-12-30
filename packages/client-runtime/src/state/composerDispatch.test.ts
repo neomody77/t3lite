@@ -1,6 +1,21 @@
 import { expect, it } from "vite-plus/test";
 
-import { compactionBlocksSteering, composerRunsDraftLocally } from "./composerDispatch.ts";
+import {
+  compactionBlocksSteering,
+  composerDeliveryMode,
+  composerRunsDraftLocally,
+  resolveComposerDispatchMode,
+} from "./composerDispatch.ts";
+
+it("uses safe fallback only for an ordinary steer, not a targeted action", () => {
+  const normal = resolveComposerDispatchMode({ running: true, alternateModifier: false });
+  expect(composerDeliveryMode(normal, false)).toBe("auto");
+  expect(composerDeliveryMode(normal, true)).toBe("steer");
+  for (const mode of ["queue", "restart", "auto"] as const) {
+    expect(composerDeliveryMode(mode, false)).toBe(mode);
+    expect(composerDeliveryMode(mode, true)).toBe(mode);
+  }
+});
 
 it("blocks steering for explicit compaction, and for automatic compaction unless the provider takes steers then", () => {
   const during = (

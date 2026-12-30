@@ -164,6 +164,9 @@ function shouldDropMissingPartialTurnItem(
   ) {
     return false;
   }
+  // A bounded window can omit a streaming reply and its run. Its next update
+  // still belongs in the live timeline even below the ordinal watermark.
+  if ("streaming" in item && item.streaming) return false;
   if (item.runId === null) {
     return isBelowPartialWindow(projection, item, latestLocalTurnOrdinal);
   }

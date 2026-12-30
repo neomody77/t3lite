@@ -47,6 +47,38 @@ export interface ThreadVisitTrackerOptions {
 }
 
 /**
+ * Returns the latest valid visit watermark among `updatedAt`, `latestRun.completedAt`,
+ * and `wokeAt`. Keeping `completedAt` in the watermark lets visits clear unseen-completion
+ * badges even when a server lags `thread.updatedAt` behind run completion.
+ */
+export function resolveThreadVisitTimestamp(
+  shell: Pick<VisitedShell, "updatedAt" | "wokeAt" | "latestRun">,
+): string {
+  let visitedAt = shell.updatedAt;
+  let watermarkMs = Date.parse(shell.updatedAt);
+  const completedAt = shell.latestRun?.completedAt;
+  const completedAtMs = completedAt ? Date.parse(completedAt) : NaN;
+  if (
+    completedAt &&
+    !Number.isNaN(completedAtMs) &&
+    (Number.isNaN(watermarkMs) || completedAtMs > watermarkMs)
+  ) {
+    visitedAt = completedAt;
+    watermarkMs = completedAtMs;
+  }
+  const wokeAt = shell.wokeAt;
+  const wokeAtMs = wokeAt ? Date.parse(wokeAt) : NaN;
+  if (
+    wokeAt &&
+    !Number.isNaN(wokeAtMs) &&
+    (Number.isNaN(watermarkMs) || wokeAtMs > watermarkMs)
+  ) {
+    visitedAt = wokeAt;
+  }
+  return visitedAt;
+}
+
+/**
  * While mounted, a tracker counts as the user viewing the thread: mounting it
  * records one open (which also feeds search ranking), and every shell update
  * after that advances the visit watermark, throttled while a run streams.
@@ -132,10 +164,25 @@ export function createThreadVisitTracker(options: ThreadVisitTrackerOptions) {
 
         const shellUpdatedAtMs = Date.parse(shell.updatedAt);
         if (Number.isNaN(shellUpdatedAtMs)) return;
+        const completedAtMs = shell.latestRun?.completedAt
+          ? Date.parse(shell.latestRun.completedAt)
+          : NaN;
+        let visitedAt = shell.updatedAt;
+        let watermarkMs = shellUpdatedAtMs;
+        if (
+          !Number.isNaN(completedAtMs) &&
+          completedAtMs > watermarkMs &&
+          shell.latestRun?.completedAt
+        ) {
+          visitedAt = shell.latestRun.completedAt;
+          watermarkMs = completedAtMs;
+        }
         const wokeAtMs = shell.wokeAt ? Date.parse(shell.wokeAt) : NaN;
-        const wakeIsLatest = wokeAtMs > shellUpdatedAtMs;
-        const visitedAt = wakeIsLatest && shell.wokeAt ? shell.wokeAt : shell.updatedAt;
-        const updatedAtMs = wakeIsLatest ? wokeAtMs : shellUpdatedAtMs;
+        const wakeIsLatest = !Number.isNaN(wokeAtMs) && wokeAtMs > watermarkMs;
+        if (wakeIsLatest && shell.wokeAt) {
+          visitedAt = shell.wokeAt;
+          watermarkMs = wokeAtMs;
+        }
         if (shell.lastVisitedAt === undefined) {
           options.markLocalVisit?.(ref, visitedAt);
           return;
@@ -168,22 +215,19 @@ export function createThreadVisitTracker(options: ThreadVisitTrackerOptions) {
           return;
         }
         const lastVisitedAtMs = shell.lastVisitedAt ? Date.parse(shell.lastVisitedAt) : NaN;
-        if (!Number.isNaN(lastVisitedAtMs) && lastVisitedAtMs >= updatedAtMs) {
+        if (!Number.isNaN(lastVisitedAtMs) && lastVisitedAtMs >= watermarkMs) {
           // Already seen, so a later mark-unread stays sticky even when no open was sent.
-          if (lastDispatchedUpdatedAt === null || Date.parse(lastDispatchedUpdatedAt) < updatedAtMs)
+          if (lastDispatchedUpdatedAt === null || Date.parse(lastDispatchedUpdatedAt) < watermarkMs)
             lastDispatchedUpdatedAt = visitedAt;
           return;
         }
         if (
           !retryPending &&
           lastDispatchedUpdatedAt !== null &&
-          Date.parse(lastDispatchedUpdatedAt) >= updatedAtMs
+          Date.parse(lastDispatchedUpdatedAt) >= watermarkMs
         )
           return;
 
-        const completedAtMs = shell.latestRun?.completedAt
-          ? Date.parse(shell.latestRun.completedAt)
-          : NaN;
         const hasUnseenCompletion =
           !Number.isNaN(completedAtMs) &&
           (Number.isNaN(lastVisitedAtMs) || completedAtMs > lastVisitedAtMs);

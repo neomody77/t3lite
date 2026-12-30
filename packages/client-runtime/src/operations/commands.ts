@@ -55,6 +55,7 @@ import {
   getInitialServerConfig,
   isRpcClientError,
   request,
+  requestGuarded,
 } from "../rpc/client.ts";
 import { repositoryCheckpointScopeIds } from "../state/threadRepositories.ts";
 
@@ -188,6 +189,8 @@ interface StartThreadBootstrap {
     readonly worktreePath: string | null;
     readonly createdAt: string;
   };
+  readonly initialTags?: ReadonlyArray<string>;
+  readonly initialSkillOverrides?: Readonly<Record<string, boolean>>;
   readonly prepareWorktree?: {
     readonly requireWorktree?: boolean;
     readonly projectCwd: string;
@@ -928,6 +931,28 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
       branch: null,
     });
     yield* sendWithTimeout(creation, resend, identity, "bootstrap");
+    const initialTags = input.bootstrap?.initialTags;
+    if (initialTags && initialTags.length > 0) {
+      const seenTags = new Set<string>();
+      for (const rawTag of initialTags) {
+        const trimmed = rawTag.trim();
+        if (!trimmed || seenTags.has(trimmed)) continue;
+        seenTags.add(trimmed);
+        yield* setThreadTag({
+          threadId: input.threadId,
+          commandId: CommandId.make(`${commandId}:tag:${trimmed}`),
+          tag: trimmed,
+          tagged: true,
+        }).pipe(Effect.catchCause(() => Effect.void));
+      }
+    }
+    const initialSkillOverrides = input.bootstrap?.initialSkillOverrides;
+    if (initialSkillOverrides && Object.keys(initialSkillOverrides).length > 0) {
+      yield* requestGuarded(WS_METHODS.skillsSetThread, {
+        threadId: input.threadId,
+        overrides: { ...initialSkillOverrides },
+      }).pipe(Effect.catchCause(() => Effect.void));
+    }
   }
 
   const dispatchMessage = (

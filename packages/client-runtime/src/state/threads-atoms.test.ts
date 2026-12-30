@@ -1,6 +1,8 @@
 import {
   EnvironmentId,
   EventId,
+  MessageId,
+  ThreadId,
   ORCHESTRATION_V2_WS_METHODS,
   TurnItemId,
   type OrchestrationV2ThreadHistoryPage,
@@ -56,6 +58,7 @@ const makeHarness = Effect.fn("TestThreadAtoms.makeHarness")(function* (options?
   readonly socketSnapshot?: false;
 }) {
   const subscriptions = yield* Queue.unbounded<{
+    readonly threadId: ThreadId;
     readonly afterSequence: number | undefined;
     readonly events: Queue.Queue<OrchestrationV2ThreadStreamItem>;
     readonly closed: Deferred.Deferred<void>;
@@ -71,7 +74,10 @@ const makeHarness = Effect.fn("TestThreadAtoms.makeHarness")(function* (options?
   let opened = 0;
   let active = 0;
   const client = {
-    [ORCHESTRATION_V2_WS_METHODS.subscribeThread]: (input: { readonly afterSequence?: number }) =>
+    [ORCHESTRATION_V2_WS_METHODS.subscribeThread]: (input: {
+      readonly threadId: ThreadId;
+      readonly afterSequence?: number;
+    }) =>
       Stream.unwrap(
         Effect.gen(function* () {
           const events = yield* Queue.unbounded<OrchestrationV2ThreadStreamItem>();
@@ -86,7 +92,12 @@ const makeHarness = Effect.fn("TestThreadAtoms.makeHarness")(function* (options?
                 active -= 1;
               }).pipe(Effect.andThen(Deferred.succeed(closed, undefined))),
           );
-          yield* Queue.offer(subscriptions, { afterSequence: input.afterSequence, events, closed });
+          yield* Queue.offer(subscriptions, {
+            threadId: input.threadId,
+            afterSequence: input.afterSequence,
+            events,
+            closed,
+          });
           // Like a paging server, a fresh subscribe opens with the bounded snapshot.
           if (input.afterSequence === undefined && options?.socketSnapshot !== false) {
             yield* Queue.offer(events, { kind: "snapshot", ...snapshot });
@@ -262,32 +273,86 @@ describe("createEnvironmentThreadStateAtoms", () => {
     vi.restoreAllMocks();
   });
 
-  it.effect("keeps warm data and resumes a completed cursor without loading another snapshot", () =>
+  it.effect("switches A to B to A with immediate cached messages and incremental replay", () =>
     Effect.gen(function* () {
-      const h = yield* makeHarness();
-      const unmount = h.registry.mount(h.stateAtom);
-      const first = yield* Queue.take(h.subscriptions);
-      yield* Queue.offer(first.events, {
+      const h = yield* makeHarness({ socketSnapshot: false });
+      const message = (sequence: number, text: string): OrchestrationV2ThreadStreamItem => ({
         kind: "event",
-        sequence: 8,
+        sequence,
         event: {
-          id: EventId.make("metadata-1"),
-          type: "thread.metadata-updated",
+          id: EventId.make(`message-${sequence}`),
+          type: "message.updated",
           threadId: THREAD_ID,
           occurredAt: THREAD.thread.updatedAt,
-          payload: { ...THREAD.thread, title: "Retained title" },
+          payload: {
+            id: MessageId.make("reply"),
+            threadId: THREAD_ID,
+            runId: null,
+            nodeId: null,
+            role: "assistant",
+            text,
+            streaming: false,
+            attachments: [],
+            createdBy: "agent",
+            creationSource: "provider",
+            createdAt: THREAD.thread.createdAt,
+            updatedAt: THREAD.thread.updatedAt,
+          },
         },
       });
-      yield* Queue.offer(first.events, { kind: "synchronized" });
+      const unmount = h.registry.mount(h.stateAtom);
+      const first = yield* Queue.take(h.subscriptions);
+      expect(first.threadId).toBe(THREAD_ID);
+      expect(first.afterSequence).toBeUndefined();
+      yield* Queue.offerAll(first.events, [
+        { kind: "snapshot", ...SNAPSHOT },
+        message(8, "Cached reply"),
+        { kind: "synchronized" },
+      ]);
       yield* observeState(h.registry, h.stateAtom, (state) => state.status === "live");
       const before = currentThread(h.registry, h.stateAtom);
+      expect(before.messages[0]?.text).toBe("Cached reply");
       unmount();
       yield* Deferred.await(first.closed);
-      const remount = h.registry.mount(h.stateAtom);
-      expect(currentThread(h.registry, h.stateAtom)).toBe(before);
+
+      const threadId = ThreadId.make("thread-b");
+      const other = h.details.stateAtom({ ...h.ref, threadId });
+      const leave = h.registry.mount(other);
+      const second = yield* Queue.take(h.subscriptions);
+      expect(second.threadId).toBe(threadId);
+      expect(second.afterSequence).toBeUndefined();
+      yield* Queue.offerAll(second.events, [
+        {
+          kind: "snapshot",
+          snapshotSequence: 21,
+          projection: { ...THREAD, thread: { ...THREAD.thread, id: threadId } },
+        },
+        { kind: "synchronized" },
+      ]);
+      yield* observeState(h.registry, other, (state) => state.status === "live");
+      expect(currentThread(h.registry, other).messages).toEqual([]);
+      leave();
+      yield* Deferred.await(second.closed);
+
+      const returning = h.details.stateAtom(h.ref);
+      const remount = h.registry.mount(returning);
+      expect(currentThread(h.registry, returning)).toBe(before);
       const next = yield* Queue.take(h.subscriptions);
+      expect(next.threadId).toBe(THREAD_ID);
       expect(next.afterSequence).toBe(8);
-      expect(h.counts()).toEqual({ httpLoads: 0, diskLoads: 1, opened: 2, active: 1 });
+      yield* Queue.offerAll(next.events, [
+        message(9, "Updated elsewhere"),
+        { kind: "synchronized" },
+      ]);
+      yield* observeState(
+        h.registry,
+        returning,
+        (state) => state.status === "live" && state.sequence === 9,
+      );
+      expect(currentThread(h.registry, returning).messages.map((item) => item.text)).toEqual([
+        "Updated elsewhere",
+      ]);
+      expect(h.counts()).toEqual({ httpLoads: 0, diskLoads: 2, opened: 3, active: 1 });
       remount();
       yield* Deferred.await(next.closed);
     }),

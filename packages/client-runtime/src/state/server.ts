@@ -9,6 +9,7 @@ import {
 import {
   type DesktopUpdateChannel,
   type EnvironmentId,
+  type PanelStreamEvent,
   type ProviderInstanceId,
   type ServerConfig,
   type ServerConfigStreamEvent,
@@ -63,6 +64,7 @@ import {
   runStream,
   runStreamInSession,
   subscribe,
+  subscribeDynamic,
   subscribeDynamicWithSession,
   type EnvironmentRpcInput,
 } from "../rpc/client.ts";
@@ -1515,6 +1517,12 @@ export function createServerEnvironmentAtoms<R, E>(
     scheduler: configScheduler,
     concurrency: configConcurrency,
   });
+  const renameThreadLabel = createEnvironmentRpcCommand(runtime, {
+    label: "environment-data:server:rename-thread-label",
+    tag: WS_METHODS.serverRenameThreadLabel,
+    scheduler: configScheduler,
+    concurrency: configConcurrency,
+  });
 
   return {
     configValueAtom,
@@ -1847,6 +1855,7 @@ export function createServerEnvironmentAtoms<R, E>(
       concurrency: configConcurrency,
     }),
     updateSettings,
+    renameThreadLabel,
     mutateProviderInstance: updateSettings,
     prepareAcpRegistryAgent: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:acp-registry:prepare",
@@ -2087,5 +2096,71 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:plugins:audit",
       tag: WS_METHODS.pluginsAudit,
     }),
+    listSkills: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:skills:list",
+      tag: WS_METHODS.skillsList,
+    }),
+    getSkill: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:skills:get",
+      tag: WS_METHODS.skillsGet,
+    }),
+    installSkill: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:skills:install",
+      tag: WS_METHODS.skillsInstall,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
+    }),
+    refreshSkill: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:skills:refresh",
+      tag: WS_METHODS.skillsRefresh,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
+    }),
+    updateSkillContent: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:skills:update-content",
+      tag: WS_METHODS.skillsUpdateContent,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
+    }),
+    setSkillDefaultEnabled: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:skills:set-default-enabled",
+      tag: WS_METHODS.skillsSetDefaultEnabled,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
+    }),
+    removeSkill: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:skills:remove",
+      tag: WS_METHODS.skillsRemove,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
+    }),
+    scanLocalSkills: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:skills:scan-local",
+      tag: WS_METHODS.skillsScanLocal,
+    }),
+    getThreadSkills: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:skills:get-thread",
+      tag: WS_METHODS.skillsGetThread,
+    }),
+    setThreadSkills: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:skills:set-thread",
+      tag: WS_METHODS.skillsSetThread,
+    }),
+    watchPanelEvents: (
+      environmentId: EnvironmentId,
+      getAfterSequence: () => number | undefined,
+      onEvent: (event: PanelStreamEvent) => void,
+    ) =>
+      runtime
+        .atom(
+          followStreamInEnvironment(
+            environmentId,
+            subscribeDynamic(WS_METHODS.subscribePanelEvents, () => {
+              const afterSequence = getAfterSequence();
+              return Effect.succeed(afterSequence === undefined ? {} : { afterSequence });
+            }).pipe(Stream.tap((event) => Effect.sync(() => onEvent(event)))),
+          ),
+        )
+        .pipe(Atom.withLabel(`environment-data:server:panel-events:${environmentId}`)),
   };
 }

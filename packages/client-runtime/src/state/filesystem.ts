@@ -25,7 +25,11 @@ import {
   hasTrailingPathSeparator,
   isFilesystemBrowseQuery,
 } from "./projects.ts";
-import { createEnvironmentRpcCommand, createEnvironmentRpcQueryAtomFamily } from "./runtime.ts";
+import {
+  createEnvironmentRpcCommand,
+  createEnvironmentRpcQueryAtomFamily,
+  createEnvironmentRpcSubscriptionAtomFamily,
+} from "./runtime.ts";
 
 const BROWSE_IDLE_TTL_MS = 5_000;
 
@@ -213,6 +217,11 @@ export function createFilesystemEnvironmentAtoms<R, E>(
     getMetadata: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:filesystem:get-metadata",
       tag: WS_METHODS.filesystemGetMetadata,
+    }),
+    watchDirectory: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:filesystem:watch-directory",
+      tag: WS_METHODS.filesystemWatchDirectory,
+      idleTtlMs: 0,
     }),
     browse: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:filesystem:browse",

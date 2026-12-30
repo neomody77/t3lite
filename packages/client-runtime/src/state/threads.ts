@@ -59,6 +59,10 @@ import {
   mergeOlderSubagentsIntoProjection,
   type ThreadHistoryMeta,
 } from "./threadHistoryMerge.ts";
+import {
+  INITIAL_BOUNDED_MAX_BYTES,
+  INITIAL_BOUNDED_MAX_USER_TURNS,
+} from "./boundedThreadSnapshotHttp.ts";
 import * as ThreadSnapshotLoader from "./threadSnapshotHttp.ts";
 import { makeThreadRequestsResolvedAnnouncer } from "./threadRequests.ts";
 import {
@@ -1238,6 +1242,8 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
                 acceptDeferredWork: true as const,
                 acceptCompactTurnItems: true as const,
                 acceptCompactIds: true as const,
+                initialMaxUserTurns: INITIAL_BOUNDED_MAX_USER_TURNS,
+                initialMaxBytes: INITIAL_BOUNDED_MAX_BYTES,
               }
             : {}),
           acceptDedupedBodies: true as const,
@@ -1375,3 +1381,4 @@ export * from "./olderSettledThreads.ts";
 export * from "./threadShell.ts";
 export * from "./threadState.ts";
 export * from "./threadTagFilter.ts";
+export * from "./foregroundThreadSync.ts";

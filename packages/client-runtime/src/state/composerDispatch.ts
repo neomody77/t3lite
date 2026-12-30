@@ -6,6 +6,15 @@ import { parseCodexFeedbackCommand } from "./threadFeedback.ts";
 export type ComposerDispatchMode = "auto" | "queue" | "steer" | "restart";
 export type ActiveTurnComposerAction = Exclude<ComposerDispatchMode, "auto">;
 
+// Default Steer is a preference, not a requirement to hit a specific turn. Only
+// auto lets the server queue the same message if it knows no input was delivered.
+export function composerDeliveryMode(
+  mode: ComposerDispatchMode,
+  requireTarget: boolean,
+): ComposerDispatchMode {
+  return mode === "steer" && !requireTarget ? "auto" : mode;
+}
+
 export function resolveComposerDispatchMode(input: {
   readonly running: boolean;
   readonly alternateModifier: boolean;

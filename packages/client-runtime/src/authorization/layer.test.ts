@@ -575,11 +575,26 @@ describe("RemoteEnvironmentAuthorization", () => {
   it.effect("gives up on a silent loopback or LAN address sooner than on a remote one", () =>
     Effect.gen(function* () {
       const silent = () => new Promise<Response>(() => {});
-      const harness = yield* makeHarness({ responses: [silent, silent, silent] });
+      const harness = yield* makeHarness({
+        responses: [silent, silent, silent, silent, silent],
+        credentials: [
+          [
+            "tailcat-1",
+            new DpopConnectionCredential({
+              accessToken: "direct-token",
+              expiresAtEpochMs: Number.MAX_SAFE_INTEGER,
+            }),
+          ],
+        ],
+      });
 
       yield* Effect.gen(function* () {
         const remote = yield* RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization;
-        const authorizeAt = (httpBaseUrl: string, connectionMethod: "direct" | "ssh" = "direct") =>
+        const authorizeAt = (
+          httpBaseUrl: string,
+          connectionMethod: "direct" | "ssh" = "direct",
+          forwardedEndpoint?: boolean,
+        ) =>
           remote
             .authorizeBearer({
               expectedEnvironmentId: ENVIRONMENT_ID,
@@ -587,17 +602,30 @@ describe("RemoteEnvironmentAuthorization", () => {
               wsBaseUrl: httpBaseUrl.replace(/^http/, "ws"),
               bearerToken: "bearer-token",
               connectionMethod,
+              forwardedEndpoint,
             })
             .pipe(Effect.flip, Effect.forkChild);
         const lan = yield* authorizeAt("http://192.168.1.2:3773");
         const tailnet = yield* authorizeAt("http://100.101.102.103:3773");
-        // An SSH forward listens on loopback but reaches a remote host.
+        // An SSH or Tailcat forward listens on loopback but reaches a remote host.
         const forwarded = yield* authorizeAt("http://127.0.0.1:4010", "ssh");
+        const tailcatBearer = yield* authorizeAt("http://127.0.0.1:4011", "direct", true);
+        const tailcatDpop = yield* remote
+          .authorizeDirectDpop({
+            expectedEnvironmentId: ENVIRONMENT_ID,
+            connectionId: "tailcat-1",
+            httpBaseUrl: "http://127.0.0.1:4012",
+            wsBaseUrl: "ws://127.0.0.1:4012",
+            forwardedEndpoint: true,
+          })
+          .pipe(Effect.flip, Effect.forkChild);
 
         yield* TestClock.adjust("3 seconds");
         expect(lan.pollUnsafe()).toBeDefined();
         expect(tailnet.pollUnsafe()).toBeUndefined();
         expect(forwarded.pollUnsafe()).toBeUndefined();
+        expect(tailcatBearer.pollUnsafe()).toBeUndefined();
+        expect(tailcatDpop.pollUnsafe()).toBeUndefined();
         expect(yield* Fiber.join(lan)).toMatchObject({
           _tag: "ConnectionTransientError",
           reason: "timeout",
@@ -606,6 +634,8 @@ describe("RemoteEnvironmentAuthorization", () => {
         yield* TestClock.adjust("7 seconds");
         expect(tailnet.pollUnsafe()).toBeDefined();
         expect(forwarded.pollUnsafe()).toBeDefined();
+        expect(tailcatBearer.pollUnsafe()).toBeDefined();
+        expect(tailcatDpop.pollUnsafe()).toBeDefined();
       }).pipe(Effect.provide(harness.layer));
     }),
   );

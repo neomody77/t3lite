@@ -7,6 +7,7 @@ import {
   type ServerProvider,
   type ServerProviderSkill,
   type ServerProviderSlashCommand,
+  type SkillSummary,
 } from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
 
@@ -119,11 +120,38 @@ function hasCurrentProviderWorkspaceSnapshot(
   );
 }
 
+export function toProviderSkillFromManagedSkill(skill: SkillSummary): ServerProviderSkill {
+  return {
+    name: skill.id,
+    displayName: skill.name,
+    ...(skill.description ? { description: skill.description } : {}),
+    path: skill.managedPath,
+    scope: "user",
+    enabled: true,
+  };
+}
+
+export function mergeManagedSkillsWithProviderSkills(
+  providerSkills: ReadonlyArray<ServerProviderSkill>,
+  managedSkills: ReadonlyArray<SkillSummary> | undefined,
+): ReadonlyArray<ServerProviderSkill> {
+  if (!managedSkills || managedSkills.length === 0) {
+    return providerSkills;
+  }
+  return dedupeProviderSkillsByName([
+    ...managedSkills.map(toProviderSkillFromManagedSkill),
+    ...providerSkills,
+  ]);
+}
+
 export function resolveProviderSkillsForCwd(
   provider: ServerProvider,
   cwd: string | null | undefined,
+  managedSkills?: ReadonlyArray<SkillSummary>,
 ): ServerProvider["skills"] {
-  return resolveProviderWorkspaceSnapshot(provider, cwd)?.skills ?? provider.skills;
+  const providerSkills =
+    resolveProviderWorkspaceSnapshot(provider, cwd)?.skills ?? provider.skills;
+  return mergeManagedSkillsWithProviderSkills(providerSkills, managedSkills);
 }
 
 export function resolveProviderSlashCommandsForCwd(

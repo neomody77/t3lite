@@ -52,8 +52,23 @@ describe("Tailcat pairing", () => {
     },
   );
   it.each([
+    "tshell://tailcat",
+    "tshell://app/t3lite/tailcat",
+    "tshell://open/t3lite-work/tailcat",
+    "tshell://t3lite/tailcat",
+  ])("accepts %s links without changing the address or pairing code", (prefix) => {
+    const query = link().split("?")[1];
+    const value = `${prefix}?${query}`;
+    expect(isTailcatPairingUrl(value)).toBe(true);
+    expect(parseTailcatPairingUrl(value)).toEqual(parseTailcatPairingUrl(link()));
+  });
+  it.each([
     link().replace("t3code:", "other:"),
     link().replace("t3code:", "t3lite-other:"),
+    `tshell://launcher?${link().split("?")[1]}`,
+    `tshell://launcher/tailcat?${link().split("?")[1]}`,
+    `tshell://app/t3lite/tailcat/extra?${link().split("?")[1]}`,
+    `tshell://app/t3lite/other?${link().split("?")[1]}`,
     link({ v: "2" }),
     link({ address: "" }),
     link({ address: "https://wrong.test" }),

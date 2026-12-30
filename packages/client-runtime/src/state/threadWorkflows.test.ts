@@ -114,6 +114,93 @@ describe("thread workflows", () => {
     ).toBe(true);
   });
 
+  it("blocks steering when selected model or options differ from the active run", () => {
+    const projection = {
+      thread: { id: "thread", activeProviderThreadId: "provider-thread" },
+      runs: [
+        {
+          id: "active",
+          status: "running",
+          providerThreadId: "provider-thread",
+          modelSelection: {
+            instanceId: "codex",
+            model: "gpt-5.4",
+            options: [{ id: "fastMode", value: false }],
+          },
+        },
+      ],
+      providerThreads: [{ id: "provider-thread", providerSessionId: "session" }],
+      providerSessions: [
+        {
+          id: "session",
+          status: "running",
+          capabilities: { turns: { supportsActiveSteering: true } },
+        },
+      ],
+      messages: [],
+    } as unknown as OrchestrationV2ThreadProjection;
+
+    expect(
+      threadCanSteer(projection, {
+        compactCommandIsActive: false,
+        compactionRunning: false,
+        activeRunId: projection.runs[0]!.id,
+        modelSelection: { instanceId: "codex", model: "gpt-5.4" },
+      }),
+    ).toBe(true);
+    expect(
+      threadCanSteer(projection, {
+        compactCommandIsActive: false,
+        compactionRunning: false,
+        activeRunId: projection.runs[0]!.id,
+        modelSelection: { instanceId: "codex", model: "gpt-5.5" },
+      }),
+    ).toBe(false);
+    expect(
+      threadCanSteer(projection, {
+        compactCommandIsActive: false,
+        compactionRunning: false,
+        activeRunId: projection.runs[0]!.id,
+        modelSelection: {
+          instanceId: "codex",
+          model: "gpt-5.4",
+          options: [{ id: "reasoningEffort", value: "high" }],
+        },
+      }),
+    ).toBe(false);
+  });
+
+  it("blocks steering when no active run id is selected", () => {
+    const projection = {
+      thread: { id: "thread", activeProviderThreadId: "provider-thread" },
+      runs: [{ id: "active", status: "running", providerThreadId: "provider-thread" }],
+      providerThreads: [{ id: "provider-thread", providerSessionId: "session" }],
+      providerSessions: [
+        {
+          id: "session",
+          status: "running",
+          capabilities: capabilities({ steer: true }),
+        },
+      ],
+      messages: [],
+    } as unknown as OrchestrationV2ThreadProjection;
+
+    expect(
+      threadCanSteer(projection, {
+        compactCommandIsActive: false,
+        compactionRunning: false,
+        activeRunId: null,
+      }),
+    ).toBe(false);
+    expect(
+      threadCanSteer(projection, {
+        compactCommandIsActive: false,
+        compactionRunning: false,
+        activeRunId: undefined,
+      }),
+    ).toBe(false);
+  });
+
   it("skips message history classification when no runs are queued", () => {
     let metadataReads = 0;
     const message = {

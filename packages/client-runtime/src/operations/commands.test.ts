@@ -369,6 +369,47 @@ describe("V2 environment commands", () => {
       }).pipe(Effect.provide(layerTestRandom)),
   );
 
+  it.effect(
+    "applies unique trimmed initialTags via thread.tag.set between thread creation and dispatch",
+    () =>
+      Effect.gen(function* () {
+        const commands: OrchestrationV2Command[] = [];
+        const launches: OrchestrationV2ThreadLaunchInput[] = [];
+        const supervisor = yield* makeSupervisor({ commands, projects: [], launches });
+        yield* startThreadTurn({
+          commandId: CommandId.make("tagged-turn"),
+          threadId: v2ThreadId,
+          message: {
+            messageId: MessageId.make("tagged-message"),
+            role: "user",
+            text: "Hello from folder",
+            attachments: [],
+          },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          bootstrap: {
+            createThread: {
+              projectId: ProjectId.make("project-1"),
+              title: "Thread",
+              modelSelection: v2Projection.thread.modelSelection,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              branch: null,
+              worktreePath: null,
+              createdAt: "2026-06-20T00:00:00.000Z",
+            },
+            initialTags: ["SSP", "SSP", "  "],
+          },
+        }).pipe(Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor));
+
+        expect(commands).toMatchObject([
+          { type: "thread.create", threadId: v2ThreadId },
+          { type: "thread.tag.set", threadId: v2ThreadId, tag: "SSP", tagged: true },
+          { type: "message.dispatch", threadId: v2ThreadId, text: "Hello from folder" },
+        ]);
+      }).pipe(Effect.provide(layerTestRandom)),
+  );
+
   it.effect.each([false, true])(
     "rejects required worktree isolation before uploads, creation or dispatch (image=%s)",
     (withImage) =>

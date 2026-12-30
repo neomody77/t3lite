@@ -65,6 +65,12 @@ export function resolveAssetUrl(httpBaseUrl: string, relativeUrl: string): strin
   }
 }
 
+// Older hosts reject the extra path segment. A query flag could silently return the original.
+export function signedAssetThumbnailUrl(url: string): string | null {
+  const match = /^((?:https?:\/\/[^/?#]+)?(?:\/[^/?#]+)*\/api\/assets\/[^/?#]+\/[^/?#]+)([?#].*)?$/i.exec(url);
+  return match ? `${match[1]}/thumbnail${match[2] ?? ""}` : null;
+}
+
 export const EMPTY_ASSET_URL_ATOM = Atom.make(AsyncResult.initial<never, never>(false)).pipe(
   Atom.withLabel("asset-url:empty"),
 );

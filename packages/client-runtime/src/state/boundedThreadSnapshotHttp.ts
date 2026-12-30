@@ -16,6 +16,8 @@ import {
 import * as ThreadSnapshotLoader from "./threadSnapshotHttp.ts";
 
 const DEFAULT_BOUNDED_THREAD_SNAPSHOT_TIMEOUT_MS = 6_000;
+export const INITIAL_BOUNDED_MAX_USER_TURNS = 1;
+export const INITIAL_BOUNDED_MAX_BYTES = 65_536;
 
 export const fetchEnvironmentBoundedThreadSnapshot = Effect.fn(
   "clientRuntime.state.fetchEnvironmentBoundedThreadSnapshot",
@@ -35,6 +37,8 @@ export const fetchEnvironmentBoundedThreadSnapshot = Effect.fn(
       dedupeBodies: "1",
       compactIds: "1",
       deferWork: "1",
+      maxUserTurns: String(INITIAL_BOUNDED_MAX_USER_TURNS),
+      maxBytes: String(INITIAL_BOUNDED_MAX_BYTES),
     },
   };
   return yield* executeAuthenticatedEnvironmentHttpRequest({

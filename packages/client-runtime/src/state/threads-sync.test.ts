@@ -1014,6 +1014,108 @@ describe("EnvironmentThreads", () => {
       turnItems: [item],
       visibleTurnItems: [localRow(item, 0)],
     });
+    it.effect("resumes a streaming reply outside the cached window without a run record", () =>
+      Effect.gen(function* () {
+        const resumeCache: NonNullable<Parameters<typeof makeEnvironmentThreadState>[1]> = {
+          snapshot: undefined,
+          owner: undefined,
+        };
+        const reply = (
+          sequence: number,
+          text: string,
+          final?: { id: string; ordinal: number },
+        ): OrchestrationV2ThreadStreamItem => ({
+          kind: "event",
+          sequence,
+          event: {
+            id: EventId.make(`reply-${sequence}`),
+            type: "turn-item.updated",
+            threadId: THREAD_ID,
+            occurredAt: at,
+            payload: {
+              ...command(
+                final?.id ?? "reply",
+                final ? "completed" : "running",
+                undefined,
+                final?.ordinal ?? 1,
+              ),
+              type: "assistant_message",
+              messageId: MessageId.make(final?.id ?? "reply"),
+              text,
+              streaming: !final,
+            },
+          },
+        });
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const first = yield* makeHarness({
+              resumeCache,
+              socketSnapshots: true,
+              completionMarker: true,
+            });
+            yield* Queue.offer(first.inputs, {
+              ...snapshot(cachedItem(command("newer", "completed")), 10),
+              hasMoreHistory: true,
+              historyCursor: "older",
+              latestLocalTurnOrdinal: 2,
+            });
+            yield* Queue.offer(first.inputs, synchronized());
+            yield* awaitThreadState(first.observed, (state) => state.status === "live");
+          }),
+        );
+        expect(resumeCache.snapshot?.sequence).toBe(10);
+        const h = yield* makeHarness({ resumeCache, completionMarker: true });
+        yield* awaitSubscriptionCount(h, 1);
+        expect(yield* Ref.get(h.lastSubscribeAfterSequence)).toBe(10);
+        yield* Queue.take(h.observed);
+        yield* Queue.clear(h.observed);
+        yield* Queue.offer(h.inputs, reply(11, "one"));
+        yield* Queue.offer(h.inputs, reply(12, "one two"));
+        yield* Queue.offer(h.inputs, synchronized());
+        const replies = (state: EnvironmentThreadState) =>
+          Option.getOrThrow(state.data).visibleTurnItems.flatMap(({ item }) =>
+            item.type === "assistant_message" ? [item.text] : [],
+          );
+        const live = yield* awaitThreadState(h.observed, (state) => state.status === "live");
+        expect(replies(live)).toEqual(["one two"]);
+        yield* Queue.offer(h.inputs, reply(12, "duplicate"));
+        yield* Queue.offer(h.inputs, reply(13, "one two three"));
+        expect(
+          replies(yield* awaitThreadState(h.observed, (state) => state.sequence === 13)),
+        ).toEqual(["one two three"]);
+        yield* h.replaceSession;
+        yield* awaitSubscriptionCount(h, 2);
+        expect(yield* Ref.get(h.lastSubscribeAfterSequence)).toBe(13);
+        yield* Queue.offer(h.inputs, reply(14, "one two three four"));
+        yield* Queue.offer(h.inputs, synchronized());
+        expect(
+          replies(
+            yield* awaitThreadState(
+              h.observed,
+              (state) => state.status === "live" && state.sequence === 14,
+            ),
+          ),
+        ).toEqual(["one two three four"]);
+        yield* Queue.offer(h.inputs, reply(15, "done", { id: "reply", ordinal: 1 }));
+        const done = yield* awaitThreadState(h.observed, (state) => state.sequence === 15);
+        expect(replies(done)).toEqual(["done"]);
+        expect(Option.getOrThrow(done.data).visibleTurnItems[0]?.item).toMatchObject({
+          status: "completed",
+          streaming: false,
+        });
+
+        // A final-only update below the window without a run is indistinguishable
+        // from an edit to paged-out history. A new ordinal needs no streaming prefix.
+        yield* Queue.offer(h.inputs, reply(16, "older", { id: "older", ordinal: 0 }));
+        yield* Queue.offer(h.inputs, reply(17, "new", { id: "new", ordinal: 3 }));
+        const next = yield* awaitThreadState(h.observed, (state) => state.sequence === 17);
+        expect(replies(next)).toEqual(["done", "new"]);
+        expect(Option.getOrThrow(next.data).turnItems.map((item) => item.id)).not.toContain(
+          "older",
+        );
+        expect(yield* Ref.get(h.loaderCalls)).toBe(0);
+      }),
+    );
     it.effect("restores cached context only for a unique local user message", () =>
       Effect.gen(function* () {
         const prompt = {

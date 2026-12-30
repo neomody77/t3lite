@@ -2,7 +2,9 @@ import {
   EnvironmentId,
   ProviderDriverKind,
   ProviderInstanceId,
+  SkillId,
   type ServerProvider,
+  type SkillSummary,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import { Atom, AtomRegistry } from "effect/reactivity";
@@ -13,6 +15,7 @@ import {
   getProviderSkillsForSlashMenu,
   hasCompleteProviderWorkspaceSnapshot,
   isProviderWorkspaceSnapshotScanning,
+  mergeManagedSkillsWithProviderSkills,
   resolveProviderSkillsForCwd,
   resolveProviderSlashCommandsForCwd,
   resolveProvidersForCwd,
@@ -120,6 +123,50 @@ describe("workspace provider snapshots", () => {
     expect(hasCompleteProviderWorkspaceSnapshot(provider, "/workspace/project-b")).toBe(false);
     expect(hasCompleteProviderWorkspaceSnapshot(undefined, "/workspace/project-a")).toBe(false);
     expect(hasCompleteProviderWorkspaceSnapshot(provider, null)).toBe(false);
+  });
+
+  it("merges managed skills into provider skills and cwd snapshots with case-insensitive dedupe", () => {
+    const managed: SkillSummary[] = [
+      {
+        id: SkillId.make("i-have-adhd"),
+        name: "i-have-adhd",
+        description: "Shape output for ADHD readers",
+        defaultEnabled: true,
+        source: { kind: "git", url: "https://example.com/i-have-adhd" },
+        managedPath: "/managed/i-have-adhd",
+        installedAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+        contentHash: "abc123",
+      },
+      {
+        id: SkillId.make("project"),
+        name: "Managed Project",
+        defaultEnabled: false,
+        source: { kind: "manual" },
+        managedPath: "/managed/project",
+        installedAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+        contentHash: "def456",
+      },
+    ];
+    const emptyProvider = { ...provider, skills: [], workspaceSnapshots: [] } satisfies ServerProvider;
+    expect(
+      resolveProviderSkillsForCwd(emptyProvider, "/workspace/project-z", managed).map(
+        (skill) => skill.name,
+      ),
+    ).toEqual(["i-have-adhd", "project"]);
+
+    expect(
+      resolveProviderSkillsForCwd(provider, "/workspace/project-a", managed).map(
+        (skill) => skill.name,
+      ),
+    ).toEqual(["i-have-adhd", "project"]);
+
+    const deduped = mergeManagedSkillsWithProviderSkills(
+      [{ name: "I-Have-ADHD", path: "/provider/SKILL.md", enabled: true }],
+      managed,
+    );
+    expect(deduped.map((skill) => skill.name)).toEqual(["i-have-adhd", "project"]);
   });
 
   it("lists a project's own models only for that project", () => {

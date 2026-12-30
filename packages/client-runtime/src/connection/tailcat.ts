@@ -21,8 +21,36 @@ const invalidLink = () =>
     ),
   });
 
+const TSHELL_RESERVED_HOSTS = new Set(["launcher", "install", "app", "open", "tailcat"]);
+const APP_ID_PATH_TAILCAT = /^\/[a-z0-9][a-z0-9-]{0,47}\/tailcat\/?$/i;
+const APP_ID_HOST = /^[a-z0-9][a-z0-9-]{0,47}$/i;
+
+function isSupportedTailcatUrlLocation(url: URL): boolean {
+  if (/^t3(?:code|lite)(?:-dev|-preview)?:$/.test(url.protocol)) {
+    return url.hostname === "tailcat" && (url.pathname === "" || url.pathname === "/");
+  }
+  if (url.protocol !== "tshell:") {
+    return false;
+  }
+  if (url.hostname === "tailcat") {
+    return url.pathname === "" || url.pathname === "/";
+  }
+  if (url.hostname === "app" || url.hostname === "open") {
+    return APP_ID_PATH_TAILCAT.test(url.pathname);
+  }
+  return (
+    APP_ID_HOST.test(url.hostname) &&
+    !TSHELL_RESERVED_HOSTS.has(url.hostname) &&
+    /^\/tailcat\/?$/i.test(url.pathname)
+  );
+}
+
 export function isTailcatPairingUrl(value: string): boolean {
-  return /^t3(?:code|lite)(?:-dev|-preview)?:\/\/tailcat(?:[/?#]|$)/i.test(value.trim());
+  try {
+    return isSupportedTailcatUrlLocation(new URL(value.trim()));
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -60,9 +88,7 @@ export function parseTailcatPairingUrl(value: string): TailcatPairingInput {
   try {
     const url = new URL(value.trim());
     if (
-      !/^t3(?:code|lite)(?:-dev|-preview)?:$/.test(url.protocol) ||
-      url.hostname !== "tailcat" ||
-      (url.pathname !== "" && url.pathname !== "/") ||
+      !isSupportedTailcatUrlLocation(url) ||
       url.hash !== "" ||
       url.username !== "" ||
       !url.href.startsWith(`${url.protocol}//${url.host}`) ||

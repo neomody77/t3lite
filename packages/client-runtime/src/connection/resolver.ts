@@ -171,18 +171,21 @@ const makeBearerBroker = Effect.fn("clientRuntime.connection.broker.makeBearer")
             }),
           ),
         );
+        const forwardedEndpoint = profile._tag === "TailcatConnectionProfile";
         const authorized =
           credential._tag === "DpopConnectionCredential"
             ? yield* remote.authorizeDirectDpop({
                 ...endpoint,
                 expectedEnvironmentId: target.environmentId,
                 connectionId,
+                forwardedEndpoint,
               })
             : yield* remote.authorizeBearer({
                 ...endpoint,
                 expectedEnvironmentId: target.environmentId,
                 bearerToken: credential.token,
                 connectionMethod: "direct",
+                forwardedEndpoint,
               });
         return { ...authorized, target } satisfies PreparedConnection;
       }),

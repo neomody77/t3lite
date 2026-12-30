@@ -30,8 +30,19 @@ import {
   ASSET_URL_MAX_IN_FLIGHT,
   createAssetEnvironmentAtoms,
   createProjectFaviconUrlAtomFamily,
+  signedAssetThumbnailUrl,
   makeRevisionedAssetUrlFamily,
 } from "./assets.ts";
+
+it("requests signed covers separately and never falls back to original URLs", () => {
+  expect(signedAssetThumbnailUrl("https://host/base/api/assets/token/a%20b.jpg?v=2#hash")).toBe(
+    "https://host/base/api/assets/token/a%20b.jpg/thumbnail?v=2#hash",
+  );
+  expect(signedAssetThumbnailUrl("/api/assets/abc/movie.mp4")).toBe("/api/assets/abc/movie.mp4/thumbnail");
+  for (const url of ["data:image/png;base64,abc", "https://host/file.jpg", "/api/assets/a/b/thumbnail", "https://host/?ref=/api/assets/a/b"]) {
+    expect(signedAssetThumbnailUrl(url)).toBeNull();
+  }
+});
 
 describe("project favicon URL cache", () => {
   it("does not reuse another environment, workspace, or selected icon's cached URL", () => {

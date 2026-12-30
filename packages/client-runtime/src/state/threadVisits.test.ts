@@ -6,7 +6,11 @@ import { expect, it, vi } from "vite-plus/test";
 
 import type { VisitThreadInput } from "../operations/commands.ts";
 import { claimThreadOpen } from "./threadSearch.ts";
-import { createThreadVisitTracker, VISIT_DISPATCH_THROTTLE_MS } from "./threadVisits.ts";
+import {
+  createThreadVisitTracker,
+  resolveThreadVisitTimestamp,
+  VISIT_DISPATCH_THROTTLE_MS,
+} from "./threadVisits.ts";
 
 const environmentId = EnvironmentId.make("env-visits");
 
@@ -312,4 +316,81 @@ it("retries rejected opens only once per connection generation", async () => {
   t.update({ updatedAt: at(20), latestRun: { completedAt: at(20) } });
   await vi.advanceTimersByTimeAsync(3 * VISIT_DISPATCH_THROTTLE_MS);
   expect(t.attempts).toHaveLength(2);
+});
+
+it("resolves the latest watermark across updatedAt, completedAt, and wokeAt", () => {
+  expect(
+    resolveThreadVisitTimestamp({
+      updatedAt: at(10),
+      latestRun: { completedAt: at(25) },
+      wokeAt: null,
+    }),
+  ).toBe(at(25));
+  expect(
+    resolveThreadVisitTimestamp({
+      updatedAt: at(10),
+      latestRun: { completedAt: at(25) },
+      wokeAt: at(30),
+    }),
+  ).toBe(at(30));
+  expect(
+    resolveThreadVisitTimestamp({
+      updatedAt: at(40),
+      latestRun: { completedAt: at(25) },
+      wokeAt: at(30),
+    }),
+  ).toBe(at(40));
+});
+
+it("dispatches completedAt when opening a thread whose updatedAt lags behind completion", () => {
+  using t = setup("thread-lagging-updatedAt", {
+    updatedAt: at(10),
+    lastVisitedAt: at(10),
+    latestRun: { completedAt: at(25) },
+  });
+  t.mount();
+  expect(t.visits).toEqual([{ threadId: t.ref.threadId, visitedAt: at(25), opened: true }]);
+});
+
+it("dispatches completedAt after a palette-claimed open when updatedAt lags behind completion", () => {
+  using t = setup("thread-lagging-palette", {
+    updatedAt: at(10),
+    lastVisitedAt: at(10),
+    latestRun: { completedAt: at(25) },
+  });
+  claimThreadOpen(environmentId, t.ref.threadId, Date.UTC(2026, 0, 1));
+  t.mount();
+  expect(t.visits).toEqual([{ threadId: t.ref.threadId, visitedAt: at(25) }]);
+});
+
+it("immediately dispatches completedAt on completion without waiting for throttle or updatedAt", () => {
+  using t = setup("thread-completion-no-updatedAt", {
+    updatedAt: at(10),
+    lastVisitedAt: at(0),
+    latestRun: null,
+  });
+  t.mount();
+  expect(t.visits).toEqual([{ threadId: t.ref.threadId, visitedAt: at(10), opened: true }]);
+
+  vi.advanceTimersByTime(1_000);
+  t.update({ latestRun: { completedAt: at(25) } });
+  expect(t.visits.slice(1)).toEqual([{ threadId: t.ref.threadId, visitedAt: at(25) }]);
+});
+
+it("keeps mark-unread sticky after visiting a completedAt newer than updatedAt", () => {
+  using t = setup("thread-unread-after-completedAt", {
+    updatedAt: at(10),
+    lastVisitedAt: at(10),
+    latestRun: { completedAt: at(25) },
+  });
+  t.mount();
+  expect(t.visits).toEqual([{ threadId: t.ref.threadId, visitedAt: at(25), opened: true }]);
+
+  t.update({ lastVisitedAt: at(25) });
+  t.update({ lastVisitedAt: at(20) });
+  vi.advanceTimersByTime(VISIT_DISPATCH_THROTTLE_MS);
+  expect(t.visits).toHaveLength(1);
+
+  t.update({ latestRun: { completedAt: at(30) } });
+  expect(t.visits.slice(1)).toEqual([{ threadId: t.ref.threadId, visitedAt: at(30) }]);
 });
