@@ -321,3 +321,107 @@ func (s *Service) Update(patch Object, mutation Object) (Object, error) {
 	redact(out)
 	return out, nil
 }
+
+func HasTagInSlice(raw any, target string) bool {
+	trimmedTarget := strings.TrimSpace(target)
+	if trimmedTarget == "" {
+		return false
+	}
+	for _, entry := range asSlice(raw) {
+		s, ok := entry.(string)
+		if ok && strings.TrimSpace(s) == trimmedTarget {
+			return true
+		}
+	}
+	return false
+}
+
+func replaceTagInSlice(raw any, oldTag, newTag string) ([]any, bool) {
+	items := asSlice(raw)
+	if items == nil {
+		return nil, false
+	}
+	out := make([]any, 0, len(items))
+	seen := make(map[string]bool, len(items))
+	changed := false
+	for _, entry := range items {
+		s, ok := entry.(string)
+		if !ok {
+			out = append(out, entry)
+			continue
+		}
+		trimmed := strings.TrimSpace(s)
+		if trimmed == oldTag {
+			changed = true
+			if !seen[newTag] {
+				seen[newTag] = true
+				out = append(out, newTag)
+			}
+			continue
+		}
+		if trimmed != "" {
+			if seen[trimmed] {
+				changed = true
+				continue
+			}
+			seen[trimmed] = true
+		}
+		out = append(out, s)
+	}
+	return out, changed
+}
+
+func (s *Service) RenameThreadLabel(oldTag, newTag string) (Object, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next := clone(s.saved)
+	changed := false
+	for _, key := range []string{"folderThreadTags", "hiddenThreadTags"} {
+		if updated, didChange := replaceTagInSlice(next[key], oldTag, newTag); didChange {
+			next[key] = updated
+			changed = true
+		}
+	}
+	if changed {
+		raw, err := json.MarshalIndent(next, "", "  ")
+		if err != nil {
+			return nil, err
+		}
+		f, err := os.CreateTemp(filepath.Dir(s.path), ".settings-*.json")
+		if err != nil {
+			return nil, err
+		}
+		temp := f.Name()
+		defer os.Remove(temp)
+		if err = f.Chmod(0600); err != nil {
+			f.Close()
+			return nil, err
+		}
+		if _, err = f.Write(append(raw, '\n')); err != nil {
+			f.Close()
+			return nil, err
+		}
+		if err = f.Sync(); err != nil {
+			f.Close()
+			return nil, err
+		}
+		if err = f.Close(); err != nil {
+			return nil, err
+		}
+		if err = os.Rename(temp, s.path); err != nil {
+			return nil, err
+		}
+		s.saved = next
+		for c := range s.listeners {
+			select {
+			case c <- struct{}{}:
+			default:
+			}
+		}
+	}
+	out := compat.DefaultServerSettings()
+	merge(out, clone(s.saved))
+	sanitizePublic(out)
+	redact(out)
+	return out, nil
+}

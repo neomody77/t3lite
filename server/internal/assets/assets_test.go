@@ -170,9 +170,22 @@ func TestWorkspaceEscapeAndExactAbsoluteMedia(t *testing.T) {
 	if e := os.Symlink(outside, filepath.Join(workspace, "link.html")); e != nil {
 		t.Fatal(e)
 	}
-	for _, path := range []string{"../private.html", outside, "link.html", "a\\b", "\x00"} {
+	relOutside, e := filepath.Rel(workspace, outside)
+	if e != nil {
+		t.Fatal(e)
+	}
+	for _, path := range []string{relOutside, outside, "link.html"} {
+		r, e := s.CreateURL(context.Background(), Object{"_tag": "workspace-file", "threadId": "thread-test", "path": path})
+		if e != nil {
+			t.Fatalf("workspace-file rejected %q: %v", path, e)
+		}
+		if w := request(mux, "GET", text(r["relativeUrl"]), ""); w.Code != 200 || w.Body.String() != "outside" {
+			t.Fatalf("workspace-file %q failed %d", path, w.Code)
+		}
+	}
+	for _, path := range []string{"a\\b", "\x00"} {
 		if _, e := s.CreateURL(context.Background(), Object{"_tag": "workspace-file", "threadId": "thread-test", "path": path}); e == nil {
-			t.Fatalf("escape minted %q", path)
+			t.Fatalf("invalid path minted %q", path)
 		}
 	}
 	r, e := s.CreateURL(context.Background(), Object{"_tag": "media-file", "threadId": "thread-test", "path": outside})

@@ -155,3 +155,66 @@ func TestReplayBudgetReadsOnlySequenceKeys(t *testing.T) {
 	checkReplay(t, s, 0, 64, false)
 	checkReplay(t, s, 1, 64, true)
 }
+
+func TestPruneEventsBoundedAndReplayBounds(t *testing.T) {
+	s := replayFixture(t, 300)
+	ctx := context.Background()
+	deleted, err := s.PruneEvents(ctx, 256, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if deleted != 20 {
+		t.Fatalf("expected 20 deleted rows, got %d", deleted)
+	}
+	var minSeq, maxSeq int64
+	if err := s.View(ctx, func(tx *Tx) error {
+		if err := tx.tx.QueryRow("SELECT COALESCE(MIN(sequence),0), COALESCE(MAX(sequence),0) FROM events").Scan(&minSeq, &maxSeq); err != nil {
+			return err
+		}
+		if ok, err := tx.CanReplay(20, 4096); err != nil || !ok {
+			t.Errorf("CanReplay(20,4096) = %v, %v; want true", ok, err)
+		}
+		if ok, err := tx.CanReplay(19, 4096); err != nil || ok {
+			t.Errorf("CanReplay(19,4096) = %v, %v; want false", ok, err)
+		}
+		if ok, err := tx.ThreadReplayStats("unrelated-thread-0", 20, 4096, 1<<20); err != nil || !ok {
+			t.Errorf("ThreadReplayStats(20) = %v, %v; want true", ok, err)
+		}
+		if ok, err := tx.ThreadReplayStats("unrelated-thread-0", 19, 4096, 1<<20); err != nil || ok {
+			t.Errorf("ThreadReplayStats(19) = %v, %v; want false", ok, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if minSeq != 21 || maxSeq != 300 {
+		t.Fatalf("expected minSeq=21 maxSeq=300, got minSeq=%d maxSeq=%d", minSeq, maxSeq)
+	}
+}
+
+func TestThreadReplayWakeIsolation(t *testing.T) {
+	s := replayFixture(t, 0)
+	wake, stop := s.SubscribeThread("active")
+	defer stop()
+	for _, id := range []string{"other", "active"} {
+		_, err := s.Update(t.Context(), "", nil, func(tx *Tx) (any, error) {
+			if _, err := tx.Emit(id, "domain", Object{}); err != nil {
+				return nil, err
+			}
+			return tx.Emit("other", "domain", Object{})
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-wake:
+			if id != "active" {
+				t.Fatal("unrelated write woke thread")
+			}
+		default:
+			if id == "active" {
+				t.Fatal("missed commit")
+			}
+		}
+	}
+}

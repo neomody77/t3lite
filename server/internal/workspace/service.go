@@ -128,12 +128,13 @@ func integer(p map[string]any, k string, def int) int {
 	return def
 }
 func expandHome(p string) string {
-	if p == "~" || strings.HasPrefix(p, "~/") {
+	if p == "~" || strings.HasPrefix(p, "~/") || strings.HasPrefix(p, `~\`) {
 		if h, e := os.UserHomeDir(); e == nil {
 			if p == "~" {
 				return h
 			}
-			return filepath.Join(h, strings.TrimPrefix(p, "~/"))
+			rest := strings.TrimPrefix(strings.TrimPrefix(p, "~/"), `~\`)
+			return filepath.Join(h, rest)
 		}
 	}
 	return p
@@ -160,25 +161,27 @@ func (s *Service) cwd(p map[string]any) (string, error) {
 	}
 	return v, nil
 }
-func relative(root, path string, allowRoot bool) (string, error) {
-	if strings.ContainsRune(path, 0) {
+func resolvePath(cwd, raw string, allowEmpty bool) (string, error) {
+	if strings.ContainsRune(raw, 0) {
 		return "", fmt.Errorf("invalid path")
 	}
-	if filepath.IsAbs(path) {
-		var e error
-		path, e = filepath.Rel(root, path)
-		if e != nil {
-			return "", e
+	if raw == "" {
+		if allowEmpty {
+			return filepath.Clean(cwd), nil
 		}
+		return "", fmt.Errorf("invalid path")
 	}
-	path = filepath.Clean(path)
-	if !filepath.IsLocal(path) || (!allowRoot && path == ".") {
-		return "", fmt.Errorf("workspace_path_outside_root")
+	expanded := expandHome(raw)
+	if filepath.IsAbs(expanded) {
+		return filepath.Clean(expanded), nil
 	}
-	return path, nil
+	cleaned := filepath.Clean(expanded)
+	if !allowEmpty && cleaned == "." {
+		return "", fmt.Errorf("invalid path")
+	}
+	return filepath.Clean(filepath.Join(cwd, cleaned)), nil
 }
-func scoped(root *os.Root, path string) (string, error) {
-	candidate := filepath.Join(root.Name(), path)
+func resolveRealPath(candidate string) (string, error) {
 	suffix := []string{}
 	for {
 		real, err := filepath.EvalSymlinks(candidate)
@@ -186,7 +189,7 @@ func scoped(root *os.Root, path string) (string, error) {
 			for i := len(suffix) - 1; i >= 0; i-- {
 				real = filepath.Join(real, suffix[i])
 			}
-			return relative(root.Name(), real, true)
+			return real, nil
 		}
 		if !errors.Is(err, fs.ErrNotExist) {
 			return "", err
@@ -266,42 +269,42 @@ func (s *Service) Dispatch(ctx context.Context, m string, p map[string]any) (out
 		copyPayload["cwd"] = string(filepath.Separator)
 		p = copyPayload
 	}
-	cwd, e := s.cwd(p)
-	if e != nil {
-		return nil, e
-	}
-	root, e := os.OpenRoot(cwd)
-	if e != nil {
-		return nil, e
-	}
-	defer root.Close()
-	switch m {
-	case "projects.readFile":
-		return readFile(root, cwd, p)
-	case "projects.writeFile":
-		path, e := relative(cwd, str(p, "relativePath"), false)
+	cwd := ""
+	var e error
+	if m == "projects.readFile" && filepath.IsAbs(expandHome(str(p, "relativePath"))) {
+		if resolved, err := s.cwd(p); err == nil {
+			cwd = resolved
+		}
+	} else {
+		cwd, e = s.cwd(p)
 		if e != nil {
 			return nil, e
 		}
-		if protected(path) || filepath.IsAbs(str(p, "relativePath")) {
-			return nil, fmt.Errorf("workspace_path_outside_root")
+	}
+	switch m {
+	case "projects.readFile":
+		return readFile(cwd, p)
+	case "projects.writeFile":
+		rawPath := str(p, "relativePath")
+		target, e := resolvePath(cwd, rawPath, false)
+		if e != nil {
+			return nil, e
 		}
 		contents, ok := p["contents"].(string)
 		if !ok {
 			return nil, fmt.Errorf("contents is required")
 		}
-		requestedPath := path
-		path, e = scoped(root, path)
+		real, e := resolveRealPath(target)
 		if e != nil {
 			return nil, e
 		}
-		if protected(path) {
-			return nil, fmt.Errorf("workspace_path_outside_root")
+		if protected(rawPath) || protected(target) || protected(real) {
+			return nil, fmt.Errorf("protected git path")
 		}
-		if e = root.MkdirAll(filepath.Dir(path), 0755); e != nil {
+		if e = os.MkdirAll(filepath.Dir(real), 0755); e != nil {
 			return nil, e
 		}
-		f, e := root.OpenFile(path, os.O_WRONLY|os.O_CREATE|syscall.O_NONBLOCK, 0644)
+		f, e := os.OpenFile(real, os.O_WRONLY|os.O_CREATE|syscall.O_NONBLOCK, 0644)
 		if e != nil {
 			return nil, e
 		}
@@ -319,66 +322,85 @@ func (s *Service) Dispatch(ctx context.Context, m string, p map[string]any) (out
 		if _, e = f.WriteString(contents); e != nil {
 			return nil, e
 		}
-		return map[string]any{"relativePath": filepath.ToSlash(requestedPath)}, nil
+		return map[string]any{"relativePath": filepath.ToSlash(filepath.Clean(rawPath))}, nil
 	case "projects.moveFile":
-		old, e := relative(cwd, str(p, "relativePath"), false)
+		rawOld := str(p, "relativePath")
+		rawNext := str(p, "newRelativePath")
+		oldTarget, e := resolvePath(cwd, rawOld, false)
 		if e != nil {
 			return nil, e
 		}
-		next, e := relative(cwd, str(p, "newRelativePath"), false)
+		nextTarget, e := resolvePath(cwd, rawNext, false)
 		if e != nil {
 			return nil, e
 		}
-		if protected(old) || protected(next) {
-			return nil, fmt.Errorf("workspace_path_outside_root")
+		if protected(rawOld) || protected(rawNext) || protected(oldTarget) || protected(nextTarget) {
+			return nil, fmt.Errorf("protected git path")
 		}
-		if _, e = root.Lstat(next); !errors.Is(e, fs.ErrNotExist) {
+		if _, e = os.Lstat(nextTarget); !errors.Is(e, fs.ErrNotExist) {
 			return nil, fmt.Errorf("destination exists or is inaccessible")
 		}
-		if e = root.Rename(old, next); e != nil {
+		if e = os.Rename(oldTarget, nextTarget); e != nil {
 			return nil, e
 		}
-		return map[string]any{"relativePath": filepath.ToSlash(next)}, nil
+		return map[string]any{"relativePath": filepath.ToSlash(filepath.Clean(rawNext))}, nil
 	case "projects.deleteFile":
-		path, e := relative(cwd, str(p, "relativePath"), false)
+		rawPath := str(p, "relativePath")
+		target, e := resolvePath(cwd, rawPath, false)
 		if e != nil {
 			return nil, e
 		}
-		if protected(path) {
-			return nil, fmt.Errorf("workspace_path_outside_root")
+		if filepath.Dir(target) == target || protected(rawPath) || protected(target) {
+			return nil, fmt.Errorf("protected path")
 		}
 		if boolean(p, "recursive") {
-			e = root.RemoveAll(path)
+			e = os.RemoveAll(target)
 		} else {
-			e = root.Remove(path)
+			e = os.Remove(target)
 		}
 		return nil, e
 	case "projects.listEntries":
-		return list(root, cwd, str(p, "directoryPath"))
+		return list(cwd, str(p, "directoryPath"))
 	case "projects.searchEntries":
+		root, e := os.OpenRoot(cwd)
+		if e != nil {
+			return nil, e
+		}
+		defer root.Close()
 		return s.searchEntries(ctx, root, p)
 	case "projects.searchContents":
+		root, e := os.OpenRoot(cwd)
+		if e != nil {
+			return nil, e
+		}
+		defer root.Close()
 		return s.searchContents(ctx, root, p)
 	case "filesystem.browse":
-		return browse(root, cwd, p, browseWithoutCwd)
+		return browse(cwd, p, browseWithoutCwd)
 	}
 	return nil, fmt.Errorf("unsupported method")
 }
 
 const maxRead = 1024 * 1024
 
-func readFile(root *os.Root, cwd string, p map[string]any) (any, error) {
-	path, e := relative(cwd, str(p, "relativePath"), false)
+func readFile(cwd string, p map[string]any) (any, error) {
+	rawPath := str(p, "relativePath")
+	target, e := resolvePath(cwd, rawPath, false)
 	if e != nil {
 		return nil, e
 	}
-	path, e = scoped(root, path)
-	if e != nil {
-		return nil, e
-	}
-	f, e := root.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	real, e := filepath.EvalSymlinks(target)
 	if errors.Is(e, fs.ErrNotExist) && boolean(p, "allowMissing") {
-		return map[string]any{"relativePath": str(p, "relativePath"), "contents": "", "byteLength": 0, "truncated": false, "exists": false}, nil
+		if _, lerr := os.Lstat(target); errors.Is(lerr, fs.ErrNotExist) {
+			return map[string]any{"relativePath": rawPath, "contents": "", "byteLength": 0, "truncated": false, "exists": false}, nil
+		}
+	}
+	if e != nil {
+		return nil, e
+	}
+	f, e := os.OpenFile(real, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if errors.Is(e, fs.ErrNotExist) && boolean(p, "allowMissing") {
+		return map[string]any{"relativePath": rawPath, "contents": "", "byteLength": 0, "truncated": false, "exists": false}, nil
 	}
 	if e != nil {
 		return nil, e
@@ -389,7 +411,7 @@ func readFile(root *os.Root, cwd string, p map[string]any) (any, error) {
 		return nil, e
 	}
 	if !st.Mode().IsRegular() {
-		return nil, &Error{Tag: "ProjectReadFileError", Category: "path_not_file", Method: "read", Cwd: cwd, Path: path}
+		return nil, &Error{Tag: "ProjectReadFileError", Category: "path_not_file", Method: "read", Cwd: cwd, Path: rawPath}
 	}
 	b, e := io.ReadAll(io.LimitReader(f, maxRead+1))
 	if e != nil {
@@ -407,21 +429,20 @@ func readFile(root *os.Root, cwd string, p map[string]any) (any, error) {
 		}
 	}
 	if strings.IndexByte(string(b), 0) >= 0 {
-		return nil, &Error{Tag: "ProjectReadFileError", Category: "binary_file", Method: "read", Cwd: cwd, Path: path}
+		return nil, &Error{Tag: "ProjectReadFileError", Category: "binary_file", Method: "read", Cwd: cwd, Path: rawPath}
 	}
 	return map[string]any{"relativePath": str(p, "relativePath"), "contents": strings.ToValidUTF8(string(b), "�"), "byteLength": st.Size(), "truncated": truncated, "exists": true}, nil
 }
-func list(root *os.Root, cwd, dir string) (any, error) {
-	path, e := relative(cwd, dir, true)
+func list(cwd, dir string) (any, error) {
+	target, e := resolvePath(cwd, dir, true)
 	if e != nil {
 		return nil, e
 	}
-	requestedPath := path
-	path, e = scoped(root, path)
+	real, e := filepath.EvalSymlinks(target)
 	if e != nil {
 		return nil, e
 	}
-	f, e := root.Open(path)
+	f, e := os.Open(real)
 	if e != nil {
 		return nil, e
 	}
@@ -430,16 +451,16 @@ func list(root *os.Root, cwd, dir string) (any, error) {
 	if e != nil {
 		return nil, e
 	}
+	baseDir := ""
+	if dir != "" && filepath.Clean(dir) != "." {
+		baseDir = filepath.Clean(dir)
+	}
 	out := make([]map[string]any, 0, len(entries))
 	for _, d := range entries {
 		if d.Name() == ".git" {
 			continue
 		}
-		p, e := scoped(root, filepath.Join(path, d.Name()))
-		if e != nil {
-			continue
-		}
-		st, e := root.Stat(p)
+		st, e := os.Stat(filepath.Join(real, d.Name()))
 		if e != nil {
 			continue
 		}
@@ -449,7 +470,11 @@ func list(root *os.Root, cwd, dir string) (any, error) {
 		} else if !st.Mode().IsRegular() {
 			continue
 		}
-		out = append(out, map[string]any{"path": filepath.ToSlash(filepath.Join(requestedPath, d.Name())), "kind": kind})
+		entryPath := d.Name()
+		if baseDir != "" {
+			entryPath = filepath.ToSlash(filepath.Join(baseDir, d.Name()))
+		}
+		out = append(out, map[string]any{"path": entryPath, "kind": kind})
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i]["kind"] != out[j]["kind"] {
@@ -459,51 +484,65 @@ func list(root *os.Root, cwd, dir string) (any, error) {
 	})
 	return map[string]any{"entries": out, "truncated": false}, nil
 }
-func browse(root *os.Root, cwd string, p map[string]any, withoutCwd bool) (any, error) {
+func browse(cwd string, p map[string]any, withoutCwd bool) (any, error) {
 	partial := str(p, "partialPath")
-	path := expandHome(partial)
-	if filepath.IsAbs(path) {
-		if real, err := filepath.EvalSymlinks(path); err == nil {
-			path = real
-		} else if parent, err := filepath.EvalSymlinks(filepath.Dir(path)); err == nil {
-			path = filepath.Join(parent, filepath.Base(path))
-		}
+	expanded := expandHome(partial)
+	if strings.ContainsRune(expanded, 0) {
+		return nil, fmt.Errorf("invalid path")
 	}
-	rel, e := relative(cwd, path, true)
-	if e != nil {
-		return nil, e
+	var target string
+	if filepath.IsAbs(expanded) {
+		target = filepath.Clean(expanded)
+	} else {
+		target = filepath.Clean(filepath.Join(cwd, expanded))
 	}
-	parent := rel
-	prefix := ""
-	completeName := rel != "." && partial != "~" && !strings.HasSuffix(partial, "/") && !strings.HasSuffix(partial, `\`)
+	if real, err := filepath.EvalSymlinks(target); err == nil {
+		target = real
+	} else if parent, err := filepath.EvalSymlinks(filepath.Dir(target)); err == nil {
+		target = filepath.Join(parent, filepath.Base(target))
+	}
+	completeName := partial != "" && partial != "." && partial != "~" && !strings.HasSuffix(partial, "/") && !strings.HasSuffix(partial, `\`)
 	// Without a project root, keep an existing absolute target as the listing boundary.
 	if withoutCwd {
-		st, err := root.Stat(rel)
+		st, err := os.Stat(target)
 		completeName = err != nil || !st.IsDir()
 	}
+	parentDir := target
+	prefix := ""
 	if completeName {
-		parent = filepath.Dir(rel)
-		prefix = filepath.Base(rel)
+		parentDir = filepath.Dir(target)
+		prefix = filepath.Base(target)
 		if !withoutCwd {
 			prefix = strings.ToLower(prefix)
 		}
 	}
-	v, e := list(root, cwd, parent)
+	entries, e := os.ReadDir(parentDir)
 	if e != nil {
 		return nil, e
 	}
 	out := []map[string]any{}
-	for _, x := range v.(map[string]any)["entries"].([]map[string]any) {
-		full := x["path"].(string)
-		name := filepath.Base(full)
+	for _, d := range entries {
+		name := d.Name()
+		if name == ".git" {
+			continue
+		}
+		matchName := name
 		if !withoutCwd {
-			name = strings.ToLower(name)
+			matchName = strings.ToLower(matchName)
 		}
-		if x["kind"] == "directory" && strings.HasPrefix(name, prefix) {
-			out = append(out, map[string]any{"name": filepath.Base(full), "fullPath": filepath.Join(cwd, full)})
+		if !strings.HasPrefix(matchName, prefix) {
+			continue
 		}
+		st, err := os.Stat(filepath.Join(parentDir, name))
+		if err != nil || !st.IsDir() {
+			continue
+		}
+		out = append(out, map[string]any{"name": name, "fullPath": filepath.Join(parentDir, name)})
 	}
-	return map[string]any{"parentPath": filepath.Join(cwd, parent), "entries": out}, nil
+	sort.Slice(out, func(i, j int) bool {
+		return out[i]["fullPath"].(string) < out[j]["fullPath"].(string)
+	})
+	return map[string]any{"parentPath": parentDir, "entries": out}, nil
 }
 func (s *Service) metadata(p map[string]any) (any, error) {
 	paths, ok := p["paths"].([]any)

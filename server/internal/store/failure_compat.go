@@ -163,7 +163,10 @@ func NormalizeProviderFailure(data Object, fallback string) Object {
 // NormalizeTurnItem is a copied output view. The persisted legacy message and
 // event stay available for audit; a missing failure never changes event identity.
 func NormalizeTurnItem(item Object) Object {
-	out := compatClone(item).(map[string]any)
+	return normalizeDecodedTurnItem(compatClone(item).(map[string]any))
+}
+
+func normalizeDecodedTurnItem(out Object) Object {
 	kind := compatString(out["type"])
 	if kind != "error" && kind != "system_notice" {
 		return out
@@ -317,13 +320,18 @@ func RestoreUserMessageContexts(out Object) {
 }
 
 func NormalizeThreadProjection(projection Object) Object {
-	out := compatClone(projection).(map[string]any)
+	return NormalizeDecodedThreadProjection(compatClone(projection).(map[string]any))
+}
+
+// NormalizeDecodedThreadProjection takes ownership of a freshly decoded projection.
+// Shared projections must use NormalizeThreadProjection instead.
+func NormalizeDecodedThreadProjection(out Object) Object {
 	RestoreUserMessageContexts(out)
 	details := detailItems(out)
 	if entries, ok := out["turnItems"].([]any); ok {
 		for index, value := range entries {
 			if item := compatObject(value); item != nil {
-				entries[index] = NormalizeTurnItem(item)
+				entries[index] = normalizeDecodedTurnItem(item)
 			}
 		}
 	}
@@ -331,7 +339,7 @@ func NormalizeThreadProjection(projection Object) Object {
 		for _, value := range rows {
 			row := compatObject(value)
 			if item := compatObject(row["item"]); item != nil {
-				row["item"] = NormalizeTurnItem(item)
+				row["item"] = normalizeDecodedTurnItem(item)
 			}
 		}
 	}
@@ -372,8 +380,8 @@ func (s *Store) RepairLegacyFailureDetails(ctx context.Context) (int, error) {
 			auditID := "failure-output-v1:" + hex.EncodeToString(digest[:])
 			projection := compatClone(original).(map[string]any)
 			threadID := compatString(compatObject(projection["thread"])["id"])
-			var originalBody string
-			if err = tx.tx.QueryRow("SELECT body FROM records WHERE kind='thread' AND id=?", threadID).Scan(&originalBody); err != nil {
+			originalBody, err := tx.GetRaw("thread", threadID)
+			if err != nil {
 				return nil, err
 			}
 			if err = tx.Put("failure-compat-audit", auditID, Object{"threadId": threadID, "originalBody": originalBody, "originalProjection": original}); err != nil {

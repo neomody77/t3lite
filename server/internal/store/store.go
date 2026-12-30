@@ -26,17 +26,33 @@ type Event struct {
 }
 
 type Store struct {
-	db        *sql.DB
-	mu        sync.Mutex
-	listeners map[chan struct{}]struct{}
-	closed    bool
-	draining  bool
+	db            *sql.DB
+	mu            sync.Mutex
+	listeners     map[chan struct{}]string
+	onPutThread   func(*Tx, string, any, int) error
+	threadRev     map[string]uint64
+	nextRev       uint64
+	closed        bool
+	draining      bool
+	handoffResume chan struct{}
+	registering   map[string]bool
 }
 
 type Tx struct {
-	tx       *sql.Tx
-	sequence int64
-	changed  bool
+	tx              *sql.Tx
+	store           *Store
+	sequence        int64
+	changed         bool
+	touchedThreads  map[string]struct{}
+	emittedThreads  map[string]struct{}
+	settledControls []string
+	onPutThread     func(*Tx, string, any, int) error
+}
+
+func (s *Store) SetThreadShellWriter(fn func(*Tx, string, any, int) error) {
+	s.mu.Lock()
+	s.onPutThread = fn
+	s.mu.Unlock()
 }
 
 var ErrNotFound = errors.New("record not found")
@@ -54,7 +70,7 @@ func Open(baseDir string) (*Store, error) {
 	}
 	db.SetMaxOpenConns(1)
 	for _, q := range []string{
-		"PRAGMA busy_timeout=10000", "PRAGMA journal_mode=WAL", "PRAGMA synchronous=FULL", "PRAGMA foreign_keys=ON",
+		"PRAGMA busy_timeout=10000", "PRAGMA journal_mode=WAL", "PRAGMA synchronous=NORMAL", "PRAGMA foreign_keys=ON",
 		`CREATE TABLE IF NOT EXISTS records(kind TEXT NOT NULL,id TEXT NOT NULL,body TEXT NOT NULL,PRIMARY KEY(kind,id))`,
 		`CREATE TABLE IF NOT EXISTS events(sequence INTEGER PRIMARY KEY AUTOINCREMENT,thread_id TEXT NOT NULL,kind TEXT NOT NULL,body TEXT NOT NULL)`,
 		`CREATE INDEX IF NOT EXISTS events_thread_sequence ON events(thread_id,sequence)`,
@@ -66,11 +82,15 @@ func Open(baseDir string) (*Store, error) {
 			return nil, err
 		}
 	}
+	if err = initSplitSchema(db); err != nil {
+		db.Close()
+		return nil, err
+	}
 	if err = os.Chmod(file, 0600); err != nil {
 		db.Close()
 		return nil, err
 	}
-	return &Store{db: db, listeners: make(map[chan struct{}]struct{})}, nil
+	return &Store{db: db, listeners: make(map[chan struct{}]string), threadRev: make(map[string]uint64), nextRev: 1}, nil
 }
 
 func (s *Store) Close() error {
@@ -88,12 +108,18 @@ func (s *Store) Close() error {
 }
 
 func (s *Store) Subscribe() (<-chan struct{}, func()) {
+	return s.SubscribeThread("")
+}
+
+// SubscribeThread limits wakeups to committed domain events for one thread.
+// An empty ID retains the all-changes subscription used by shell and workers.
+func (s *Store) SubscribeThread(threadID string) (<-chan struct{}, func()) {
 	c := make(chan struct{}, 1)
 	s.mu.Lock()
 	if s.closed {
 		close(c)
 	} else {
-		s.listeners[c] = struct{}{}
+		s.listeners[c] = threadID
 	}
 	s.mu.Unlock()
 	return c, func() { s.mu.Lock(); delete(s.listeners, c); s.mu.Unlock() }
@@ -115,35 +141,149 @@ func (t *Tx) Get(kind, id string) (Object, error) {
 	if err != nil {
 		return nil, err
 	}
-	return decode(raw)
+	v, err := decode(raw)
+	if err != nil {
+		return nil, err
+	}
+	if kind == "thread" {
+		if err = t.attachThreadSplit(id, v); err != nil {
+			return nil, err
+		}
+	}
+	return v, nil
+}
+
+// ThreadBytes avoids materializing a full SQLite TEXT string before decoding
+// multi-megabyte thread JSON outside the read transaction.
+func (t *Tx) ThreadBytes(id string) ([]byte, error) {
+	split, _, _, err := t.isThreadSplit(id)
+	if err != nil {
+		return nil, err
+	}
+	if split {
+		v, err := t.Get("thread", id)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(v)
+	}
+	var raw []byte
+	err = t.tx.QueryRow("SELECT CAST(body AS BLOB) FROM records WHERE kind='thread' AND id=?", id).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return raw, err
+}
+
+func (t *Tx) GetRaw(kind, id string) (string, error) {
+	if kind == "thread" {
+		split, _, _, err := t.isThreadSplit(id)
+		if err != nil {
+			return "", err
+		}
+		if split {
+			v, err := t.Get("thread", id)
+			if err != nil {
+				return "", err
+			}
+			return encode(v)
+		}
+	}
+	var raw string
+	err := t.tx.QueryRow("SELECT body FROM records WHERE kind=? AND id=?", kind, id).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	if err != nil {
+		return "", err
+	}
+	return raw, nil
+}
+
+func (t *Tx) Has(kind, id string) (bool, error) {
+	var exists bool
+	err := t.tx.QueryRow("SELECT EXISTS(SELECT 1 FROM records WHERE kind=? AND id=?)", kind, id).Scan(&exists)
+	return exists, err
+}
+
+func (t *Tx) touchThreadRevision(id string) {
+	if t.store == nil || id == "" {
+		return
+	}
+	if t.touchedThreads == nil {
+		t.touchedThreads = make(map[string]struct{})
+	}
+	t.touchedThreads[id] = struct{}{}
+	t.store.nextRev++
+	t.store.threadRev[id] = t.store.nextRev
+}
+
+func (t *Tx) ThreadRevision(id string) uint64 {
+	if t.store == nil || id == "" {
+		return 0
+	}
+	if rev := t.store.threadRev[id]; rev != 0 {
+		return rev
+	}
+	t.store.nextRev++
+	t.store.threadRev[id] = t.store.nextRev
+	return t.store.nextRev
 }
 func (t *Tx) List(kind string) ([]Object, error) {
-	rows, err := t.tx.Query("SELECT body FROM records WHERE kind=? ORDER BY id", kind)
+	rows, err := t.tx.Query("SELECT id, body FROM records WHERE kind=? ORDER BY id", kind)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	out := []Object{}
+	type entry struct {
+		id  string
+		obj Object
+	}
+	entries := []entry{}
 	for rows.Next() {
-		var raw string
-		if err = rows.Scan(&raw); err != nil {
+		var id, raw string
+		if err = rows.Scan(&id, &raw); err != nil {
 			return nil, err
 		}
 		v, e := decode(raw)
 		if e != nil {
 			return nil, e
 		}
-		out = append(out, v)
+		entries = append(entries, entry{id: id, obj: v})
 	}
-	return out, rows.Err()
+	if err = rows.Err(); err != nil {
+		return nil, err
+	}
+	out := make([]Object, len(entries))
+	for i, e := range entries {
+		if kind == "thread" {
+			if err = t.attachThreadSplit(e.id, e.obj); err != nil {
+				return nil, err
+			}
+		}
+		out[i] = e.obj
+	}
+	return out, nil
 }
 
 // Fork transfers belong to the child, so the parent projection cannot enumerate its side chats.
 func (t *Tx) SideChatIDs(parent string) ([]string, error) {
-	rows, err := t.tx.Query(`SELECT id FROM records WHERE kind='thread'
-		AND json_extract(body, '$.thread.lineage.sideChat') IS 1
-		AND json_extract(body, '$.thread.lineage.parentThreadId') = ?
-		AND json_extract(body, '$.thread.deletedAt') IS NULL ORDER BY id`, parent)
+	var missingShell bool
+	err := t.tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM records r WHERE r.kind='thread' AND NOT EXISTS(SELECT 1 FROM records s WHERE s.kind='thread_shell' AND s.id=r.id))`).Scan(&missingShell)
+	if err != nil {
+		return nil, err
+	}
+	query := `SELECT id FROM records WHERE kind='thread_shell'
+		AND json_extract(body, '$.shell.lineage.sideChat') IS 1
+		AND json_extract(body, '$.shell.lineage.parentThreadId') = ?
+		AND json_extract(body, '$.deletedAt') IS NULL ORDER BY id`
+	if missingShell {
+		query = `SELECT id FROM records WHERE kind='thread'
+			AND json_extract(body, '$.thread.lineage.sideChat') IS 1
+			AND json_extract(body, '$.thread.lineage.parentThreadId') = ?
+			AND json_extract(body, '$.thread.deletedAt') IS NULL ORDER BY id`
+	}
+	rows, err := t.tx.Query(query, parent)
 	if err != nil {
 		return nil, err
 	}
@@ -159,21 +299,98 @@ func (t *Tx) SideChatIDs(parent string) ([]string, error) {
 	return ids, rows.Err()
 }
 
+func (t *Tx) ListIDs(kind string) ([]string, error) {
+	rows, err := t.tx.Query("SELECT id FROM records WHERE kind=? ORDER BY id", kind)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	ids := []string{}
+	for rows.Next() {
+		var id string
+		if err = rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+func (t *Tx) ListMap(kind string) (map[string]Object, error) {
+	rows, err := t.tx.Query("SELECT id, body FROM records WHERE kind=?", kind)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]Object{}
+	for rows.Next() {
+		var id, raw string
+		if err = rows.Scan(&id, &raw); err != nil {
+			return nil, err
+		}
+		v, e := decode(raw)
+		if e != nil {
+			return nil, e
+		}
+		out[id] = v
+	}
+	if err = rows.Err(); err != nil {
+		return nil, err
+	}
+	if kind == "thread" {
+		for id, v := range out {
+			if err = t.attachThreadSplit(id, v); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return out, nil
+}
+
 func (t *Tx) Put(kind, id string, value any) error {
+	if kind == "thread" {
+		origLen, handled, err := t.putThreadSplit(id, value)
+		if err != nil {
+			return err
+		}
+		if handled {
+			t.changed = true
+			t.touchThreadRevision(id)
+			if t.onPutThread != nil {
+				return t.onPutThread(t, id, value, origLen)
+			}
+			return nil
+		}
+	}
 	body, err := encode(value)
 	if err != nil {
 		return err
 	}
 	_, err = t.tx.Exec("INSERT INTO records(kind,id,body) VALUES(?,?,?) ON CONFLICT(kind,id) DO UPDATE SET body=excluded.body", kind, id, body)
-	if err == nil {
-		t.changed = true
+	if err != nil {
+		return err
 	}
-	return err
+	t.changed = true
+	if kind == "thread" {
+		t.touchThreadRevision(id)
+		if t.onPutThread != nil {
+			return t.onPutThread(t, id, value, len(body))
+		}
+	}
+	return nil
 }
 func (t *Tx) Delete(kind, id string) error {
 	_, err := t.tx.Exec("DELETE FROM records WHERE kind=? AND id=?", kind, id)
-	if err == nil {
-		t.changed = true
+	if err != nil {
+		return err
+	}
+	t.changed = true
+	if kind == "thread" {
+		t.touchThreadRevision(id)
+		if err = t.deleteThreadSplit(id); err != nil {
+			return err
+		}
+		_, err = t.tx.Exec("DELETE FROM records WHERE kind='thread_shell' AND id=?", id)
 	}
 	return err
 }
@@ -188,6 +405,13 @@ func (t *Tx) CanReplay(after int64, maxEvents int) (bool, error) {
 	}
 	if after == t.sequence {
 		return true, nil
+	}
+	var minSeq int64
+	if err := t.tx.QueryRow("SELECT COALESCE(MIN(sequence), 0) FROM events").Scan(&minSeq); err != nil {
+		return false, err
+	}
+	if minSeq > 1 && after < minSeq-1 {
+		return false, nil
 	}
 	rows, err := t.tx.Query("SELECT sequence FROM events WHERE sequence>? ORDER BY sequence LIMIT ?", after, maxEvents+1)
 	if err != nil {
@@ -212,6 +436,19 @@ func (t *Tx) CanReplay(after int64, maxEvents int) (bool, error) {
 	return last == t.sequence, nil
 }
 
+// RetainsCursor checks the pruned prefix in the same read transaction as the events.
+func (t *Tx) RetainsCursor(after int64) (bool, error) {
+	if after == t.sequence {
+		return true, nil
+	}
+	if after < 0 || after > t.sequence {
+		return false, nil
+	}
+	var first int64
+	err := t.tx.QueryRow("SELECT COALESCE(MIN(sequence), 0) FROM events").Scan(&first)
+	return after >= first-1, err
+}
+
 // ThreadReplayStats checks whether thread domain replay from after fits within maxEvents and maxRawBytes.
 func (t *Tx) ThreadReplayStats(threadID string, after int64, maxEvents int, maxRawBytes int64) (bool, error) {
 	if threadID == "" || after < 0 || after > t.sequence || maxEvents < 0 || maxRawBytes < 0 {
@@ -219,6 +456,10 @@ func (t *Tx) ThreadReplayStats(threadID string, after int64, maxEvents int, maxR
 	}
 	if after == t.sequence {
 		return true, nil
+	}
+	ok, err := t.RetainsCursor(after)
+	if err != nil || !ok {
+		return false, err
 	}
 	rows, err := t.tx.Query(
 		"SELECT LENGTH(CAST(body AS BLOB)) FROM events WHERE thread_id=? AND kind='domain' AND sequence>? ORDER BY sequence LIMIT ?",
@@ -314,6 +555,19 @@ func (t *Tx) ThreadEvents(threadID string, after int64, limit int) ([]Event, err
 	defer rows.Close()
 	return scanEvents(rows, t.tx.QueryRow)
 }
+
+// ThreadDeletion recovers the tombstone when a pruned prefix prevents replay
+// and the deleted thread can no longer supply a replacement snapshot.
+func (t *Tx) ThreadDeletion(threadID string, after int64) ([]Event, error) {
+	rows, err := t.tx.Query(
+		"SELECT sequence,thread_id,kind,body FROM events WHERE thread_id=? AND kind='domain' AND sequence>? AND json_extract(body,'$.type')='thread.deleted' ORDER BY sequence DESC LIMIT 1", threadID, after)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanEvents(rows, t.tx.QueryRow)
+}
+
 func (t *Tx) IsEmpty() (bool, error) {
 	var occupied bool
 	err := t.tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM records) OR EXISTS(SELECT 1 FROM events) OR EXISTS(SELECT 1 FROM receipts) OR EXISTS(SELECT 1 FROM outbox)`).Scan(&occupied)
@@ -327,6 +581,12 @@ func (t *Tx) Emit(threadID, kind string, body Object) (int64, error) {
 	r, err := t.tx.Exec("INSERT INTO events(thread_id,kind,body) VALUES(?,?,?)", threadID, kind, raw)
 	if err != nil {
 		return 0, err
+	}
+	if kind == "domain" {
+		if t.emittedThreads == nil {
+			t.emittedThreads = make(map[string]struct{})
+		}
+		t.emittedThreads[threadID] = struct{}{}
 	}
 	t.sequence, err = r.LastInsertId()
 	t.changed = true
@@ -353,6 +613,9 @@ func (t *Tx) RestartPending(runID string) (bool, error) {
 
 func (t *Tx) CompleteEffect(id string) error {
 	_, err := t.tx.Exec("UPDATE outbox SET status='completed' WHERE id=?", id)
+	if err == nil && t.store != nil && t.store.registering[id] {
+		t.settledControls = append(t.settledControls, id)
+	}
 	return err
 }
 
@@ -364,7 +627,7 @@ func (s *Store) View(ctx context.Context, fn func(*Tx) error) error {
 		return err
 	}
 	defer tx.Rollback()
-	t := &Tx{tx: tx}
+	t := &Tx{tx: tx, store: s}
 	if err = tx.QueryRow("SELECT COALESCE(MAX(sequence),0) FROM events").Scan(&t.sequence); err != nil {
 		return err
 	}
@@ -432,6 +695,64 @@ func (s *Store) TryDrain(ctx context.Context) (func(), error) {
 	}, nil
 }
 
+// TryDrainForHandoff freezes writes while allowing detached working runs and
+// runner-owned control receipts to survive worker replacement. A pending
+// detach may already have retired its run, leaving no owner to cancel on restart.
+func (s *Store) TryDrainForHandoff(ctx context.Context) (func(), error) {
+	if !s.mu.TryLock() {
+		return nil, errors.New("store is busy")
+	}
+	defer s.mu.Unlock()
+	if s.draining {
+		return nil, errDraining
+	}
+	if len(s.registering) != 0 {
+		return nil, errors.New("runner control registration in progress")
+	}
+	var busy bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM outbox WHERE (status = 'working' AND kind NOT IN ('run','steer','respond')) OR (status = 'pending' AND kind = 'detach'))`).Scan(&busy)
+	if err != nil {
+		return nil, err
+	}
+	if busy {
+		return nil, errors.New("control effect is still in flight")
+	}
+	s.handoffResume = make(chan struct{})
+	s.draining = true
+	return sync.OnceFunc(func() {
+		s.mu.Lock()
+		s.draining = false
+		close(s.handoffResume)
+		s.handoffResume = nil
+		s.mu.Unlock()
+	}), nil
+}
+
+// SettleControl retries only the local receipt transaction if an upgrade rolls
+// back. The provider call itself must never be repeated.
+func (s *Store) SettleControl(ctx context.Context, settle func() error) error {
+	for {
+		err := settle()
+		if !errors.Is(err, errDraining) {
+			return err
+		}
+		s.mu.Lock()
+		resume, draining := s.handoffResume, s.draining
+		s.mu.Unlock()
+		if !draining {
+			continue
+		}
+		if resume == nil {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-resume:
+		}
+	}
+}
+
 // The command receipt and durable effects commit with the projection before listeners wake.
 func (s *Store) Update(ctx context.Context, commandID string, command any, fn func(*Tx) (any, error)) (any, error) {
 	s.mu.Lock()
@@ -467,7 +788,16 @@ func (s *Store) Update(ctx context.Context, commandID string, command any, fn fu
 			return nil, err
 		}
 	}
-	t := &Tx{tx: tx}
+	t := &Tx{tx: tx, store: s, onPutThread: s.onPutThread}
+	committed := false
+	defer func() {
+		if !committed && len(t.touchedThreads) > 0 {
+			for id := range t.touchedThreads {
+				s.nextRev++
+				s.threadRev[id] = s.nextRev
+			}
+		}
+	}()
 	if err = tx.QueryRow("SELECT COALESCE(MAX(sequence),0) FROM events").Scan(&t.sequence); err != nil {
 		return nil, err
 	}
@@ -487,8 +817,15 @@ func (s *Store) Update(ctx context.Context, commandID string, command any, fn fu
 	if err = tx.Commit(); err != nil {
 		return nil, err
 	}
+	committed = true
+	for _, id := range t.settledControls {
+		delete(s.registering, id)
+	}
 	if t.changed {
-		for c := range s.listeners {
+		for c, id := range s.listeners {
+			if _, ok := t.emittedThreads[id]; id != "" && !ok {
+				continue
+			}
 			select {
 			case c <- struct{}{}:
 			default:
@@ -557,10 +894,59 @@ func (s *Store) ClaimEffect(ctx context.Context, id string) (bool, error) {
 	if s.draining {
 		return false, errDraining
 	}
-	r, err := s.db.ExecContext(ctx, "UPDATE outbox SET status='working' WHERE id=? AND status='pending'", id)
+	var kind string
+	err := s.db.QueryRowContext(ctx, "UPDATE outbox SET status='working' WHERE id=? AND status='pending' RETURNING kind", id).Scan(&kind)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
 	if err != nil {
 		return false, err
 	}
-	n, err := r.RowsAffected()
-	return n == 1, err
+	// Fence the gap between claiming and writing to the runner. A restart
+	// never resends a working effect, so only this process can race the write.
+	if kind == "steer" || kind == "respond" {
+		if s.registering == nil {
+			s.registering = make(map[string]bool)
+		}
+		s.registering[id] = true
+	}
+	return true, nil
+}
+
+// ControlRegistered is called after the runner has installed a queryable
+// receipt, before the provider has necessarily submitted or accepted input.
+func (s *Store) ControlRegistered(id string) {
+	s.mu.Lock()
+	delete(s.registering, id)
+	s.mu.Unlock()
+}
+
+func (s *Store) PruneEvents(ctx context.Context, retain int64, maxDelete int) (int64, error) {
+	if retain < 256 {
+		retain = 256
+	}
+	if maxDelete <= 0 {
+		maxDelete = 200
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.draining {
+		return 0, nil
+	}
+	var minSeq, maxSeq int64
+	if err := s.db.QueryRowContext(ctx, "SELECT COALESCE(MIN(sequence), 0), COALESCE(MAX(sequence), 0) FROM events").Scan(&minSeq, &maxSeq); err != nil {
+		return 0, err
+	}
+	cutoff := maxSeq - retain
+	if minSeq == 0 || cutoff <= 0 || minSeq > cutoff {
+		return 0, nil
+	}
+	res, err := s.db.ExecContext(ctx,
+		"DELETE FROM events WHERE sequence IN (SELECT sequence FROM events WHERE sequence <= ? ORDER BY sequence LIMIT ?)",
+		cutoff, maxDelete,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }

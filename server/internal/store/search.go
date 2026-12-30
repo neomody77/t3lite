@@ -3,20 +3,80 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 )
 
-// Search reads only the visible timeline, without cloning the full projection or tool history.
+// Search reads only the visible timeline from the split tables, without cloning the full projection or tool history.
 func (t *Tx) SearchTimeline(ctx context.Context, id string) ([]byte, error) {
-	var data []byte
-	err := t.tx.QueryRowContext(ctx, `SELECT json_extract(r.body,'$.visibleTurnItems') FROM records r
+	split, _, hasVisible, err := t.isThreadSplit(id)
+	if err != nil {
+		return nil, err
+	}
+	var ok int
+	err = t.tx.QueryRowContext(ctx, `SELECT 1 FROM records r
  JOIN records p ON p.kind='project' AND p.id=json_extract(r.body,'$.thread.projectId')
  WHERE r.kind='thread' AND r.id=? AND json_extract(r.body,'$.thread.deletedAt') IS NULL
- AND json_extract(p.body,'$.deletedAt') IS NULL`, id).Scan(&data)
+ AND json_extract(p.body,'$.deletedAt') IS NULL`, id).Scan(&ok)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
-	return data, err
+	if err != nil {
+		return nil, err
+	}
+	if !split || hasVisible != 1 {
+		return nil, nil
+	}
+	visible := make([]any, 0)
+	rows, qErr := t.tx.QueryContext(ctx, `
+		SELECT v.position, v.is_ref, v.visibility, v.source_thread_id, v.source_item_id, v.item_json, ti.body
+		FROM thread_visible_items v
+		LEFT JOIN thread_turn_items ti
+		  ON v.is_ref = 1 AND ti.thread_id = v.thread_id AND ti.item_id = v.source_item_id
+		WHERE v.thread_id = ?
+		ORDER BY v.position
+	`, id)
+	if qErr != nil {
+		return nil, qErr
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var pos, isRef int
+		var vis, stID, siID string
+		var itemJSON, refBody sql.NullString
+		if err = rows.Scan(&pos, &isRef, &vis, &stID, &siID, &itemJSON, &refBody); err != nil {
+			return nil, err
+		}
+		if isRef == 1 {
+			if !refBody.Valid {
+				continue
+			}
+			var itemObj Object
+			if err = json.Unmarshal([]byte(refBody.String), &itemObj); err != nil {
+				return nil, err
+			}
+			visible = append(visible, Object{
+				"position":       float64(pos),
+				"visibility":     vis,
+				"sourceThreadId": stID,
+				"sourceItemId":   siID,
+				"item":           itemObj,
+			})
+			continue
+		}
+		if !itemJSON.Valid {
+			continue
+		}
+		var rowVal any
+		if err = json.Unmarshal([]byte(itemJSON.String), &rowVal); err != nil {
+			return nil, err
+		}
+		visible = append(visible, rowVal)
+	}
+	if err = rows.Err(); err != nil {
+		return nil, err
+	}
+	return json.Marshal(visible)
 }
 
 // Sort IDs only. Materializing projection bodies in the sorter duplicates entire histories.

@@ -58,21 +58,63 @@ func TestFileOperationsAndBoundaries(t *testing.T) {
 		t.Fatal(e)
 	}
 	call(t, s, cwd, "projects.readFile", map[string]any{"relativePath": "inside/中文.txt"})
-	for _, method := range []string{"projects.readFile", "projects.writeFile"} {
-		for _, path := range []string{"../outside", filepath.Join(outside, "secret"), "escape/secret"} {
-			_, e := s.Dispatch(context.Background(), method, map[string]any{"cwd": cwd, "relativePath": path, "contents": "bad"})
-			if e == nil {
-				t.Fatalf("%s allowed %s", method, path)
-			}
-			var tagged *Error
-			if !errors.As(e, &tagged) {
-				t.Fatalf("untagged error: %v", e)
-			}
+	outsideFile := filepath.Join(outside, "secret")
+	realCwd, e := filepath.EvalSymlinks(cwd)
+	if e != nil {
+		t.Fatal(e)
+	}
+	realOutsideFile, e := filepath.EvalSymlinks(outsideFile)
+	if e != nil {
+		t.Fatal(e)
+	}
+	relOutside, e := filepath.Rel(realCwd, realOutsideFile)
+	if e != nil {
+		t.Fatal(e)
+	}
+	for _, path := range []string{relOutside, outsideFile, "escape/secret"} {
+		read := call(t, s, cwd, "projects.readFile", map[string]any{"relativePath": path})
+		if read["contents"] != "untouched" {
+			t.Fatalf("unexpected outside read for %s: %#v", path, read)
 		}
 	}
-	data, e := os.ReadFile(filepath.Join(outside, "secret"))
-	if e != nil || string(data) != "untouched" {
-		t.Fatal("outside fixture modified")
+	for _, path := range []string{relOutside, outsideFile, "escape/secret"} {
+		call(t, s, cwd, "projects.writeFile", map[string]any{"relativePath": path, "contents": "updated:" + path})
+		got, e := os.ReadFile(outsideFile)
+		if e != nil || string(got) != "updated:"+path {
+			t.Fatalf("outside write failed for %s: %q %v", path, got, e)
+		}
+	}
+	cwdEntries := call(t, s, cwd, "projects.listEntries", map[string]any{"directoryPath": ""})
+	foundEscape := false
+	for _, entry := range cwdEntries["entries"].([]map[string]any) {
+		if entry["path"] == "escape" && entry["kind"] == "directory" {
+			foundEscape = true
+		}
+	}
+	if !foundEscape {
+		t.Fatalf("expected symlink escape directory in listEntries: %#v", cwdEntries)
+	}
+	outsideEntries := call(t, s, cwd, "projects.listEntries", map[string]any{"directoryPath": outside})
+	if len(outsideEntries["entries"].([]map[string]any)) != 1 {
+		t.Fatalf("expected outside listEntries to succeed: %#v", outsideEntries)
+	}
+	if e := os.MkdirAll(filepath.Join(cwd, ".git"), 0700); e != nil {
+		t.Fatal(e)
+	}
+	if e := os.WriteFile(filepath.Join(cwd, ".git/config"), []byte("[core]\n"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	for _, tc := range []struct {
+		method string
+		params map[string]any
+	}{
+		{"projects.writeFile", map[string]any{"cwd": cwd, "relativePath": ".git/config", "contents": "bad"}},
+		{"projects.moveFile", map[string]any{"cwd": cwd, "relativePath": ".git/config", "newRelativePath": "nested/gitcfg"}},
+		{"projects.deleteFile", map[string]any{"cwd": cwd, "relativePath": ".git/config"}},
+	} {
+		if _, e := s.Dispatch(context.Background(), tc.method, tc.params); e == nil {
+			t.Fatalf("%s unexpectedly allowed .git/config", tc.method)
+		}
 	}
 	call(t, s, cwd, "projects.moveFile", map[string]any{"relativePath": "nested/中文.txt", "newRelativePath": "nested/moved.txt"})
 	call(t, s, cwd, "projects.deleteFile", map[string]any{"relativePath": "nested/moved.txt"})
@@ -226,10 +268,13 @@ func TestBrowseWithinCwd(t *testing.T) {
 	if err := os.Symlink(t.TempDir(), filepath.Join(cwd, "escape")); err != nil {
 		t.Fatal(err)
 	}
-	for _, partial := range []string{"./escape/", "../", filepath.Dir(cwd) + "/", "./missing/"} {
-		if _, err := s.Dispatch(context.Background(), "filesystem.browse", map[string]any{"cwd": cwd, "partialPath": partial}); err == nil {
-			t.Errorf("unexpected browse success %q", partial)
+	for _, partial := range []string{"./escape/", "../", filepath.Dir(cwd) + "/"} {
+		if _, err := s.Dispatch(context.Background(), "filesystem.browse", map[string]any{"cwd": cwd, "partialPath": partial}); err != nil {
+			t.Errorf("unexpected browse failure %q: %v", partial, err)
 		}
+	}
+	if _, err := s.Dispatch(context.Background(), "filesystem.browse", map[string]any{"cwd": cwd, "partialPath": "./missing/"}); err == nil {
+		t.Errorf("unexpected browse success %q", "./missing/")
 	}
 }
 

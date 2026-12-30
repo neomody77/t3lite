@@ -229,8 +229,8 @@ func (s *Store) RepairTimelineOrdinals(ctx context.Context, threadID string, app
 		if !apply {
 			return nil, nil
 		}
-		var originalBody string
-		if err := tx.tx.QueryRow("SELECT body FROM records WHERE kind='thread' AND id=?", threadID).Scan(&originalBody); err != nil {
+		originalBody, err := tx.GetRaw("thread", threadID)
+		if err != nil {
 			return nil, err
 		}
 		digest := sha256.Sum256([]byte(originalBody))

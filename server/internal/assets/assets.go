@@ -42,12 +42,13 @@ type Config struct {
 	Now     func() time.Time
 }
 type Service struct {
-	cfg   Config
-	Auth  *auth.Service
-	dir   string
-	key   []byte
-	mu    sync.Mutex
-	relay *relayBudget
+	cfg        Config
+	Auth       *auth.Service
+	dir        string
+	key        []byte
+	mu         sync.Mutex
+	relay      *relayBudget
+	thumbnails thumbnailCache
 }
 type Error struct{ Value Object }
 
@@ -354,12 +355,6 @@ func (s *Service) CreateURL(ctx context.Context, r Object) (Object, error) {
 		real, e := canonical(path)
 		if e != nil {
 			return nil, assetError("AssetWorkspaceAssetNotFoundError", r)
-		}
-		if tag == "workspace-file" || (tag == "draft-workspace-file" && !filepath.IsAbs(requested)) {
-			root, e = canonical(root)
-			if e != nil || !within(root, real) {
-				return nil, assetError("AssetWorkspacePathValidationError", r)
-			}
 		}
 		path = real
 		mt = mimeFor(path)
@@ -714,7 +709,7 @@ func (s *Service) PersistChatAttachments(ctx context.Context, in Object) (Object
 	if s.cfg.Engine == nil {
 		return nil, persistError("Thread not found")
 	}
-	if _, e := s.cfg.Engine.GetThread(ctx, threadID); e != nil {
+	if ok, e := s.cfg.Engine.ThreadExists(ctx, threadID); e != nil || !ok {
 		return nil, persistError("Thread not found")
 	}
 	out := []any{}
@@ -777,8 +772,9 @@ func (s *Service) ServeDirect(w http.ResponseWriter, r *http.Request, check func
 func (s *Service) serveAsset(w http.ResponseWriter, r *http.Request) { s.asset(w, r, nil) }
 func (s *Service) asset(w http.ResponseWriter, r *http.Request, check func(string) error) {
 	suffix := strings.TrimPrefix(r.URL.Path, "/api/assets/")
-	parts := strings.Split(suffix, "/")
-	if len(parts) != 2 {
+	parts := strings.SplitN(suffix, "/", 3)
+	thumbnail := len(parts) == 3 && parts[2] == "thumbnail"
+	if len(parts) != 2 && !thumbnail {
 		http.NotFound(w, r)
 		return
 	}
@@ -809,6 +805,10 @@ func (s *Service) asset(w http.ResponseWriter, r *http.Request, check func(strin
 		}
 		defer s.relay.active.Add(-1)
 		w = relayWriter{w, r.Context(), s.relay}
+	}
+	if thumbnail {
+		s.thumbnails.serve(w, r, f, info)
+		return
 	}
 	// Resume only write-once attachments, never mutable workspace files.
 	if check != nil && c.ID != "" && info.Size() == c.Size {
