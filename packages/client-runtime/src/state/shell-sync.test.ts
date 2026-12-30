@@ -1566,6 +1566,41 @@ describe("environment shell cold start", () => {
     }),
   );
 
+  it.effect(
+    "falls back to a socket snapshot when a non-resumable early HTTP load hangs",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* makeColdStart(undefined, { serverResumes: false, holdLoads: true });
+        yield* Queue.take(h.loadOptions);
+        const claimed = yield* Deferred.make<void>();
+        yield* h.connect(FAMILY_CONFIG, claimed);
+        yield* Deferred.await(claimed);
+        yield* TestClock.adjust("1 millis");
+        expect(yield* Queue.size(h.subscriptions)).toBe(0);
+
+        // Even with no resumable origin, a hung HTTP load must not stall subscribeShell.
+        yield* TestClock.adjust("3 seconds");
+        const first = yield* Queue.take(h.subscriptions);
+        expect(first.input).toMatchObject({
+          omitIdleSubagents: true,
+          omitOlderSettled: true,
+          requestCompletionMarker: true,
+        });
+        expect(first.input).not.toHaveProperty("afterSequence");
+        expect(yield* Queue.size(h.loadOptions)).toBe(0);
+
+        yield* Queue.offerAll(first.events, [
+          {
+            kind: "snapshot",
+            snapshot: { ...v2ShellSnapshot, snapshotSequence: HTTP_SEQUENCE + 1 },
+          },
+          { kind: "synchronized" },
+        ]);
+        const live = yield* h.liveAt(HTTP_SEQUENCE + 1);
+        expect(live.status).toBe("live");
+      }),
+  );
+
   it.effect("drops the load of a connection that ended and waits for the next one", () =>
     Effect.gen(function* () {
       const h = yield* makeColdStart(undefined, { serverResumes: false, holdLoads: true });

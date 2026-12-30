@@ -603,23 +603,17 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
     );
   /**
    * The subscription waits for the early load, so its answer is applied before the socket
-   * moves the rows on. Held rows that can resume wait a limited time only: after that the
-   * load is ended, so a late answer applies nothing, and the socket resumes them.
+   * moves the rows on. The wait is bounded so a slow or dropped `/api` response cannot hold
+   * the socket subscription back: after the grace window the load is ended and the socket
+   * either resumes held rows or requests a full snapshot.
    */
-  const awaitEarlyLoad = Effect.fnUntraced(function* (
-    early: EarlyShellLoad,
-    identity: ShellOriginIdentity | null,
-  ) {
-    const resumable =
-      Option.isSome((yield* SubscriptionRef.get(state)).snapshot) &&
-      canResumeFrom(yield* Ref.get(origin), identity, yield* Clock.currentTimeMillis);
-    if (!resumable) return yield* Fiber.await(early.fiber);
+  const awaitEarlyLoad = Effect.fnUntraced(function* (early: EarlyShellLoad) {
     const answered = yield* Fiber.await(early.fiber).pipe(Effect.timeoutOption(EARLY_LOAD_GRACE));
-    if (Option.isSome(answered)) return answered.value;
+    if (Option.isSome(answered)) return { exit: answered.value, timedOut: false } as const;
     // Returns after an answer that is being applied has finished, so the cursor below is read
     // from rows that no longer change under it.
     yield* Fiber.interrupt(early.fiber);
-    return yield* Fiber.await(early.fiber);
+    return { exit: yield* Fiber.await(early.fiber), timedOut: true } as const;
   });
 
   yield* SubscriptionRef.changes(supervisor.prepared).pipe(
@@ -659,17 +653,19 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
           Option.getOrNull(yield* SubscriptionRef.get(supervisor.prepared)),
           true,
         );
-        const earlyExit = early === null ? null : yield* awaitEarlyLoad(early, identity);
+        const earlyResult = early === null ? null : yield* awaitEarlyLoad(early);
         // Rows the descriptor's flags or build loaded are not kept when the live config differs:
         // their origin then cannot resume, so the load below replaces them.
-        let loaded =
+        let loaded: HttpShellOutcome | null =
           early !== null &&
-          earlyExit !== null &&
-          Exit.isSuccess(earlyExit) &&
+          earlyResult !== null &&
+          Exit.isSuccess(earlyResult.exit) &&
           identity !== null &&
           sameShellIdentity(early.identity, identity)
-            ? earlyExit.value
-            : null;
+            ? earlyResult.exit.value
+            : earlyResult?.timedOut === true
+              ? { kind: "failed" }
+              : null;
         yield* Ref.set(activeSubscription, { session, identity });
         yield* Ref.set(awaitingCompletion, true);
         yield* setSynchronizing;
@@ -697,7 +693,10 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
               }),
             ),
           );
-          loaded = yield* loadOverHttp(prepared, identity);
+          loaded = yield* loadOverHttp(prepared, identity).pipe(
+            Effect.timeoutOption(EARLY_LOAD_GRACE),
+            Effect.map(Option.getOrElse((): HttpShellOutcome => ({ kind: "failed" }))),
+          );
         }
 
         const current = yield* SubscriptionRef.get(state);
