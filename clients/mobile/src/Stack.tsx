@@ -101,7 +101,14 @@ import { NewTaskFlowProvider } from "./features/threads/new-task-flow-provider";
 import { newTaskFlowKey } from "./features/threads/new-task-flow-state";
 import { NewTaskRouteScreen } from "./features/threads/NewTaskRouteScreen";
 import { SettingsNavigationRouteScreen } from "./features/settings/SettingsNavigationRouteScreen";
-import { SettingsPluginsRouteScreen } from "./features/settings/SettingsPluginsRouteScreen";
+import {
+  SettingsPluginDetailRouteScreen,
+  SettingsPluginsRouteScreen,
+} from "./features/settings/SettingsPluginsRouteScreen";
+import {
+  SettingsSkillDetailRouteScreen,
+  SettingsSkillsRouteScreen,
+} from "./features/settings/SettingsSkillsRouteScreen";
 import { PluginRouteScreen } from "./features/plugins/PluginRouteScreen";
 import { SettingsAppearanceRouteScreen } from "./features/settings/SettingsAppearanceRouteScreen";
 import { SettingsClientStorageRouteScreen } from "./features/settings/SettingsClientStorageRouteScreen";
@@ -193,6 +200,9 @@ const ROUTE_TITLES: Readonly<Record<string, string>> = {
   SettingsEnvironmentNew: msg("Add Environment"),
   SettingsArchive: msg("Archive", { $context: "noun, settings page of archived threads" }),
   SettingsPlugins: msg("Plugins"),
+  SettingsPluginDetail: msg("Plugin"),
+  SettingsSkills: msg("Skills"),
+  SettingsSkillDetail: msg("Skill"),
   PluginPage: msg("Plugin"),
   SettingsNavigation: msg("Navigation tabs"),
   SettingsAppearance: msg("Appearance"),
@@ -339,6 +349,21 @@ const SETTINGS_SCREENS = {
   SettingsPlugins: createNativeStackScreen({
     screen: SettingsPluginsRouteScreen,
     linking: "settings/plugins",
+    options: settingsPage(),
+  }),
+  SettingsPluginDetail: createNativeStackScreen({
+    screen: SettingsPluginDetailRouteScreen,
+    linking: "settings/plugins/:environmentId/:pluginId",
+    options: settingsPage(),
+  }),
+  SettingsSkills: createNativeStackScreen({
+    screen: SettingsSkillsRouteScreen,
+    linking: "settings/skills",
+    options: settingsPage(),
+  }),
+  SettingsSkillDetail: createNativeStackScreen({
+    screen: SettingsSkillDetailRouteScreen,
+    linking: "settings/skills/:environmentId/:skillId",
     options: settingsPage(),
   }),
   SettingsNavigation: createNativeStackScreen({
@@ -505,7 +530,9 @@ function RootStackLayout(props: {
     draftRoute !== undefined &&
     props.state.routes.findLast((route) => route.name === "Thread") === draftRoute;
   const draftParams = (
-    draftRoute?.params as { draft?: { draftId?: string | string[] } } | undefined
+    draftRoute?.params as
+      | { draft?: { draftId?: string | string[]; initialTags?: ReadonlyArray<string> } }
+      | undefined
   )?.draft;
   const routeDraftId = Array.isArray(draftParams?.draftId)
     ? draftParams.draftId[0]
@@ -516,6 +543,7 @@ function RootStackLayout(props: {
       active={draftRouteOnTop}
       flowKey={draftRoute === undefined ? undefined : newTaskFlowKey(draftRoute)}
       routeDraftId={routeDraftId}
+      routeInitialTags={draftParams?.initialTags}
     >
       <HardwareKeyboardCommandProvider pathname={pathname}>
         <ShowcaseReadyMarker />

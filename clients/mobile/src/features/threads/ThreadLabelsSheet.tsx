@@ -18,6 +18,7 @@ import { m } from "../../i18n/messages";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
+import { saveMobilePreferences } from "../../state/preferences";
 import { serverEnvironment } from "../../state/server";
 import { threadLabelsTargetAtom, type ThreadLabelsTarget } from "../../state/thread-labels";
 import { useWorkspaceEnvironments } from "../../state/workspace";
@@ -43,12 +44,22 @@ function ThreadLabelsSheet(props: {
       ?.environmentLabel ?? props.target.environmentId;
   const canWriteSettings = useEnvironmentScope(props.target.environmentId, AuthSettingsWriteScope);
   const updateSettings = useAtomCommand(serverEnvironment.updateSettings, { reportFailure: false });
+  const renameThreadLabel = useAtomCommand(serverEnvironment.renameThreadLabel, {
+    reportFailure: false,
+  });
+  const savePreferences = useAtomCommand(saveMobilePreferences, { reportFailure: false });
   const [filterPending, setFilterPending] = useState(false);
   const filterInFlight = useRef(false);
   const [filterError, setFilterError] = useState<string | null>(null);
+  const [renamingTag, setRenamingTag] = useState<string | null>(props.target.renameTag ?? null);
+  const [renameInput, setRenameInput] = useState(props.target.renameTag ?? "");
+  const [renamePending, setRenamePending] = useState(false);
+  const [renameError, setRenameError] = useState<string | null>(null);
   const [input, setInput] = useState("");
   const [foldNewLabel, setFoldNewLabel] = useState(true);
-  const [showManagement, setShowManagement] = useState(props.target.id === undefined);
+  const [showManagement, setShowManagement] = useState(
+    props.target.id === undefined || props.target.renameTag !== undefined,
+  );
   const [pending, setPending] = useState(false);
   const inFlight = useRef(false);
   const [error, setError] = useState<string | null>(null);
@@ -59,12 +70,58 @@ function ThreadLabelsSheet(props: {
     props.target.environmentId,
   );
   const parsedInput = parseThreadTag(input);
-  const disabled = !canOperate || thread === undefined || pending;
+  const disabled = !canOperate || thread === undefined || pending || renamePending;
   const folderTags = settings?.folderThreadTags ?? [];
   const folderChoices = [...new Set([...folderTags, ...suggestions])];
   const excludedTags = settings?.hiddenThreadTags ?? [];
   const filterChoices = [...new Set([...excludedTags, ...suggestions])];
-  const filtersDisabled = filterPending || !canWriteSettings || settings === null;
+  const filtersDisabled = filterPending || renamePending || !canWriteSettings || settings === null;
+  const canRenameLabels = canWriteSettings && canOperate && settings !== null && !pending && !filterPending;
+
+  const submitRename = async (oldTag: string) => {
+    if (renamePending) return;
+    const nextTag = parseThreadTag(renameInput);
+    if (nextTag === null) {
+      setRenameError(gt("Use 1–64 characters without control characters."));
+      return;
+    }
+    if (nextTag === oldTag) {
+      setRenamingTag(null);
+      setRenameInput("");
+      setRenameError(null);
+      return;
+    }
+    setRenamePending(true);
+    setRenameError(null);
+    const result = await renameThreadLabel({
+      environmentId: props.target.environmentId,
+      input: { oldTag, newTag: nextTag },
+    });
+    setRenamePending(false);
+    if (result._tag === "Failure") {
+      const cause = Cause.squash(result.cause);
+      setRenameError(
+        cause instanceof Error
+          ? (errorDisplayMessage(cause, m) ?? cause.message)
+          : gt("Could not rename label."),
+      );
+      return;
+    }
+    void savePreferences({
+      transform: (current) => {
+        const previous = current.threadListExpandedLabelFolders ?? [];
+        if (!previous.includes(oldTag)) return {};
+        return {
+          threadListExpandedLabelFolders: [
+            ...new Set(previous.map((item) => (item === oldTag ? nextTag : item))),
+          ],
+        };
+      },
+    });
+    setRenamingTag(null);
+    setRenameInput("");
+    setRenameError(null);
+  };
 
   const changeFilter = async (
     change:
@@ -174,7 +231,7 @@ function ThreadLabelsSheet(props: {
     <Sheet
       title={gt("Labels", { $context: "thread labels" })}
       onClose={props.onClose}
-      dismissDisabled={pending || filterPending}
+      dismissDisabled={pending || filterPending || renamePending}
     >
       <NativeScrollView
         className="flex-1"
@@ -285,15 +342,71 @@ function ThreadLabelsSheet(props: {
               { environment: environmentLabel },
             )}
           </AppText>
-          {folderChoices.map((tag) => (
-            <ListToggleRow
-              key={tag}
-              label={gt("Fold {label}", { label: tag })}
-              value={folderTags.includes(tag)}
-              disabled={filtersDisabled}
-              onValueChange={(folded) => void changeFilter({ folderTag: tag, folded })}
-            />
-          ))}
+          {folderChoices.map((tag) =>
+            renamingTag === tag ? (
+              <View key={tag} className="gap-2">
+                <FormField
+                  value={renameInput}
+                  onChangeText={(text) => {
+                    setRenameInput(text);
+                    setRenameError(null);
+                  }}
+                  label={gt("Rename {label}", { label: tag })}
+                  placeholder={tag}
+                  accessibilityLabel={gt("Rename {label}", { label: tag })}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  editable={!renamePending}
+                  returnKeyType="done"
+                  onSubmitEditing={() => void submitRename(tag)}
+                />
+                {renameError ? (
+                  <ErrorText accessibilityRole="alert" className="text-sm text-danger-foreground">
+                    {renameError}
+                  </ErrorText>
+                ) : null}
+                <View className="flex-row gap-2">
+                  <Button
+                    label={gt("Save", { $context: "save renamed label" })}
+                    disabled={renamePending || renameInput.trim().length === 0}
+                    loading={renamePending}
+                    onPress={() => void submitRename(tag)}
+                  />
+                  <Button
+                    label={gt("Cancel")}
+                    tone="text"
+                    disabled={renamePending}
+                    onPress={() => {
+                      setRenamingTag(null);
+                      setRenameInput("");
+                      setRenameError(null);
+                    }}
+                  />
+                </View>
+              </View>
+            ) : (
+              <View key={tag} className="gap-1">
+                <ListToggleRow
+                  label={gt("Fold {label}", { label: tag })}
+                  value={folderTags.includes(tag)}
+                  disabled={filtersDisabled}
+                  onValueChange={(folded) => void changeFilter({ folderTag: tag, folded })}
+                />
+                {canWriteSettings && canOperate && settings !== null ? (
+                  <Button
+                    label={gt("Rename {label}", { label: tag })}
+                    tone="text"
+                    disabled={!canRenameLabels || renamePending}
+                    onPress={() => {
+                      setRenamingTag(tag);
+                      setRenameInput(tag);
+                      setRenameError(null);
+                    }}
+                  />
+                ) : null}
+              </View>
+            ),
+          )}
           {folderChoices.length === 0 ? (
             <AppText className="text-sm text-foreground-muted">
               {gt("No labels in this environment yet.")}

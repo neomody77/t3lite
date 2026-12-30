@@ -1006,6 +1006,37 @@ export function NewTaskDraftScreen(props: {
           />
         </View>
       ) : null}
+      {flow.initialTags.length > 0 ? (
+        <View className="flex-row flex-wrap items-center gap-1.5 px-1 pb-2">
+          {flow.initialTags.map((tag) => (
+            <View
+              key={tag}
+              className="flex-row items-center gap-1 rounded-full bg-surface-muted px-2.5 py-1"
+            >
+              <SymbolView
+                name="folder"
+                size={12}
+                tintColorClassName="accent-foreground-muted"
+                type="monochrome"
+              />
+              <Text className="text-xs text-foreground-secondary">{tag}</Text>
+              <Pressable
+                accessibilityLabel={gt('Remove from "{folder}"', { folder: tag })}
+                accessibilityRole="button"
+                hitSlop={8}
+                onPress={() => flow.removeInitialTag(tag)}
+              >
+                <SymbolView
+                  name="xmark"
+                  size={10}
+                  tintColorClassName="accent-foreground-muted"
+                  type="monochrome"
+                />
+              </Pressable>
+            </View>
+          ))}
+        </View>
+      ) : null}
       {viewportHeight < SHORT_DRAFT_VIEWPORT_HEIGHT ? contextControls : null}
       {flow.canChooseWorkspace ? workspaceControls : null}
     </View>
@@ -1070,6 +1101,8 @@ export function NewTaskDraftScreen(props: {
           editorRef: promptInputRef,
           sendBlockedReason: setupBlockReason,
           interactionLocked: isComposerInteractionLocked,
+          skillOverrides: flow.skillOverrides,
+          onChangeSkillOverrides: flow.setSkillOverrides,
         }}
         canOperateThread={canOperate}
         selectedThread={thread}

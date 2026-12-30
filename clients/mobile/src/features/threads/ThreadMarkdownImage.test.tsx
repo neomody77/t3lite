@@ -8,6 +8,7 @@ type GestureHandlers = Record<string, (event: unknown, manager?: unknown) => voi
 type Transform = [{ translateX: number }, { translateY: number }, { scale: number }];
 
 const harness = vi.hoisted(() => ({
+  imageSource: vi.fn(),
   failImage: () => {},
   loadImage: (_event: { source: { width: number; height: number } }) => {},
   Passthrough: ({ children }: { children?: unknown }) => children,
@@ -70,9 +71,11 @@ vi.mock("react-native-reanimated", async () => {
 });
 vi.mock("expo-image", () => ({
   Image: (props: {
+    source: { uri: string; cacheKey?: string };
     onError: () => void;
     onLoad: (event: { source: { width: number; height: number } }) => void;
   }) => {
+    harness.imageSource(props.source);
     harness.failImage = props.onError;
     harness.loadImage = props.onLoad;
     return <img alt="" />;
@@ -80,7 +83,7 @@ vi.mock("expo-image", () => ({
 }));
 vi.mock("expo/fetch", () => ({ fetch: vi.fn() }));
 vi.mock("react-native-svg", () => ({ parse: vi.fn(), SvgAst: () => null }));
-vi.mock("@t3tools/client-runtime/state/assets", () => ({ MISSING_FILE_ACCESS_MESSAGE: "" }));
+
 vi.mock("../../components/ui/AppActivityIndicator", () => ({ AppActivityIndicator: () => null }));
 vi.mock("../../components/ui/AppText", () => ({
   AppText: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
@@ -122,7 +125,8 @@ it("keeps the tapped workspace image fragment on its gallery page", async () => 
   const openPreview = vi.fn<(source: FilePreviewSource) => void>();
   vi.mocked(useAssetUrlState).mockReturnValueOnce({
     _tag: "Success",
-    url: "https://example.test/red.png",
+    url: "https://example.test/api/assets/token/red.png",
+    fileRevision: "rev",
     expiresAt: 0,
   });
   try {
@@ -132,6 +136,7 @@ it("keeps the tapped workspace image fragment on its gallery page", async () => 
           <ThreadMarkdownImage
             environmentId={environmentId}
             resource={resource}
+            thumbnailOnly
             srcFragment="#detail"
             alt="Red"
             onPressPreview={openPreview}
@@ -139,6 +144,12 @@ it("keeps the tapped workspace image fragment on its gallery page", async () => 
         </FilePreviewGallery>,
       ),
     );
+    expect(harness.imageSource).toHaveBeenLastCalledWith({
+      uri: "https://example.test/api/assets/token/red.png/thumbnail",
+      cacheKey: expect.stringMatching(/^thumbnail:/),
+    });
+    await act(async () => harness.failImage());
+    expect(openPreview).not.toHaveBeenCalled();
     await act(async () => harness.pressable.onPress?.({ nativeEvent: {} }));
     expect(openPreview).toHaveBeenCalledWith(
       expect.objectContaining({

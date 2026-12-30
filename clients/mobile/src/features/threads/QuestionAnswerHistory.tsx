@@ -8,7 +8,7 @@ import { Pressable, View } from "react-native";
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 import { getQuestionAnswerText } from "@t3tools/client-runtime/work-log/user-input";
 import { AppText as Text } from "../../components/ui/AppText";
-import { assetImageSource } from "../../lib/assetImageSource";
+import { assetThumbnailSource } from "../../lib/assetImageSource";
 import { useAssetUrl } from "../../state/assets";
 
 function AnswerFile(props: {
@@ -17,6 +17,10 @@ function AnswerFile(props: {
 }) {
   const resource = { _tag: "attachment", attachmentId: props.attachment.id } as const;
   const url = useAssetUrl(props.environmentId, resource);
+  const thumbnail =
+    props.attachment.type === "image"
+      ? assetThumbnailSource(props.environmentId, resource, url)
+      : null;
   return (
     <Pressable
       accessibilityRole="link"
@@ -27,9 +31,9 @@ function AnswerFile(props: {
       }}
       className="gap-1"
     >
-      {props.attachment.type === "image" && url ? (
+      {thumbnail ? (
         <Image
-          source={assetImageSource(props.environmentId, resource, url)}
+          source={thumbnail}
           cachePolicy="memory-disk"
           style={{ width: 160, height: 96 }}
           contentFit="contain"

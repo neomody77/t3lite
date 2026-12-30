@@ -78,7 +78,9 @@ import {
 } from "./acknowledged-thread-messages";
 import {
   appendAcceptedThreadMessages,
+  latestSavedMessageId,
   selectPendingAcknowledgedMessages,
+  selectThreadQueuedMessages,
 } from "../features/threads/pending-thread-feed";
 import { threadAllowsProviderSwitch } from "./thread-provider-switching";
 import { appAtomRegistry } from "./atom-registry";
@@ -109,6 +111,7 @@ import { isClearComposerCommand, parseSideChatCommand } from "@t3tools/shared/co
 import { orchestrationV2WorktreePending } from "@t3tools/shared/orchestrationV2ThreadError";
 import {
   compactionBlocksSteering,
+  composerDeliveryMode,
   type ActiveTurnComposerAction,
 } from "@t3tools/client-runtime/state/composer-dispatch";
 import { Atom } from "effect/reactivity";
@@ -154,8 +157,6 @@ function setKeepFullHistory(threadKey: string, keep: boolean) {
   if ((kept === true) === keep) return;
   appAtomRegistry.set(fullHistoryThreadKeysAtom, keep ? { ...rest, [threadKey]: true } : rest);
 }
-
-const EMPTY_THREAD_SEQUENCE_ATOM = Atom.make(0);
 
 export function appendReviewCommentToDraft(input: {
   readonly environmentId: EnvironmentId;
@@ -260,11 +261,11 @@ export function useThreadComposerState(input: {
   const selectedThreadKey = selectedThreadShell
     ? scopedThreadKey(selectedThreadShell.environmentId, selectedThreadShell.id)
     : null;
-  const selectedThreadQueuedMessages = selectedThreadKey
-    ? (queuedMessagesByThreadKey[selectedThreadKey] ?? []).filter(
-        (message) => message.creation === undefined,
-      )
-    : [];
+  const selectedThreadQueuedMessages = selectThreadQueuedMessages(
+    queuedMessagesByThreadKey,
+    selectedThreadKey,
+    acknowledgedMessages,
+  );
   // The thread sends one message at a time, the head of its queue.
   const dispatchingQueuedMessageId =
     selectedThreadQueuedMessages.find((message) => dispatchingQueuedMessageIds[message.messageId])
@@ -282,19 +283,11 @@ export function useThreadComposerState(input: {
   const selectedThreadMessages = selectedThreadProjection?.projection.messages;
   const selectedThreadAttempts = selectedThreadProjection?.projection.attempts;
   const selectedThreadNodes = selectedThreadProjection?.projection.nodes;
-  const selectedThreadSequence = useAtomValue(
-    selectedThreadDetailRef === null
-      ? EMPTY_THREAD_SEQUENCE_ATOM
-      : environmentThreadDetails.sequenceAtom(selectedThreadDetailRef),
-  );
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- prunes the app-wide acknowledged atom when the mounted thread catches up
   useEffect(() => {
     if (selectedThreadKey === null || acknowledgedMessages.length === 0) return;
-    pruneCaughtUpAcknowledgedThreadMessages(selectedThreadKey, {
-      sequence: selectedThreadSequence,
-      messages: selectedThreadMessages,
-    });
-  }, [acknowledgedMessages, selectedThreadKey, selectedThreadSequence, selectedThreadMessages]);
+    pruneCaughtUpAcknowledgedThreadMessages(selectedThreadKey, selectedThreadMessages);
+  }, [acknowledgedMessages, selectedThreadKey, selectedThreadMessages]);
   // A thread whose creation has not delivered its turn yet: the prompt only
   // exists in the outbox, so it is appended to whatever the server has. The
   // detail is usually present but empty during a worktree checkout, so this
@@ -318,13 +311,18 @@ export function useThreadComposerState(input: {
     const pendingAcknowledgments = selectPendingAcknowledgedMessages(acknowledgedMessages, {
       threadKey: selectedThreadKey,
       queuedMessages: selectedThreadQueuedMessages,
-      sequence: selectedThreadSequence,
       projectedMessages: selectedThreadMessages,
     });
-    return appendAcceptedThreadMessages(
+    const entries = appendAcceptedThreadMessages(
       feed,
       pendingAcknowledgments,
       pendingCreation.length > 0 ? pendingCreationMessage : null,
+      selectedThreadCreation?.outcome?.kind === "delivered",
+    );
+    const savedId = latestSavedMessageId(entries, selectedThreadMessages);
+    if (!savedId) return entries;
+    return entries.map((entry) =>
+      entry.type === "message" && entry.message.id === savedId ? { ...entry, saved: true } : entry,
     );
   })();
 
@@ -433,6 +431,7 @@ export function useThreadComposerState(input: {
       compactionRunning,
       activeRunId,
       hasAttachments: selectedDraftAttachmentsCount > 0,
+      modelSelection,
     });
   // A stop or a restart holds the queue, completion wakes included, until it
   // is resumed; the queue sheet lists only the user's own messages.
@@ -902,6 +901,7 @@ export function useThreadComposerState(input: {
           compactionRunning,
           activeRunId,
           hasAttachments: attachments.length > 0,
+          modelSelection,
         }),
       followUpBehavior: followUpOverride ?? activeTurnDefault,
     });
@@ -933,12 +933,22 @@ export function useThreadComposerState(input: {
         ? { compactBeforeSend, dispatchMode: "queue" as const }
         : followUpDispatchMode === null
           ? {}
-          : {
-              dispatchMode: followUpDispatchMode,
-              ...(followUpDispatchMode !== "queue" && activeRunId !== null
-                ? { targetRunId: activeRunId }
-                : {}),
-            }),
+          : (() => {
+              const effectiveFollowUpDispatchMode =
+                (followUpDispatchMode === "steer" || followUpDispatchMode === "restart") &&
+                activeRunId === null
+                  ? ("queue" as const)
+                  : composerDeliveryMode(
+                      followUpDispatchMode,
+                      followUpOverride !== undefined || beforeDispatch !== undefined,
+                    );
+              return {
+                dispatchMode: effectiveFollowUpDispatchMode,
+                ...(effectiveFollowUpDispatchMode !== "queue" && activeRunId !== null
+                  ? { targetRunId: activeRunId }
+                  : {}),
+              };
+            })()),
       ...(freshContext ? { freshContext: true } : {}),
       createdAt: metadata.createdAt,
     });

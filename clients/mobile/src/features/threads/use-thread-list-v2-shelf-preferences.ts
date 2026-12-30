@@ -15,7 +15,8 @@ export function useThreadListV2ShelfPreferences() {
     loaded && preferencesResult.value.threadListSnoozedShelfExpanded === true;
   const settledShelfExpanded =
     loaded && preferencesResult.value.threadListSettledShelfExpanded === true;
-  const workingShelfEnabled = loaded && preferencesResult.value.workingShelfEnabled !== false;
+  // Folders organize threads now, so the Working shelf is retired and sessions stay in place.
+  const workingShelfEnabled = false;
   const workingShelfExpanded =
     loaded && preferencesResult.value.threadListWorkingShelfExpanded === true;
   const expandedLabelFoldersList = loaded
@@ -66,6 +67,20 @@ export function useThreadListV2ShelfPreferences() {
       },
     });
   };
+  const renameLabelFolder = (oldTag: string, newTag: string) => {
+    if (!loaded) return;
+    void savePreferences({
+      transform: (current) => {
+        const previous = current.threadListExpandedLabelFolders ?? [];
+        if (!previous.includes(oldTag)) return {};
+        return {
+          threadListExpandedLabelFolders: [
+            ...new Set(previous.map((item) => (item === oldTag ? newTag : item))),
+          ],
+        };
+      },
+    });
+  };
 
   return {
     loaded,
@@ -78,5 +93,6 @@ export function useThreadListV2ShelfPreferences() {
     toggleSnoozedShelf,
     toggleWorkingShelf,
     toggleLabelFolder,
+    renameLabelFolder,
   } as const;
 }

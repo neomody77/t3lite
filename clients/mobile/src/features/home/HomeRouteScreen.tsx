@@ -261,6 +261,17 @@ export function HomeRouteScreen() {
               },
             });
           }}
+          onNewThreadInLabelFolder={(tag, project) => {
+            selectThreadRoute({
+              draft: {
+                requestId: uuidv4(),
+                environmentId: String(project.environmentId),
+                projectId: String(project.id),
+                title: project.title,
+                initialTags: [tag],
+              },
+            });
+          }}
           onStartNewTask={startNewTask}
           pendingTasks={pendingTasks}
           projectGroupingMode={listOptions.projectGroupingMode}

@@ -1,3 +1,4 @@
+import { assetThumbnailSource } from "../../lib/assetImageSource";
 import { useGT } from "gt-react-native";
 import { createContext, useContext } from "react";
 import { MediaVideoPlayer } from "../../components/MediaVideoPlayer";
@@ -17,6 +18,7 @@ export function ThreadMarkdownVideo(props: {
   /** Keeps the player and its poster across source changes that show the same video. */
   readonly thumbnailKey?: string;
   readonly thumbnailVisible?: boolean;
+  readonly thumbnailOnly?: boolean;
   readonly onPlaybackStart?: () => void;
   readonly borderRadius?: number;
 }) {
@@ -34,6 +36,16 @@ export function ThreadMarkdownVideo(props: {
     "resource" in source ? source.resource : null,
   );
   const uri = mediaVideoPreviewUri(source, asset._tag === "Success" ? asset.url : null);
+  const poster =
+    props.thumbnailOnly && "resource" in source
+      ? assetThumbnailSource(
+          source.environmentId,
+          source.resource,
+          asset._tag === "Success" ? asset.url : null,
+        )
+      : props.thumbnailOnly && "uri" in source && !/^(?:file|content|blob|data):/i.test(source.uri)
+        ? null
+        : undefined;
   return (
     <MediaVideoPlayer
       key={thumbnailKey}
@@ -44,6 +56,7 @@ export function ThreadMarkdownVideo(props: {
           : undefined
       }
       name={source.name}
+      poster={poster}
       thumbnailKey={thumbnailKey}
       thumbnailVisible={visible}
       visible={visible}

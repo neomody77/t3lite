@@ -166,6 +166,10 @@ type NewTaskFlowContextValue = {
     selection: ComposerDraftWorkspaceSelection | undefined,
   ) => ComposerDraftWorkspaceSelection;
   readonly startFromOrigin: boolean;
+  readonly initialTags: ReadonlyArray<string>;
+  readonly removeInitialTag: (tag: string) => void;
+  readonly skillOverrides: Readonly<Record<string, boolean>>;
+  readonly setSkillOverrides: (overrides: Readonly<Record<string, boolean>>) => void;
   readonly pullRequestReference: string | undefined;
   readonly draftKey: string | null;
   readonly prompt: string;
@@ -237,12 +241,28 @@ type NewTaskFlowContextValue = {
 
 const NewTaskFlowContext = React.createContext<NewTaskFlowContextValue | null>(null);
 
+function normalizeInitialTags(
+  tags: ReadonlyArray<string> | undefined,
+): ReadonlyArray<string> {
+  if (!tags || tags.length === 0) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of tags) {
+    const trimmed = raw.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+  }
+  return out;
+}
+
 export function NewTaskFlowProvider(
   props: React.PropsWithChildren<{
     active?: boolean;
     /** Identifies the draft route this flow serves; a new key starts a fresh flow. */
     flowKey?: string;
     routeDraftId?: string;
+    routeInitialTags?: ReadonlyArray<string>;
   }>,
 ) {
   const projects = useProjects();
@@ -266,6 +286,37 @@ export function NewTaskFlowProvider(
   });
 
   const flowKey = props.flowKey ?? INACTIVE_FLOW_KEY;
+  const routeInitialTagsKey = (props.routeInitialTags ?? []).join("\0");
+  const draftTagsIdentity = `${flowKey}\0${routeInitialTagsKey}`;
+  const [draftTagsState, setDraftTagsState] = React.useState<{
+    readonly identity: string;
+    readonly tags: ReadonlyArray<string>;
+  }>(() => ({
+    identity: draftTagsIdentity,
+    tags: normalizeInitialTags(props.routeInitialTags),
+  }));
+  let initialTags = draftTagsState.tags;
+  if (draftTagsState.identity !== draftTagsIdentity) {
+    initialTags = normalizeInitialTags(props.routeInitialTags);
+    setDraftTagsState({ identity: draftTagsIdentity, tags: initialTags });
+  }
+  const removeInitialTag = (tag: string) => {
+    setDraftTagsState((current) => ({
+      identity: draftTagsIdentity,
+      tags: (current.identity === draftTagsIdentity ? current.tags : initialTags).filter(
+        (item) => item !== tag,
+      ),
+    }));
+  };
+  const [skillOverridesState, setSkillOverridesState] = React.useState<{
+    readonly flowKey: string;
+    readonly overrides: Readonly<Record<string, boolean>>;
+  }>(() => ({ flowKey, overrides: {} }));
+  const skillOverrides =
+    skillOverridesState.flowKey === flowKey ? skillOverridesState.overrides : {};
+  const setSkillOverrides = (overrides: Readonly<Record<string, boolean>>) => {
+    setSkillOverridesState({ flowKey, overrides: { ...overrides } });
+  };
   const storedFlowState = useAtomValue(newTaskFlowStateAtom(flowKey));
   const draftsLoaded = useAtomValue(composerDraftsLoadedAtom);
   // A draft route opened from a list row, a deep link, or restored state binds
@@ -852,6 +903,10 @@ export function NewTaskFlowProvider(
           ? { startFromOrigin: true }
           : {}),
         ...(builtinGitEnabled ? worktreeCreation(workspaceSelection.repositories) : {}),
+        ...(initialTags.length > 0 ? { initialTags } : {}),
+        ...(Object.keys(skillOverrides).length > 0
+          ? { initialSkillOverrides: skillOverrides }
+          : {}),
       },
       createdAt: metadata.createdAt,
     };
@@ -937,6 +992,10 @@ export function NewTaskFlowProvider(
     workspaceCwd,
     resolveWorkspaceSelection,
     startFromOrigin,
+    initialTags,
+    removeInitialTag,
+    skillOverrides,
+    setSkillOverrides,
     draftKey: selectedProjectDraftKey,
     pullRequestReference: selectedProjectDraft.workspaceSelection?.pullRequestReference,
     prompt,

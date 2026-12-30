@@ -44,6 +44,7 @@ const options = {
     "SettingsUsage",
     "SettingsUsageAccount",
     "SettingsPlugins",
+    "SettingsSkills",
     "PluginPage",
   ],
   routeParamList: {},

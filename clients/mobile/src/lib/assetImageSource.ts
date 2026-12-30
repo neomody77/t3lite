@@ -1,3 +1,4 @@
+import { signedAssetThumbnailUrl } from "@t3tools/client-runtime/state/assets";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import {
   SOURCE_CONTROL_MEDIA_ASSET,
@@ -50,4 +51,16 @@ export function assetImageSource(
 ): ImageSource {
   const cacheKey = assetImageCacheKey(environmentId, resource, fileRevision);
   return cacheKey === undefined ? { uri } : { uri, cacheKey };
+}
+
+export function assetThumbnailSource(
+  environmentId: EnvironmentId,
+  resource: AssetResource,
+  signedUrl: string | null,
+  fileRevision?: string,
+) {
+  const uri = signedUrl && signedAssetThumbnailUrl(signedUrl);
+  if (!uri) return null;
+  const key = assetImageCacheKey(environmentId, resource, fileRevision);
+  return key === undefined ? { uri } : { uri, cacheKey: `thumbnail:${key}` };
 }

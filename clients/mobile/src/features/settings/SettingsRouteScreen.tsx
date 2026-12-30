@@ -308,6 +308,7 @@ function useSettingsIndexSections(): SettingsListSection[] {
       rows: [
         ...pluginPageRows,
         page("SettingsPlugins", "square.grid.2x2", gt("Plugins")),
+        page("SettingsSkills", "star", gt("Skills")),
       ],
     },
     {

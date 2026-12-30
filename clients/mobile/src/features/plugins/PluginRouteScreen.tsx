@@ -2,9 +2,9 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import { EnvironmentId, PluginId, type PluginSummary } from "@t3tools/contracts";
+import { EnvironmentId, PluginId, ProjectId, type PluginSummary } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
-import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
+import { useNavigation, usePreventRemove, type StaticScreenProps } from "@react-navigation/native";
 import { T, useGT } from "gt-react-native";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Platform, View } from "react-native";
@@ -17,17 +17,22 @@ import type { AppBarAction, AppBarMenu, AppBarMenuItem } from "../../components/
 import type { AppSymbolName } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import * as Dialog from "../../components/ui/Dialog";
+import { shareGeneratedBase64Attachment } from "../../lib/attachmentDownload";
 import { mobileHtmlRenderTheme } from "../../lib/htmlRenderTheme";
+import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 import { uuidv4 } from "../../lib/uuid";
 import { useProjects } from "../../state/entities";
+import { projectEnvironment } from "../../state/projects";
 import { environmentServerConfigsAtom, serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
-
-interface PluginRouteState {
-  readonly path: string;
-  readonly params: Readonly<Record<string, string>>;
-}
+import { useHardwareBack } from "../../lib/backHandler";
+import {
+  pushPluginRouteHistory,
+  resolvePluginBackStep,
+  serializePluginRouteKey,
+  type PluginRouteState,
+} from "./pluginRouteHistory";
 
 const lastPluginRouteByKey = new Map<string, PluginRouteState>();
 const pluginHtmlMemoryCache = new Map<string, { html: string; title: string }>();
@@ -51,11 +56,6 @@ function normalizeRouteParams(raw: unknown): Record<string, string> {
     }
   }
   return out;
-}
-
-function serializeRouteKey(route: PluginRouteState): string {
-  const sortedEntries = Object.entries(route.params).sort(([a], [b]) => a.localeCompare(b));
-  return JSON.stringify([route.path, sortedEntries]);
 }
 
 type PluginRouteScreenProps = StaticScreenProps<{
@@ -165,8 +165,17 @@ export function PluginRouteScreen({ route }: PluginRouteScreenProps) {
     useAppearancePreferences();
   const readPage = useAtomCommand(serverEnvironment.readPluginPage, { reportFailure: false });
   const callPlugin = useAtomCommand(serverEnvironment.callPlugin, { reportFailure: false });
+  const createProject = useAtomCommand(projectEnvironment.create, { reportFailure: false });
+  const updatePluginConfig = useAtomCommand(serverEnvironment.updatePluginConfig, {
+    reportFailure: false,
+  });
   const webViewRef = useRef<WebView<object> | null>(null);
   const lastReportedRouteKeyRef = useRef<string | null>(null);
+  const lastExternalRouteKeyRef = useRef<string | null>(null);
+  const routeHistoryRef = useRef<PluginRouteState[]>([]);
+  const webCanGoBackRef = useRef(false);
+  const pluginHasOverlayRef = useRef(false);
+  const [canGoBackInPlugin, setCanGoBackInPlugin] = useState(false);
   const [loaded, setLoaded] = useState<{ key: string; html: string; title: string } | null>(null);
   const [loadError, setLoadError] = useState<{ key: string; message: string } | null>(null);
   const [webViewReadyKey, setWebViewReadyKey] = useState<string | null>(null);
@@ -208,11 +217,25 @@ export function PluginRouteScreen({ route }: PluginRouteScreenProps) {
     }
     return { path: "", params: {} };
   }, [explicitRoutePath, explicitRouteParamsKey]);
-  const effectiveRouteKey = serializeRouteKey(effectiveRoute);
+  const effectiveRouteKey = serializePluginRouteKey(effectiveRoute);
   const effectiveRouteRef = useRef<PluginRouteState>(effectiveRoute);
   useEffect(() => {
     effectiveRouteRef.current = effectiveRoute;
   }, [effectiveRoute]);
+
+  const syncCanGoBack = () => {
+    setCanGoBackInPlugin(
+      pluginHasOverlayRef.current || webCanGoBackRef.current || routeHistoryRef.current.length > 1,
+    );
+  };
+
+  useEffect(() => {
+    lastExternalRouteKeyRef.current = null;
+    routeHistoryRef.current = [effectiveRouteRef.current];
+    webCanGoBackRef.current = false;
+    pluginHasOverlayRef.current = false;
+    setCanGoBackInPlugin(false);
+  }, [requestKey]);
 
   const pluginTheme = useMemo(() => {
     const theme = mobileHtmlRenderTheme({
@@ -312,15 +335,18 @@ export function PluginRouteScreen({ route }: PluginRouteScreenProps) {
   }, [envProjects, pluginTheme, requestKey, route.params.environmentId, target, webViewReadyKey]);
 
   useEffect(() => {
-    if (!target || !requestKey || webViewReadyKey !== requestKey) return;
-    if (lastReportedRouteKeyRef.current === effectiveRouteKey) return;
+    if (!requestKey || webViewReadyKey !== requestKey) return;
+    if (lastExternalRouteKeyRef.current === effectiveRouteKey) return;
+    lastExternalRouteKeyRef.current = effectiveRouteKey;
     lastReportedRouteKeyRef.current = effectiveRouteKey;
+    routeHistoryRef.current = pushPluginRouteHistory(routeHistoryRef.current, effectiveRoute);
+    syncCanGoBack();
     sendToWebView({
       __t3Plugin: 1,
       type: "route",
       route: effectiveRoute,
     });
-  }, [effectiveRoute, effectiveRouteKey, requestKey, target, webViewReadyKey]);
+  }, [effectiveRoute, effectiveRouteKey, requestKey, webViewReadyKey]);
 
   const handleMessage = (event: WebViewMessageEvent) => {
     if (!target || !requestKey || !routeStorageKey) return;
@@ -331,7 +357,12 @@ export function PluginRouteScreen({ route }: PluginRouteScreenProps) {
     const msgId = msg.id;
 
     if (msgType === "ready") {
-      lastReportedRouteKeyRef.current = serializeRouteKey(effectiveRouteRef.current);
+      const initialRouteKey = serializePluginRouteKey(effectiveRouteRef.current);
+      lastExternalRouteKeyRef.current = initialRouteKey;
+      lastReportedRouteKeyRef.current = initialRouteKey;
+      if (routeHistoryRef.current.length === 0) {
+        routeHistoryRef.current = [effectiveRouteRef.current];
+      }
       setWebViewReadyKey(requestKey);
       sendToWebView({
         __t3Plugin: 1,
@@ -403,11 +434,131 @@ export function PluginRouteScreen({ route }: PluginRouteScreenProps) {
           });
           return;
         }
+        const targetEnvId =
+          typeof payload.environmentId === "string" && payload.environmentId.trim()
+            ? payload.environmentId.trim()
+            : route.params.environmentId;
         navigation.navigate("Thread", {
-          environmentId: route.params.environmentId,
+          environmentId: targetEnvId,
           threadId,
         });
         sendToWebView({ __t3Plugin: 1, type: "hostActionResult", id: msgId, result: { ok: true } });
+        return;
+      }
+      if (action === "openPlugin") {
+        const nextPluginId =
+          typeof payload.pluginId === "string" && payload.pluginId.trim()
+            ? payload.pluginId.trim()
+            : "";
+        if (!nextPluginId) {
+          sendToWebView({
+            __t3Plugin: 1,
+            type: "hostActionResult",
+            id: msgId,
+            error: "pluginId is required",
+          });
+          return;
+        }
+        const nextPageId =
+          typeof payload.pageId === "string" && payload.pageId.trim()
+            ? payload.pageId.trim()
+            : undefined;
+        const routePath = normalizeRoutePath(payload.path);
+        const routeParams = normalizeRouteParams(payload.params);
+        navigation.navigate("PluginPage", {
+          environmentId: route.params.environmentId,
+          pluginId: nextPluginId,
+          ...(nextPageId ? { pageId: nextPageId } : {}),
+          ...(routePath ? { routePath } : {}),
+          ...(Object.keys(routeParams).length > 0 ? { routeParams } : {}),
+        });
+        sendToWebView({ __t3Plugin: 1, type: "hostActionResult", id: msgId, result: { ok: true } });
+        return;
+      }
+      if (action === "setDashboard") {
+        const dashboardPage =
+          typeof payload.dashboardPage === "string" ? payload.dashboardPage.trim() : "";
+        const wikiPlugin = configs.get(envId)?.plugins?.find((p) => p.id === "wiki");
+        const nextConfig = { ...(wikiPlugin?.config ?? {}), dashboardPage };
+        void updatePluginConfig({
+          environmentId: envId,
+          input: { pluginId: PluginId.make("wiki"), config: nextConfig },
+        }).then((res) => {
+          if (res._tag === "Success") {
+            sendToWebView({
+              __t3Plugin: 1,
+              type: "hostActionResult",
+              id: msgId,
+              result: { ok: true, dashboardPage },
+            });
+          } else {
+            sendToWebView({
+              __t3Plugin: 1,
+              type: "hostActionResult",
+              id: msgId,
+              error: errorTextOf(res),
+            });
+          }
+        });
+        return;
+      }
+      if (action === "listWorkingSessions") {
+        // Mobile falls back cleanly to workspace.overview.sessions on the server bridge.
+        sendToWebView({
+          __t3Plugin: 1,
+          type: "hostActionResult",
+          id: msgId,
+          result: { supported: false },
+        });
+        return;
+      }
+      if (action === "addProject") {
+        const workspaceRoot =
+          typeof payload.workspaceRoot === "string" ? payload.workspaceRoot.trim() : "";
+        if (!workspaceRoot) {
+          sendToWebView({
+            __t3Plugin: 1,
+            type: "hostActionResult",
+            id: msgId,
+            error: "workspaceRoot is required",
+          });
+          return;
+        }
+        const existing = envProjects.find((p) => p.workspaceRoot === workspaceRoot);
+        if (existing) {
+          sendToWebView({
+            __t3Plugin: 1,
+            type: "hostActionResult",
+            id: msgId,
+            result: { ok: true, project: existing, created: false },
+          });
+          return;
+        }
+        const title =
+          (typeof payload.title === "string" && payload.title.trim()) ||
+          workspaceRoot.split(/[\\/]/).filter(Boolean).pop() ||
+          "Project";
+        const projectId = ProjectId.make(uuidv4());
+        void createProject({
+          environmentId: envId,
+          input: { projectId, title, workspaceRoot },
+        }).then((res) => {
+          if (res._tag === "Success") {
+            sendToWebView({
+              __t3Plugin: 1,
+              type: "hostActionResult",
+              id: msgId,
+              result: { ok: true, projectId, created: true },
+            });
+          } else {
+            sendToWebView({
+              __t3Plugin: 1,
+              type: "hostActionResult",
+              id: msgId,
+              error: errorTextOf(res),
+            });
+          }
+        });
         return;
       }
       if (action === "startThread") {
@@ -446,6 +597,75 @@ export function PluginRouteScreen({ route }: PluginRouteScreenProps) {
         sendToWebView({ __t3Plugin: 1, type: "hostActionResult", id: msgId, result: { ok: true } });
         return;
       }
+      if (action === "openExternal") {
+        const url = typeof payload.url === "string" ? payload.url.trim() : "";
+        if (!/^(?:https?|mailto|tel):/i.test(url)) {
+          sendToWebView({
+            __t3Plugin: 1,
+            type: "hostActionResult",
+            id: msgId,
+            error: gt("Only http, https, mailto, and tel URLs can be opened externally."),
+          });
+          return;
+        }
+        void tryOpenExternalUrl(url, "external-link");
+        sendToWebView({ __t3Plugin: 1, type: "hostActionResult", id: msgId, result: { ok: true } });
+        return;
+      }
+      if (action === "saveFile") {
+        const base64 = typeof payload.base64 === "string" ? payload.base64.replace(/\s+/g, "") : "";
+        if (!base64 || base64.length > 20_000_000) {
+          sendToWebView({
+            __t3Plugin: 1,
+            type: "hostActionResult",
+            id: msgId,
+            error: gt("Invalid or oversized file payload."),
+          });
+          return;
+        }
+        const rawName = typeof payload.filename === "string" ? payload.filename : "attachment";
+        const name =
+          rawName
+            .split(/[\\/]/)
+            .pop()
+            ?.replace(/[\x00-\x1f\x7f<>:"|?*]/g, "_")
+            .trim() || "attachment";
+        const mimeType =
+          typeof payload.mimeType === "string" && payload.mimeType.trim()
+            ? payload.mimeType.trim()
+            : "application/octet-stream";
+        void shareGeneratedBase64Attachment({
+          base64,
+          attachment: { name, mimeType },
+          signal: new AbortController().signal,
+        })
+          .then((ok) => {
+            if (ok) {
+              sendToWebView({
+                __t3Plugin: 1,
+                type: "hostActionResult",
+                id: msgId,
+                result: { ok: true },
+              });
+            } else {
+              sendToWebView({
+                __t3Plugin: 1,
+                type: "hostActionResult",
+                id: msgId,
+                error: gt("Saving and sharing files is unavailable on this device."),
+              });
+            }
+          })
+          .catch((error: unknown) => {
+            sendToWebView({
+              __t3Plugin: 1,
+              type: "hostActionResult",
+              id: msgId,
+              error: error instanceof Error ? error.message : gt("Could not save file."),
+            });
+          });
+        return;
+      }
       if (action === "cacheGet") {
         const cacheKey = typeof payload.key === "string" ? payload.key.trim() : "";
         const fullKey = `${route.params.environmentId}:${target.plugin.id}:${cacheKey}`;
@@ -475,6 +695,12 @@ export function PluginRouteScreen({ route }: PluginRouteScreenProps) {
         sendToWebView({ __t3Plugin: 1, type: "hostActionResult", id: msgId, result: { ok: true } });
         return;
       }
+      if (action === "setBackState") {
+        pluginHasOverlayRef.current = Boolean(payload.hasOverlay);
+        syncCanGoBack();
+        sendToWebView({ __t3Plugin: 1, type: "hostActionResult", id: msgId, result: { ok: true } });
+        return;
+      }
       if (action === "setRoute") {
         const nextPath = normalizeRoutePath(payload.path);
         const nextParams = normalizeRouteParams(payload.params);
@@ -482,7 +708,11 @@ export function PluginRouteScreen({ route }: PluginRouteScreenProps) {
         if (nextPath || Object.keys(nextParams).length > 0) {
           lastPluginRouteByKey.set(routeStorageKey, nextRoute);
         }
-        lastReportedRouteKeyRef.current = serializeRouteKey(nextRoute);
+        routeHistoryRef.current = pushPluginRouteHistory(routeHistoryRef.current, nextRoute, {
+          replace: Boolean(payload.replace),
+        });
+        syncCanGoBack();
+        lastReportedRouteKeyRef.current = serializePluginRouteKey(nextRoute);
         sendToWebView({ __t3Plugin: 1, type: "hostActionResult", id: msgId, result: { ok: true } });
         return;
       }
@@ -494,6 +724,48 @@ export function PluginRouteScreen({ route }: PluginRouteScreenProps) {
       });
     }
   };
+
+  const handlePluginBack = (): boolean => {
+    const step = resolvePluginBackStep({
+      hasOverlay: pluginHasOverlayRef.current,
+      routeStack: routeHistoryRef.current,
+      webCanGoBack: webCanGoBackRef.current,
+    });
+    if (step.kind === "overlay") {
+      sendToWebView({ __t3Plugin: 1, type: "back" });
+      return true;
+    }
+    if (step.kind === "route") {
+      routeHistoryRef.current = step.stack;
+      lastReportedRouteKeyRef.current = serializePluginRouteKey(step.previous);
+      if (routeStorageKey) {
+        if (step.previous.path || Object.keys(step.previous.params).length > 0) {
+          lastPluginRouteByKey.set(routeStorageKey, step.previous);
+        } else {
+          lastPluginRouteByKey.delete(routeStorageKey);
+        }
+      }
+      syncCanGoBack();
+      sendToWebView({ __t3Plugin: 1, type: "route", route: step.previous });
+      return true;
+    }
+    if (step.kind === "webview") {
+      webViewRef.current?.goBack();
+      return true;
+    }
+    return false;
+  };
+
+  useHardwareBack(Platform.OS === "android" && canGoBackInPlugin, () => handlePluginBack());
+  usePreventRemove(Platform.OS !== "android" && canGoBackInPlugin, ({ data }) => {
+    if (!handlePluginBack()) {
+      navigation.dispatch(data.action);
+      return;
+    }
+    if (data.action.type !== "GO_BACK" && data.action.type !== "POP") {
+      navigation.dispatch(data.action);
+    }
+  });
 
   const fallbackTitle = route.params.title ?? target?.page.title ?? target?.plugin.name ?? gt("Plugin");
   const activeHeader = headerState?.key === requestKey ? headerState.header : null;
@@ -537,13 +809,17 @@ export function PluginRouteScreen({ route }: PluginRouteScreenProps) {
   const cachedHtml =
     requestKey && target?.plugin.enabled ? pluginHtmlMemoryCache.get(requestKey) ?? null : null;
   const html = loaded?.key === requestKey ? loaded.html : (cachedHtml?.html ?? null);
+  const webViewSource = useMemo(() => (html === null ? null : { html }), [html]);
 
   return (
     <View className="flex-1 bg-screen">
       <AppBar
         title={headerTitle}
         subtitle={headerSubtitle}
-        onBack={() => navigation.goBack()}
+        guardBack={canGoBackInPlugin}
+        onBack={() => {
+          if (!handlePluginBack()) navigation.goBack();
+        }}
         actions={primaryActions.length > 0 ? primaryActions : undefined}
         menus={overflowMenus}
       />
@@ -570,7 +846,7 @@ export function PluginRouteScreen({ route }: PluginRouteScreenProps) {
           <Text className="text-base font-medium text-danger">{gt("Failed to load page")}</Text>
           <Text className="text-center text-sm text-muted">{currentError}</Text>
         </View>
-      ) : html === null ? (
+      ) : webViewSource === null ? (
         <View className="flex-1 items-center justify-center">
           <AppActivityIndicator />
         </View>
@@ -578,11 +854,29 @@ export function PluginRouteScreen({ route }: PluginRouteScreenProps) {
         <View className="flex-1" style={{ paddingBottom: insets.bottom }}>
           <WebView<object>
             ref={webViewRef}
-            source={{ html }}
+            source={webViewSource}
             originWhitelist={["*"]}
             javaScriptEnabled
             domStorageEnabled={false}
+            setSupportMultipleWindows={false}
+            onShouldStartLoadWithRequest={(request) => {
+              if (/^(?:https?|mailto|tel):/i.test(request.url)) {
+                void tryOpenExternalUrl(request.url, "external-link");
+                return false;
+              }
+              return true;
+            }}
+            onOpenWindow={(event) => {
+              const targetUrl = event.nativeEvent.targetUrl;
+              if (/^(?:https?|mailto|tel):/i.test(targetUrl)) {
+                void tryOpenExternalUrl(targetUrl, "external-link");
+              }
+            }}
             injectedJavaScriptBeforeContentLoaded="window.__t3PluginNativeHeader = true; true;"
+            onNavigationStateChange={(nav) => {
+              webCanGoBackRef.current = Boolean(nav.canGoBack);
+              syncCanGoBack();
+            }}
             onMessage={handleMessage}
             style={{ flex: 1, backgroundColor: "transparent" }}
           />

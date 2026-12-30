@@ -1,9 +1,12 @@
 import { createChildThreadApprovalsAtom } from "@t3tools/client-runtime/state/thread-requests";
 import { useAtomValue } from "@effect/atom-react";
+import { enabledEnvironmentIds } from "@t3tools/client-runtime/state/connections";
 import {
   createEnvironmentThreadDetailAtoms,
   createEnvironmentThreadShellAtoms,
   createEnvironmentThreadStateAtoms,
+  createForegroundThreadSyncAtom,
+  prioritizeOpeningThread,
   EMPTY_ENVIRONMENT_THREAD_STATE,
   type EnvironmentThreadState,
   createOlderSettledThreadAtoms,
@@ -16,6 +19,7 @@ import { AsyncResult, Atom } from "effect/reactivity";
 
 import { environmentCatalog } from "../connection/catalog";
 import { connectionAtomRuntime } from "../connection/runtime";
+import { isAppForeground, subscribeAppState } from "../lib/appState";
 import { scopedThreadKey } from "../lib/scopedEntities";
 import { appAtomRegistry } from "./atom-registry";
 import {
@@ -69,6 +73,20 @@ export const childThreadApprovalsAtom = createChildThreadApprovalsAtom({
   pendingRequestsAtom: environmentThreadDetails.pendingRequestsAtom,
 });
 
+export const mobileForegroundAtom = Atom.make((get) => {
+  get.addFinalizer(subscribeAppState(() => get.setSelf(isAppForeground())));
+  return isAppForeground();
+}).pipe(Atom.withLabel("mobile-app-foreground"));
+
+export const foregroundThreadSyncAtom = createForegroundThreadSyncAtom({
+  foregroundAtom: mobileForegroundAtom,
+  environmentIdsAtom: Atom.map(environmentCatalog.catalogValueAtom, (catalog) => [
+    ...enabledEnvironmentIds(catalog),
+  ]),
+  threadsAtom: environmentThreadShells.environmentThreadsAtom,
+  stateAtom: environmentThreads.stateAtom,
+});
+
 // Long enough for the opened screen to subscribe; its subscription keeps the thread after this.
 const OPENING_THREAD_HOLD_MS = 3_000;
 
@@ -89,7 +107,11 @@ export function startOpeningEnvironmentThread(environmentId: EnvironmentId, thre
   });
   if (detailRef === null) return;
   const release = appAtomRegistry.mount(environmentThreads.stateAtom(environmentId, threadId));
-  setTimeout(release, OPENING_THREAD_HOLD_MS);
+  const clearPriority = prioritizeOpeningThread(appAtomRegistry, environmentId, threadId);
+  setTimeout(() => {
+    clearPriority();
+    release();
+  }, OPENING_THREAD_HOLD_MS);
 }
 
 const EMPTY_THREAD_STATE_ATOM = Atom.make(AsyncResult.success(EMPTY_ENVIRONMENT_THREAD_STATE)).pipe(

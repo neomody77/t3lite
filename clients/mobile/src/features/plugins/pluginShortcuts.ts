@@ -2,7 +2,7 @@ import type { EnvironmentId, ServerConfig } from "@t3tools/contracts";
 
 import type { AppSymbolName } from "../../components/ui/AppSymbol";
 
-export const DEFAULT_PINNED_PLUGIN_SHORTCUTS = ["board"] as const;
+export const DEFAULT_PINNED_PLUGIN_SHORTCUTS = ["wiki", "cron", "github", "board"] as const;
 
 export interface MobilePluginShortcutPage {
   readonly environmentId: EnvironmentId;
@@ -28,6 +28,12 @@ export function resolveMobilePluginIcon(icon?: string): Extract<AppSymbolName, s
     case "kanban":
     case "columns":
       return "square.split.2x1";
+    case "git-pull-request":
+    case "pull-request":
+    case "github":
+      return "arrow.triangle.pull";
+    case "git-branch":
+      return "arrow.triangle.branch";
     case "terminal":
       return "terminal";
     default:
@@ -61,18 +67,20 @@ export function resolveAllEnabledPluginPages(
   const pages: MobilePluginShortcutPage[] = [];
   for (const [environmentId, config] of serverConfigs.entries()) {
     for (const plugin of config.plugins ?? []) {
-      if (!plugin.enabled || seen.has(plugin.id)) continue;
-      const firstPage = plugin.sidebarPages[0];
-      if (!firstPage) continue;
-      seen.add(plugin.id);
-      pages.push({
-        environmentId,
-        pluginId: plugin.id,
-        pageId: firstPage.id,
-        title: firstPage.title,
-        icon: firstPage.icon,
-        order: firstPage.order ?? 100,
-      });
+      if (!plugin.enabled) continue;
+      for (const page of plugin.sidebarPages) {
+        const key = `${plugin.id}:${page.id}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        pages.push({
+          environmentId,
+          pluginId: plugin.id,
+          pageId: page.id,
+          title: page.title,
+          icon: page.icon,
+          order: page.order ?? 100,
+        });
+      }
     }
   }
   return pages.sort((a, b) => a.order - b.order || a.title.localeCompare(b.title));
@@ -88,19 +96,21 @@ export function resolvePinnedPluginPages(
   const pages: MobilePluginShortcutPage[] = [];
   for (const [environmentId, config] of serverConfigs.entries()) {
     for (const plugin of config.plugins ?? []) {
-      if (!plugin.enabled || !effective.has(plugin.id)) continue;
-      if (seen.has(plugin.id)) continue;
-      const firstPage = plugin.sidebarPages[0];
-      if (!firstPage) continue;
-      seen.add(plugin.id);
-      pages.push({
-        environmentId,
-        pluginId: plugin.id,
-        pageId: firstPage.id,
-        title: firstPage.title,
-        icon: firstPage.icon,
-        order: firstPage.order ?? 100,
-      });
+      if (!plugin.enabled) continue;
+      for (const page of plugin.sidebarPages) {
+        const key = `${plugin.id}:${page.id}`;
+        if (!effective.has(plugin.id) && !effective.has(key)) continue;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        pages.push({
+          environmentId,
+          pluginId: plugin.id,
+          pageId: page.id,
+          title: page.title,
+          icon: page.icon,
+          order: page.order ?? 100,
+        });
+      }
     }
   }
   return pages.sort((a, b) => a.order - b.order || a.title.localeCompare(b.title));

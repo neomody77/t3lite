@@ -10,6 +10,7 @@ import {
   type EnvironmentThreadSearchMatch,
   type ShownOrder,
 } from "@t3tools/client-runtime/state/thread-search";
+import { resolveThreadVisitTimestamp } from "@t3tools/client-runtime/state/thread-visits";
 import { isShownUnderParent } from "@t3tools/client-runtime/state/threads";
 import { THREAD_JUMP_KEYBINDING_COMMANDS } from "@t3tools/contracts";
 import {
@@ -558,7 +559,7 @@ export function CommandPalette(props: {
         environmentId: thread.environmentId,
         input: {
           threadId: thread.id,
-          visitedAt: thread.updatedAt,
+          visitedAt: resolveThreadVisitTimestamp(thread),
           opened: true,
           searchQuery: pickedQuery(query),
         },

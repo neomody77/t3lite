@@ -676,6 +676,7 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
             {outputImages.map((resource) => (
               <View key={resource.index} className="pb-1.5">
                 <ThreadMarkdownImage
+                  thumbnailOnly
                   environmentId={props.environmentId}
                   resource={resource}
                   alt={null}

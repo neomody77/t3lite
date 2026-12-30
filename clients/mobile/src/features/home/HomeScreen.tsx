@@ -4,6 +4,7 @@ import { useContentTopInset } from "../../components/ui/useBarInset";
 import { usePaneRole } from "../../components/ui/Pane";
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import { useActiveNewTask } from "../../state/active-new-task";
+import { openThreadLabelRename } from "../../state/thread-labels";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { useAndroidControlSizing } from "../../components/ui/useAndroidControlSizing";
 import type { ThreadMoveDestination } from "../threads/threadOrder";
@@ -167,6 +168,7 @@ interface HomeScreenProps {
   readonly onDeletePendingTask: (pendingTask: PendingNewTask) => void;
   readonly onNewThreadOnBranch: (thread: EnvironmentThreadShell) => void;
   readonly onNewThreadInProject: (project: EnvironmentProject) => void;
+  readonly onNewThreadInLabelFolder?: (tag: string, project: EnvironmentProject) => void;
 }
 
 const ESTIMATED_THREAD_LIST_V2_ROW_HEIGHT = 72;
@@ -483,7 +485,34 @@ export function HomeScreen(props: HomeScreenProps) {
   });
   // Called as `props.onSelectThread(...)`, the compiler would cache this handler on the whole
   // props object, which is new on every render of Home's parent.
-  const { onSelectThread } = props;
+  const handleRenameLabelFolder = (tag: string) => {
+    const envId =
+      props.selectedEnvironmentId ??
+      props.threads.find((thread) => (thread.source.tags ?? []).includes(tag))?.environmentId ??
+      props.projects[0]?.environmentId;
+    if (envId) openThreadLabelRename(envId, tag);
+  };
+  const { onSelectThread, onNewThreadInLabelFolder } = props;
+  const handleNewThreadInLabelFolder = onNewThreadInLabelFolder
+    ? (tag: string) => {
+        if (!expandedLabelFolders.has(tag)) toggleLabelFolder(tag);
+        const matchingThread = props.threads.find(
+          (thread) => thread.archivedAt === null && (thread.source.tags ?? []).includes(tag),
+        );
+        const scopedRef = v2ScopedProjectGroup?.projectRefs[0];
+        const targetProject =
+          (matchingThread
+            ? projectByKey.get(
+                scopedProjectKey(matchingThread.environmentId, matchingThread.projectId),
+              )
+            : undefined) ??
+          (scopedRef
+            ? projectByKey.get(scopedProjectKey(scopedRef.environmentId, scopedRef.projectId))
+            : undefined) ??
+          props.projects[0];
+        if (targetProject) onNewThreadInLabelFolder(tag, targetProject);
+      }
+    : undefined;
   // A row listed for a message match opens the thread at that message, by
   // tap or by shortcut.
   const selectThread = (thread: EnvironmentThreadShell) => {
@@ -547,6 +576,8 @@ export function HomeScreen(props: HomeScreenProps) {
           disabled={item.disabled}
           statusDot={item.statusDot}
           onToggle={toggleLabelFolder}
+          onNewThread={handleNewThreadInLabelFolder}
+          onLongPress={handleRenameLabelFolder}
         />
       );
     }

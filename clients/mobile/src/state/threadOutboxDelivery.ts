@@ -373,8 +373,8 @@ export const completeQueuedMessageDelivery = Effect.fn("ThreadOutbox.completeDel
     ),
   );
   if (removed === true) return "removed" as const;
-  forgetAcknowledgedThreadMessage(queuedMessage);
   if (removed === null) return "failed" as const;
+  forgetAcknowledgedThreadMessage(queuedMessage);
   threadOutboxDebug.log("delivered message was edited before cleanup", {
     environmentId: queuedMessage.environmentId,
     threadId: queuedMessage.threadId,
@@ -1240,6 +1240,13 @@ export function createThreadOutboxDelivery(): {
         ...(workspace.repositories === undefined
           ? {}
           : { worktreeRepositories: workspace.repositories }),
+        ...(creation.initialTags && creation.initialTags.length > 0
+          ? { initialTags: creation.initialTags }
+          : {}),
+        ...(creation.initialSkillOverrides &&
+        Object.keys(creation.initialSkillOverrides).length > 0
+          ? { initialSkillOverrides: creation.initialSkillOverrides }
+          : {}),
         worktreeBranchName: buildTemporaryWorktreeBranchName(randomHex),
       }),
     });

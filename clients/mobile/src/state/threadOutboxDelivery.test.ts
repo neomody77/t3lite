@@ -1,6 +1,7 @@
 import {
   acknowledgedThreadMessagesAtom,
   pruneCaughtUpAcknowledgedThreadMessages,
+  retainAcknowledgedThreadMessage,
 } from "./acknowledged-thread-messages";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -369,7 +370,7 @@ describe("thread outbox attachment preparation", () => {
 
 describe("thread outbox drain delivery cleanup", () => {
   it.effect(
-    "drops caught-up acknowledged rows at the next delivery without subscribing to the thread",
+    "keeps unprojected acknowledged rows despite a matching sequence at the next delivery without subscribing to the thread",
     () =>
       Effect.gen(function* () {
         const first = queuedMessage({ messageId: "awaiting-echo", text: "Delivered" });
@@ -388,7 +389,7 @@ describe("thread outbox drain delivery cleanup", () => {
           { ...first, sequence: 7 },
         ]);
 
-        // The thread applied the message, but its bounded window does not hold it.
+        // An unrelated update advanced the sequence before the echo.
         appAtomRegistry.set(harness.threadState, {
           data: Option.some({ messages: [{ id: "unrelated" }] }),
           sequence: 7,
@@ -403,6 +404,7 @@ describe("thread outbox drain delivery cleanup", () => {
           ),
         ).toBe("removed");
         expect(appAtomRegistry.get(acknowledgedThreadMessagesAtom)).toEqual([
+          { ...first, sequence: 7 },
           { ...second, sequence: 9 },
         ]);
       }),
@@ -422,10 +424,7 @@ describe("thread outbox drain delivery cleanup", () => {
 
         pruneCaughtUpAcknowledgedThreadMessages(
           scopedThreadKey(message.environmentId, message.threadId),
-          {
-            sequence: 6,
-            messages: [],
-          },
+          [],
         );
         expect(appAtomRegistry.get(acknowledgedThreadMessagesAtom)).toEqual([
           { ...message, sequence: 7 },
@@ -433,14 +432,32 @@ describe("thread outbox drain delivery cleanup", () => {
 
         pruneCaughtUpAcknowledgedThreadMessages(
           scopedThreadKey(message.environmentId, message.threadId),
-          {
-            sequence: 7,
-            messages: [],
-          },
+          [{ id: message.messageId }],
         );
         expect(appAtomRegistry.get(acknowledgedThreadMessagesAtom)).toEqual([]);
       }),
   );
+
+  it("isolates receipts with the same id and expires missing echoes", () => {
+    vi.useFakeTimers();
+    try {
+      const message = queuedMessage({ messageId: "same", text: "hello" });
+      const other = { ...message, environmentId: EnvironmentId.make("other") };
+      retainAcknowledgedThreadMessage(message);
+      retainAcknowledgedThreadMessage(other);
+      retainAcknowledgedThreadMessage(other);
+      expect(appAtomRegistry.get(acknowledgedThreadMessagesAtom)).toEqual([message, other]);
+      pruneCaughtUpAcknowledgedThreadMessages(
+        scopedThreadKey(message.environmentId, message.threadId),
+        [{ id: message.messageId }],
+      );
+      expect(appAtomRegistry.get(acknowledgedThreadMessagesAtom)).toEqual([other]);
+      vi.advanceTimersByTime(30 * 60 * 1000);
+      expect(appAtomRegistry.get(acknowledgedThreadMessagesAtom)).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it.effect("removes an acknowledged outbox item even when the sign-out archive write fails", () =>
     Effect.gen(function* () {
@@ -539,9 +556,16 @@ describe("thread outbox drain delivery cleanup", () => {
       harness.removeOutboxMessage.mockRejectedValueOnce(new Error("storage unavailable"));
       yield* Effect.promise(() => harness.manager.enqueue(message));
 
-      expect(yield* handled(removeAcknowledgedExistingThreadMessage(message, acknowledged))).toBe(
-        false,
-      );
+      expect(
+        yield* completeQueuedMessageDelivery(
+          message,
+          harness.manager.revisionOf(message.messageId),
+          8,
+        ),
+      ).toBe("failed");
+      expect(appAtomRegistry.get(acknowledgedThreadMessagesAtom)).toEqual([
+        { ...message, sequence: 8 },
+      ]);
       expect(remainingMessages()).toEqual([message]);
       expect(acknowledged).toEqual(new Set([message.messageId]));
 

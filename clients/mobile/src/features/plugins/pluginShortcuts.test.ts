@@ -43,15 +43,24 @@ function makeConfig(
 }
 
 describe("pluginShortcuts", () => {
-  it("defaults to pinning board only", () => {
-    expect(DEFAULT_PINNED_PLUGIN_SHORTCUTS).toEqual(["board"]);
+  it("defaults to pinning workspace, crontab, github, and legacy board", () => {
+    expect(DEFAULT_PINNED_PLUGIN_SHORTCUTS).toEqual(["wiki", "cron", "github", "board"]);
     expect(isPluginShortcutPinned("board", undefined)).toBe(true);
-    expect(isPluginShortcutPinned("wiki", undefined)).toBe(false);
+    expect(isPluginShortcutPinned("wiki", undefined)).toBe(true);
+    expect(isPluginShortcutPinned("cron", undefined)).toBe(true);
+    expect(isPluginShortcutPinned("github", undefined)).toBe(true);
+    expect(isPluginShortcutPinned("other", undefined)).toBe(false);
   });
 
   it("toggles pinned plugin ids cleanly", () => {
-    expect(togglePluginShortcut("wiki", undefined)).toEqual(["board", "wiki"]);
-    expect(togglePluginShortcut("board", undefined)).toEqual([]);
+    expect(togglePluginShortcut("other", undefined)).toEqual([
+      "wiki",
+      "cron",
+      "github",
+      "board",
+      "other",
+    ]);
+    expect(togglePluginShortcut("board", undefined)).toEqual(["wiki", "cron", "github"]);
     expect(togglePluginShortcut("wiki", ["board", "wiki"])).toEqual(["board"]);
   });
 
@@ -81,6 +90,38 @@ describe("pluginShortcuts", () => {
     expect(resolveMobilePluginIcon("kanban")).toBe("square.split.2x1");
     expect(resolveMobilePluginIcon("clock")).toBe("clock");
     expect(resolveMobilePluginIcon("chart-bar")).toBe("chart.bar.xaxis");
+    expect(resolveMobilePluginIcon("git-pull-request")).toBe("arrow.triangle.pull");
+    expect(resolveMobilePluginIcon("git-branch")).toBe("arrow.triangle.branch");
     expect(resolveMobilePluginIcon("unknown")).toBe("doc.text");
+  });
+
+  it("exposes all sidebarPages from multi-page plugins such as wiki and dashboard", () => {
+    const configs = new Map<EnvironmentId, ServerConfig>([
+      [
+        EnvironmentId.make("env-1"),
+        {
+          plugins: [
+            {
+              id: PluginId.make("wiki"),
+              name: "Workspace",
+              version: "0.3.0",
+              enabled: true,
+              status: "running",
+              hasRuntime: true,
+              hasMcp: false,
+              sidebarPages: [
+                { id: "wiki", title: "Workspace", icon: "book-open", entry: "ui/index.html", order: 10 },
+                { id: "dashboard", title: "Dashboard", icon: "layout-dashboard", entry: "ui/index.html", order: 5 },
+              ],
+              settingsSchema: [],
+              config: {},
+            },
+          ],
+        } as unknown as ServerConfig,
+      ],
+    ]);
+
+    const pages = resolvePinnedPluginPages(configs, ["wiki"]);
+    expect(pages.map((p) => `${p.pluginId}:${p.pageId}`)).toEqual(["wiki:dashboard", "wiki:wiki"]);
   });
 });

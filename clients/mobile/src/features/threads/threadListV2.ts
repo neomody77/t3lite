@@ -143,14 +143,11 @@ export function resolveThreadListV2SwipeActions(input: {
   readonly primary: Exclude<ThreadListV2SwipeAction, "snooze">;
   readonly secondary: "snooze" | null;
 } {
-  if (input.folderTag) {
-    return { primary: "unfold", secondary: null };
-  }
   if (input.snoozed === true) {
     return { primary: "unsnooze", secondary: null };
   }
   const primary = input.settlementSupported
-    ? input.variant === "slim"
+    ? input.variant === "slim" && !input.folderTag
       ? "unsettle"
       : "settle"
     : "archive";
@@ -340,9 +337,14 @@ export function threadListV2RowAccessibilityLabel(
   resolve: MessageResolver = m,
 ): string {
   // Mirrors the row's meta line: a card shows Woke, else its status, else the time.
+  // Working slim rows show the bright spinner instead of the relative timestamp.
   const meta =
     input.variant === "slim"
-      ? (input.snoozeWakeLabel ?? input.timeLabel)
+      ? (input.snoozeWakeLabel ??
+        (input.statusLabel === resolve(msg("Working", { $context: "thread status" })) ||
+        input.statusLabel === resolve(msg("Goal", { $context: "thread status, working toward a goal" }))
+          ? input.statusLabel
+          : input.timeLabel))
       : input.woke
         ? resolve(msg("Woke", { $context: "thread came back from snooze" }))
         : (input.statusLabel ?? input.timeLabel);

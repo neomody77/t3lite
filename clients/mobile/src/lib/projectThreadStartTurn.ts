@@ -40,6 +40,8 @@ export interface ProjectThreadStartTurnSpec {
   /** Tracked repositories a new worktree takes, by path; absent leaves the choice to the server. */
   readonly worktreeRepositories?: ReadonlyArray<string>;
   readonly worktreeBranchName: string;
+  readonly initialTags?: ReadonlyArray<string>;
+  readonly initialSkillOverrides?: Readonly<Record<string, boolean>>;
 }
 
 export function buildProjectThreadStartTurnInput(spec: ProjectThreadStartTurnSpec) {
@@ -74,6 +76,12 @@ export function buildProjectThreadStartTurnInput(spec: ProjectThreadStartTurnSpe
         worktreePath: spec.worktreePath,
         createdAt: spec.createdAt,
       },
+      ...(spec.initialTags && spec.initialTags.length > 0
+        ? { initialTags: spec.initialTags }
+        : {}),
+      ...(spec.initialSkillOverrides && Object.keys(spec.initialSkillOverrides).length > 0
+        ? { initialSkillOverrides: spec.initialSkillOverrides }
+        : {}),
     },
     createdAt: spec.createdAt,
   };

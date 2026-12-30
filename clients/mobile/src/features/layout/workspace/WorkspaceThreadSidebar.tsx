@@ -69,6 +69,17 @@ export function WorkspaceThreadSidebar() {
           },
         })
       }
+      onNewThreadInLabelFolder={(tag: string, project: EnvironmentProject) =>
+        selectThreadRoute({
+          draft: {
+            requestId: uuidv4(),
+            environmentId: String(project.environmentId),
+            projectId: String(project.id),
+            title: project.title,
+            initialTags: [tag],
+          },
+        })
+      }
       onNewThreadOnBranch={(thread: EnvironmentThreadShell) =>
         selectThreadRoute({
           draft: {

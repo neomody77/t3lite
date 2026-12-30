@@ -38,7 +38,10 @@ import {
   type CodexFeedbackSubmission,
 } from "@t3tools/client-runtime/state/threads";
 import { useKeyboardScrollToEnd } from "@legendapp/list/keyboard";
-import { resolveProviderSkillsForCwd } from "@t3tools/client-runtime/providerSkills";
+import {
+  mergeManagedSkillsWithProviderSkills,
+  resolveProviderSkillsForCwd,
+} from "@t3tools/client-runtime/providerSkills";
 import type { LegendListRef } from "@legendapp/list/react-native";
 import { NativeLayoutObserver } from "../../native/NativeLayoutObserver";
 import {
@@ -243,6 +246,8 @@ export interface ThreadDetailScreenProps {
     readonly editorRef: React.RefObject<ComposerEditorHandle | null>;
     readonly sendBlockedReason: string | null;
     readonly interactionLocked: boolean;
+    readonly skillOverrides?: Readonly<Record<string, boolean>>;
+    readonly onChangeSkillOverrides?: (overrides: Readonly<Record<string, boolean>>) => void;
   };
   readonly worktreeSetup?: WorktreeSetupCardProps | null;
   readonly canOperateThread: boolean;
@@ -1330,8 +1335,12 @@ function ThreadDetailBody(
       (candidate) => candidate.instanceId === selectedInstanceId,
     );
     return provider
-      ? resolveProviderSkillsForCwd(provider, props.threadCwd ?? props.projectWorkspaceRoot)
-      : [];
+      ? resolveProviderSkillsForCwd(
+          provider,
+          props.threadCwd ?? props.projectWorkspaceRoot,
+          props.serverConfig?.skills,
+        )
+      : mergeManagedSkillsWithProviderSkills([], props.serverConfig?.skills);
   })();
 
   const currentPendingApprovals = () =>
@@ -2023,6 +2032,8 @@ function ThreadDetailBody(
                         }
                         contentMaxWidth={contentMaxWidth}
                         draftControls={props.draftMode?.controls(draftViewportHeight)}
+                        draftSkillOverrides={props.draftMode?.skillOverrides}
+                        onChangeDraftSkillOverrides={props.draftMode?.onChangeSkillOverrides}
                         connectionState={props.connectionStateLabel}
                         environmentLabel={props.environmentLabel}
                         selectedThread={props.selectedThread}

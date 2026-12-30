@@ -19,7 +19,7 @@ import { FollowUpSettingsSection } from "./SettingsFollowUpRouteScreen";
 import { KeyboardSettingsSection } from "./SettingsKeyboardRouteScreen";
 import { LanguageSettingsSection } from "./SettingsLanguageRouteScreen";
 import { ServerSettingsSections } from "./SettingsServerControlsRouteScreen";
-import { NewThreadSettingsSection, WorkingSectionSettings } from "./ThreadSettingsSections";
+import { NewThreadSettingsSection } from "./ThreadSettingsSections";
 
 const GROUPING_OPTIONS: ReadonlyArray<{
   readonly mode: SidebarProjectGroupingMode;
@@ -80,7 +80,6 @@ export function SettingsProjectGroupingRouteScreen() {
             />
           ))}
         </SettingsSection>
-        <WorkingSectionSettings />
         <NewThreadSettingsSection />
         <FollowUpSettingsSection />
         <ServerSettingsSections page="threads" embedded />

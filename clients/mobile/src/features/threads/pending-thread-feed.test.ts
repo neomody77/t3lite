@@ -14,7 +14,9 @@ import {
   createPendingTurnAppender,
   createThreadFeedGrouping,
   isCompactionCommandFeedEntry,
+  latestSavedMessageId,
   selectPendingAcknowledgedMessages,
+  selectThreadQueuedMessages,
 } from "./pending-thread-feed";
 
 const pending = (id: string): QueuedThreadMessage => ({
@@ -164,7 +166,10 @@ describe("pending timeline messages", () => {
       pendingMessage: undefined,
     };
     // Delivered and caught up by sequence, but the server's copy is not projected yet.
-    const result = appendAcceptedThreadMessages([synthetic], [], creation);
+    const local = appendAcceptedThreadMessages([synthetic], [], creation, false);
+    expect(latestSavedMessageId(local, [])).toBeNull();
+    const result = appendAcceptedThreadMessages([synthetic], [], creation, true);
+    expect(latestSavedMessageId(result, [])).toBe(creation.messageId);
     expect(result).toHaveLength(1);
     expect(result[0]?.pendingMessage?.attachments).toEqual([video]);
     expect(result[0]?.acknowledged).toBe(true);
@@ -212,23 +217,53 @@ describe("pending timeline messages", () => {
     expect(appendPendingThreadMessages([], [delivered], [queued])).toEqual([]);
   });
 
-  it("stops showing an acknowledged message once the thread catches up, even when the feed hides it", () => {
-    // A rolled-back or cancelled queued run keeps its message in projection.messages
-    // while its user_message item leaves the visible feed.
-    const echoed = pending("rolled-back");
-    // A bounded projection pages an applied message out; it must not come back as pending.
-    const pagedOut = { ...pending("paged-out"), sequence: 40 };
-    const waiting = { ...pending("waiting"), sequence: 50 };
-    const shown = selectPendingAcknowledgedMessages([echoed, pagedOut, waiting], {
-      threadKey: "env:thread",
-      queuedMessages: [],
-      sequence: 45,
-      projectedMessages: [{ id: echoed.messageId }],
-    });
-    expect(shown).toEqual([waiting]);
-    expect(appendPendingThreadMessages([], [], shown).map((entry) => entry.id)).toEqual([
-      "waiting",
-    ]);
+  it("preserves pending and accepted messages across switches until a scoped echo arrives", () => {
+    const message = pending("sent");
+    const queues = { "env:thread": [message] };
+    const receipt = { ...message, sequence: 40 };
+    const render = (threadKey: string, accepted: boolean, cleaned = false, echoed = false) => {
+      const receipts = accepted ? [receipt] : [];
+      const queuedMessages = selectThreadQueuedMessages(cleaned ? {} : queues, threadKey, receipts);
+      const shown = selectPendingAcknowledgedMessages(receipts, {
+        threadKey,
+        queuedMessages,
+        projectedMessages: echoed ? [{ id: message.messageId }] : undefined,
+      });
+      const feed = appendAcceptedThreadMessages([], shown, null, false);
+      return appendPendingThreadMessages(feed, feed, queuedMessages);
+    };
+    expect(render("env:thread", false)).toHaveLength(1);
+    expect(render("env:other", false)).toEqual([]);
+    expect(render("env:thread", false)[0]?.pendingMessage).toBe(message);
+    expect(render("env:other", true)).toEqual([]);
+    expect(render("other:thread", true)).toEqual([]);
+    for (const cleaned of [false, true]) {
+      const accepted = render("env:thread", true, cleaned);
+      expect(latestSavedMessageId(accepted, [])).toBe(message.messageId);
+      expect(accepted).toMatchObject([{ id: message.messageId, acknowledged: true }]);
+      expect(render("env:thread", true, cleaned, true)).toEqual([]);
+    }
+    expect(appendAcceptedThreadMessages([], [receipt], message, false)).toHaveLength(1);
+  });
+
+  it("requires a receipt or matching user echo and only marks the latest prompt", () => {
+    const rows = appendPendingThreadMessages([], [], [pending("old"), pending("new")]);
+    expect(latestSavedMessageId(rows, undefined)).toBeNull();
+    expect(
+      latestSavedMessageId(rows, [
+        { id: "old", role: "user" },
+        { id: "new", role: "assistant" },
+      ]),
+    ).toBeNull();
+    expect(latestSavedMessageId(rows, [{ id: "new", role: "user" }])).toBe("new");
+    const append = createPendingTurnAppender();
+    expect(append(rows, { zen: false })[2]).toMatchObject({ type: "pending-fold", saved: false });
+    expect(
+      append(
+        rows.map((row) => ({ ...row, saved: row.id === "new", acknowledged: true })),
+        { zen: false },
+      )[2],
+    ).toMatchObject({ type: "pending-fold", saved: true });
   });
 
   it("holds the run's rows after a sent message until the run shows", () => {

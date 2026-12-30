@@ -386,6 +386,24 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
                         {title}
                       </Text>
                     </View>
+                    {message?.role === "user" &&
+                    message.id === run.userMessageId &&
+                    resolveUserMessagePresentation(message).attribution === null ? (
+                      <View
+                        accessible
+                        accessibilityLabel={gt("Saved")}
+                        className="flex-row items-center gap-1"
+                      >
+                        <SymbolView
+                          name="checkmark"
+                          size={12}
+                          tintColorClassName="accent-foreground-secondary"
+                        />
+                        <Text className="font-t3-medium text-xs text-foreground-secondary">
+                          {gt("Saved")}
+                        </Text>
+                      </View>
+                    ) : null}
                     {controls.isEditing ? (
                       <Text className="shrink-0 text-2xs uppercase tracking-wide text-primary">
                         {gt("Editing", {

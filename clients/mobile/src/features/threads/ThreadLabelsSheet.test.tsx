@@ -11,13 +11,19 @@ const state = vi.hoisted(() => ({
   threads: [] as EnvironmentThreadShell[],
   canOperate: true,
   canWriteSettings: true,
-  target: { environmentId: "primary", id: "thread" } as { environmentId: string; id?: string },
+  target: { environmentId: "primary", id: "thread" } as {
+    environmentId: string;
+    id?: string;
+    renameTag?: string;
+  },
   settings: {
     hideTaggedThreads: true,
     hiddenThreadTags: ["Missing saved label"],
     folderThreadTags: [] as string[],
   },
   saveSettings: vi.fn(),
+  renameLabel: vi.fn(),
+  savePreferences: vi.fn(),
   command: vi.fn(),
 }));
 vi.mock("react-native", () => ({ View: ({ children }: { children?: ReactNode }) => children }));
@@ -41,7 +47,14 @@ vi.mock("../../state/atom-registry", () => ({
   appAtomRegistry: { set: () => {}, get: () => state.settings },
 }));
 vi.mock("../../state/server", () => ({
-  serverEnvironment: { settingsValueAtom: () => "settings", updateSettings: "settings-command" },
+  serverEnvironment: {
+    settingsValueAtom: () => "settings",
+    updateSettings: "settings-command",
+    renameThreadLabel: "rename-label-command",
+  },
+}));
+vi.mock("../../state/preferences", () => ({
+  saveMobilePreferences: "save-preferences-command",
 }));
 vi.mock("../../state/workspace", () => ({
   useWorkspaceEnvironments: () => [
@@ -50,7 +63,13 @@ vi.mock("../../state/workspace", () => ({
 }));
 vi.mock("../../state/use-atom-command", () => ({
   useAtomCommand: (command: string) =>
-    command === "settings-command" ? state.saveSettings : state.command,
+    command === "settings-command"
+      ? state.saveSettings
+      : command === "rename-label-command"
+        ? state.renameLabel
+        : command === "save-preferences-command"
+          ? state.savePreferences
+          : state.command,
 }));
 vi.mock("../../components/ui/AppText", () => ({
   AppText: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
@@ -318,4 +337,28 @@ it("folds newly created labels into sidebar folders by default and lets users to
     environmentId: "primary",
     input: { patch: { folderThreadTags: [] } },
   });
+});
+
+it("renames a label inline and updates expanded folder preferences", async () => {
+  using screen = setup();
+  state.settings.folderThreadTags = ["suggestion"];
+  state.renameLabel.mockReset().mockResolvedValue({
+    _tag: "Success",
+    value: {
+      oldTag: "suggestion",
+      newTag: "Renamed",
+      renamedThreadCount: 1,
+      settings: { ...state.settings, folderThreadTags: ["Renamed"] },
+    },
+  });
+  state.savePreferences.mockReset().mockResolvedValue({ _tag: "Success", value: undefined });
+  state.target = { environmentId: "primary", renameTag: "suggestion" };
+  await screen.render();
+  screen.setInput("Renamed");
+  await act(() => screen.button("Save").click());
+  expect(state.renameLabel).toHaveBeenCalledWith({
+    environmentId: "primary",
+    input: { oldTag: "suggestion", newTag: "Renamed" },
+  });
+  expect(state.savePreferences).toHaveBeenCalledOnce();
 });

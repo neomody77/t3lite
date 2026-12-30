@@ -1,9 +1,10 @@
+import { Image, type ImageSource } from "expo-image";
 import { useEvent } from "expo";
 import { useVideoPlayer, VideoView } from "expo-video";
 import { useIsFocused } from "@react-navigation/native";
 import { T, useGT } from "gt-react-native";
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
-import { Pressable, View } from "react-native";
+import { Pressable, StyleSheet, View } from "react-native";
 
 import { AppActivityIndicator } from "./ui/AppActivityIndicator";
 import { AppText } from "./ui/AppText";
@@ -140,6 +141,8 @@ interface MediaVideoPlayerProps {
   readonly uri: string | null;
   readonly resolvePlaybackUri?: () => Promise<string | null>;
   readonly name: string;
+  /** Null means no cover; only undefined permits extracting a frame from the video. */
+  readonly poster?: ImageSource | null | undefined;
   readonly thumbnailKey: string;
   readonly thumbnailVisible?: boolean;
   readonly visible?: boolean;
@@ -167,7 +170,10 @@ function MediaVideoPlayerContent(props: MediaVideoPlayerProps) {
     : gt("Video unavailable");
   const [videoSize, setVideoSize] = useState<{ width: number; height: number } | null>(null);
   const [bounds, setBounds] = useState<{ width: number; height: number } | null>(null);
-  const sizeSource = props.fitToVideo && isFocused && videoSize === null ? props.uri : null;
+  const sizeSource =
+    props.poster === undefined && props.fitToVideo && isFocused && videoSize === null
+      ? props.uri
+      : null;
   // Queue before the poster so early Play cannot cancel the extraction that supplies frame dimensions.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads native thumbnail dimensions independently of the poster's lifetime
   useLayoutEffect(() => {
@@ -230,7 +236,16 @@ function MediaVideoPlayerContent(props: MediaVideoPlayerProps) {
             }}
             className="flex-1 items-center justify-center px-4"
           >
-            {!props.unavailable ? (
+            {!props.unavailable && props.poster !== undefined ? (
+              props.poster && props.thumbnailVisible !== false ? (
+                <Image
+                  source={props.poster}
+                  contentFit="contain"
+                  cachePolicy="memory-disk"
+                  style={StyleSheet.absoluteFill}
+                />
+              ) : null
+            ) : !props.unavailable ? (
               <VideoThumbnailImage
                 cacheKey={props.thumbnailKey}
                 source={props.thumbnailVisible === false ? null : props.uri}

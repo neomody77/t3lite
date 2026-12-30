@@ -159,11 +159,13 @@ export function resolveMarkdownMediaPreview(
 
 export function markdownFileEmbedLabel(
   href: string,
-  input: Parameters<typeof resolveMarkdownMediaPreview>[1],
+  input: Parameters<typeof resolveMarkdownMediaPreview>[1] & { readonly thumbnailOnly?: boolean },
   standalone: boolean,
 ): string | null {
   const media = resolveMarkdownMediaPreview(href, { ...input, imageEmbed: true });
   if (media) {
+    if (input.thumbnailOnly && media.kind === "image" && "uri" in media.source)
+      return media.source.name ?? null;
     if (
       media.kind === "image" ||
       ((media.kind === "video" || media.kind === "audio") && standalone)

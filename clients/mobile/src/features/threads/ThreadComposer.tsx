@@ -91,6 +91,7 @@ import {
 } from "../../components/ComposerToolbar";
 import { formatTokens } from "@t3tools/shared/usageFormat";
 import { ComposerModelControl } from "../../components/ComposerModelControl";
+import { ComposerSkillsButton } from "./ComposerSkillsSheet";
 import {
   composerStripAttachments,
   type DraftComposerFileAttachment,
@@ -172,6 +173,10 @@ export interface ThreadComposerProps {
   readonly placeholder: string;
   readonly contentMaxWidth?: number;
   readonly draftControls?: ReactNode;
+  readonly draftSkillOverrides?: Readonly<Record<string, boolean>> | undefined;
+  readonly onChangeDraftSkillOverrides?:
+    | ((overrides: Readonly<Record<string, boolean>>) => void)
+    | undefined;
   readonly bottomInset?: number;
   readonly connectionState: RemoteClientConnectionState;
   readonly environmentLabel: string | null;
@@ -470,6 +475,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     pullRequestRepository: project?.repositoryIdentity?.displayName ?? null,
     threadPullRequests: props.selectedThread.pullRequests,
     selectedProviderStatus,
+    managedSkills: props.serverConfig?.skills,
     hasThread: !props.isDraft,
     hasCompactableConversation: props.hasCompactableConversation,
     onChangeDraftMessage: props.onChangeDraftMessage,
@@ -1086,6 +1092,14 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                   entering={compactEditor.toolbarControlsEntering}
                 >
                   {compactControl}
+                  <ComposerSkillsButton
+                    environmentId={props.environmentId}
+                    threadId={props.selectedThread.id}
+                    isDraft={Boolean(props.isDraft)}
+                    skills={props.serverConfig?.skills}
+                    draftOverrides={props.draftSkillOverrides}
+                    onChangeDraftOverrides={props.onChangeDraftSkillOverrides}
+                  />
                   {modelControl}
                 </Animated.View>
                 <ComposerDictationStartAction

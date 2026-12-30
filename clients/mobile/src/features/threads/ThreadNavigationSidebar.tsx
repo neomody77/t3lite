@@ -45,7 +45,7 @@ import {
   type PendingNewTask,
 } from "../../state/use-pending-new-tasks";
 import { useQueuedThreadKeys } from "../../state/use-thread-outbox";
-import { openThreadLabelFilters } from "../../state/thread-labels";
+import { openThreadLabelFilters, openThreadLabelRename } from "../../state/thread-labels";
 import { useWorkspaceState } from "../../state/workspace";
 import { useSavedRemoteConnections } from "../../state/use-remote-environment-registry";
 import { useThreadListV2 } from "./useThreadListV2";
@@ -138,6 +138,7 @@ interface ThreadNavigationSidebarProps {
   readonly onOpenEnvironmentSettings: () => void;
   readonly onNewThreadOnBranch: (thread: EnvironmentThreadShell) => void;
   readonly onNewThreadInProject: (project: EnvironmentProject) => void;
+  readonly onNewThreadInLabelFolder?: (tag: string, project: EnvironmentProject) => void;
   readonly onOpenPendingTask: (pendingTask: PendingNewTask) => void;
   readonly onSearchQueryChange: (query: string) => void;
   readonly onSelectThread: (thread: EnvironmentThreadShell) => void;
@@ -375,7 +376,34 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     }
   };
   // Destructure callback props; capturing all props would invalidate these row-closing handlers on unrelated changes.
-  const { onSelectThread, onOpenThreadPullRequests } = props;
+  const handleRenameLabelFolder = (tag: string) => {
+    const envId =
+      options.selectedEnvironmentId ??
+      launchingThreads.find((thread) => (thread.source.tags ?? []).includes(tag))?.environmentId ??
+      projects[0]?.environmentId;
+    if (envId) openThreadLabelRename(envId, tag);
+  };
+  const { onSelectThread, onOpenThreadPullRequests, onNewThreadInLabelFolder } = props;
+  const handleNewThreadInLabelFolder = onNewThreadInLabelFolder
+    ? (tag: string) => {
+        if (!expandedLabelFolders.has(tag)) toggleLabelFolder(tag);
+        const matchingThread = launchingThreads.find(
+          (thread) => thread.archivedAt === null && (thread.source.tags ?? []).includes(tag),
+        );
+        const scopedRef = selectedProjectScope?.projectRefs[0];
+        const targetProject =
+          (matchingThread
+            ? projectByKey.get(
+                scopedProjectKey(matchingThread.environmentId, matchingThread.projectId),
+              )
+            : undefined) ??
+          (scopedRef
+            ? projectByKey.get(scopedProjectKey(scopedRef.environmentId, scopedRef.projectId))
+            : undefined) ??
+          projects[0];
+        if (targetProject) onNewThreadInLabelFolder(tag, targetProject);
+      }
+    : undefined;
   // A row listed for a message match opens the thread at that message, by
   // tap or by shortcut.
   const handleSelectThread = (thread: EnvironmentThreadShell) => {
@@ -556,6 +584,8 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
             disabled={item.disabled}
             statusDot={item.statusDot}
             onToggle={toggleLabelFolder}
+            onNewThread={handleNewThreadInLabelFolder}
+            onLongPress={handleRenameLabelFolder}
             pane="sidebar"
           />
         );

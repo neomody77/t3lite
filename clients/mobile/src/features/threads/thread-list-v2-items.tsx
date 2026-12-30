@@ -1,3 +1,4 @@
+import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { ErrorText } from "../../components/ui/ErrorText";
 import * as Dialog from "../../components/ui/Dialog";
 import type { ThreadRowProviderInstance } from "./thread-provider-instance";
@@ -406,32 +407,44 @@ export const ThreadListV2LabelFolderHeader = memo(function ThreadListV2LabelFold
   readonly disabled?: boolean;
   readonly statusDot: ThreadListV2FolderDot;
   readonly onToggle: (tag: string) => void;
+  readonly onNewThread?: ((tag: string) => void) | undefined;
+  readonly onLongPress?: ((tag: string) => void) | undefined;
   readonly pane?: "screen" | "sidebar";
 }) {
   const gt = useGT();
   const sidebarPane = props.pane === "sidebar";
   return (
-    <Pressable
-      accessibilityHint={
-        props.expanded ? gt("Collapses this folder.") : gt("Expands this folder.")
-      }
-      accessibilityLabel={gt("{label}, {count, plural, one {{count} thread} other {{count} threads}}", {
-        label: props.tag,
-        count: props.count,
-      })}
-      accessibilityRole="button"
-      accessibilityState={{
-        disabled: props.disabled,
-        expanded: props.expanded,
-      }}
+    <View
       className={cn(
-        "mb-1 mt-2.5 flex-row items-center gap-2",
+        "mb-1 mt-2.5 flex-row items-center gap-1.5",
         sidebarPane ? "px-3" : "px-5",
       )}
-      disabled={props.disabled}
-      onPress={() => props.onToggle(props.tag)}
-      style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
     >
+      <Pressable
+        accessibilityHint={
+          props.onLongPress
+            ? props.expanded
+              ? gt("Collapses this folder. Long press to rename.")
+              : gt("Expands this folder. Long press to rename.")
+            : props.expanded
+              ? gt("Collapses this folder.")
+              : gt("Expands this folder.")
+        }
+        accessibilityLabel={gt("{label}, {count, plural, one {{count} thread} other {{count} threads}}", {
+          label: props.tag,
+          count: props.count,
+        })}
+        accessibilityRole="button"
+        accessibilityState={{
+          disabled: props.disabled,
+          expanded: props.expanded,
+        }}
+        className="flex-1 flex-row items-center gap-2"
+        disabled={props.disabled}
+        onPress={() => props.onToggle(props.tag)}
+        onLongPress={props.onLongPress ? () => props.onLongPress?.(props.tag) : undefined}
+        style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
+      >
       <SymbolView
         name="folder"
         size={13}
@@ -470,16 +483,37 @@ export const ThreadListV2LabelFolderHeader = memo(function ThreadListV2LabelFold
           sidebarPane ? "bg-drawer-border" : "bg-border",
         )}
       />
-      <SymbolView
-        name="chevron.down"
-        size={10}
-        tintColorClassName={
-          sidebarPane ? "accent-drawer-foreground-muted" : "accent-foreground-muted"
-        }
-        type="monochrome"
-        style={{ transform: [{ rotate: props.expanded ? "180deg" : "0deg" }] }}
-      />
-    </Pressable>
+        <SymbolView
+          name="chevron.down"
+          size={10}
+          tintColorClassName={
+            sidebarPane ? "accent-drawer-foreground-muted" : "accent-foreground-muted"
+          }
+          type="monochrome"
+          style={{ transform: [{ rotate: props.expanded ? "180deg" : "0deg" }] }}
+        />
+      </Pressable>
+      {props.onNewThread ? (
+        <Pressable
+          accessibilityLabel={gt("New thread in {folder}", { folder: props.tag })}
+          accessibilityRole="button"
+          disabled={props.disabled}
+          hitSlop={8}
+          onPress={() => props.onNewThread?.(props.tag)}
+          style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
+          className="p-0.5"
+        >
+          <SymbolView
+            name="square.and.pencil"
+            size={13}
+            tintColorClassName={
+              sidebarPane ? "accent-drawer-foreground-muted" : "accent-foreground-muted"
+            }
+            type="monochrome"
+          />
+        </Pressable>
+      ) : null}
+    </View>
   );
 });
 
@@ -1287,12 +1321,22 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
           nested,
           direct: [
             ...direct,
+            ...(props.settlementSupported ? [localized(CARD_MENU_ACTIONS[0]!)] : []),
+            ...(swipeActions.secondary === "snooze"
+              ? [
+                  {
+                    id: "snooze",
+                    title: gt("Snooze", { $context: "verb, thread action" }),
+                    image: "clock",
+                    subactions: snoozePresetActions,
+                  },
+                ]
+              : []),
             {
               id: "unfold",
               title: gt("Remove from {folder}", { folder: folderTag }),
               image: "arrow.uturn.backward",
             },
-            ...(props.settlementSupported ? [localized(CARD_MENU_ACTIONS[0]!)] : []),
             labelMenuItem,
           ],
           reorder: [],
@@ -1698,6 +1742,26 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
                 {gt("Woke", { $context: "thread came back from snooze" })}
               </Text>
             </Pressable>
+          ) : status === "working" ? (
+            <View className="flex-row items-center gap-1">
+              <AppActivityIndicator
+                size="small"
+                colorClassName={
+                  selected ? selectedThreadRowColors.iconTintClassName : "accent-sky-500"
+                }
+                accessibilityLabel={gt("Working", { $context: "thread status" })}
+              />
+              {statusLabel?.label ? (
+                <Text
+                  className={cn(
+                    "text-xs font-t3-bold",
+                    selected ? selectedThreadRowColors.foregroundClassName : statusLabel.className,
+                  )}
+                >
+                  {statusLabel.label}
+                </Text>
+              ) : null}
+            </View>
           ) : statusLabel ? (
             <View className="flex-row items-center gap-1">
               <SymbolView
@@ -1718,13 +1782,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
                 )}
               >
                 {statusLabel.label}
-                {status === "working" ? (
-                  <ThreadListV2Duration
-                    environmentId={thread.environmentId}
-                    startedAt={resolveThreadWorkingStartedAt(thread)}
-                    leadingSpace={statusLabel.label !== null}
-                  />
-                ) : status === "waiting" ? (
+                {status === "waiting" ? (
                   <ThreadListV2Duration
                     environmentId={thread.environmentId}
                     startedAt={thread.latestRun?.completedAt ?? null}
@@ -1954,7 +2012,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
           )}
         >
           {props.project ? (
-            <View className="opacity-40">
+            <View className={status === "working" ? undefined : "opacity-40"}>
               <ProjectFavicon
                 environmentId={thread.environmentId}
                 faviconPath={props.project.faviconPath}
@@ -1969,9 +2027,12 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
             <Text
               className={cn(
                 "text-base",
+                status === "working" && "font-t3-medium",
                 selected
                   ? selectedThreadRowColors.foregroundClassName
-                  : rowAppearance.mutedForegroundClassName,
+                  : status === "working"
+                    ? rowAppearance.foregroundClassName
+                    : rowAppearance.mutedForegroundClassName,
                 isRegeneratingTitle && "opacity-55",
               )}
               numberOfLines={1}
@@ -2003,19 +2064,29 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
             ) : null}
           </View>
           {props.hasQueuedMessages ? <QueuedMessageIcon selected={selected} /> : null}
-          <Text
-            className={cn(
-              "text-sm tabular-nums",
-              selected
-                ? selectedThreadRowColors.mutedForegroundClassName
-                : snoozedRow
-                  ? rowAppearance.mutedForegroundClassName
-                  : rowAppearance.tertiaryForegroundClassName,
-            )}
-            style={{ fontFamily: MONO_FONT }}
-          >
-            {snoozedRow && snoozeWakeLabelText !== undefined ? snoozeWakeLabelText : timeLabel}
-          </Text>
+          {status === "working" ? (
+            <AppActivityIndicator
+              size="small"
+              colorClassName={
+                selected ? selectedThreadRowColors.iconTintClassName : "accent-sky-500"
+              }
+              accessibilityLabel={gt("Working", { $context: "thread status" })}
+            />
+          ) : (
+            <Text
+              className={cn(
+                "text-sm tabular-nums",
+                selected
+                  ? selectedThreadRowColors.mutedForegroundClassName
+                  : snoozedRow
+                    ? rowAppearance.mutedForegroundClassName
+                    : rowAppearance.tertiaryForegroundClassName,
+              )}
+              style={{ fontFamily: MONO_FONT }}
+            >
+              {snoozedRow && snoozeWakeLabelText !== undefined ? snoozeWakeLabelText : timeLabel}
+            </Text>
+          )}
         </View>
       </RowPressable>
     );

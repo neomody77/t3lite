@@ -21,7 +21,7 @@ import type { MediaActionsSource } from "../../lib/mediaActionsSource";
 import { useAssetUrlState } from "../../state/assets";
 import { WorkspaceMutationIdContext } from "./workspaceMutationIdContext";
 import { ZoomableImagePressable } from "./ZoomableImagePressable";
-import { assetImageCacheKey } from "../../lib/assetImageSource";
+import { assetImageCacheKey, assetThumbnailSource } from "../../lib/assetImageSource";
 import { filePreviewSourceIdentifier } from "../../lib/filePreviewGallery";
 import {
   MARKDOWN_IMAGE_MAX_WIDTH,
@@ -95,6 +95,7 @@ export function ThreadMarkdownImageView(props: {
   readonly sourceIdentifier?: string;
   readonly cacheKey?: string | undefined;
   readonly unavailable: boolean;
+  readonly previewSource?: FilePreviewSource;
   readonly unavailableDetail?: string | undefined;
   readonly alt: string | null;
   readonly knownSize?: { readonly width: number; readonly height: number } | undefined;
@@ -106,6 +107,17 @@ export function ThreadMarkdownImageView(props: {
   const withGallery = useFilePreviewGallery();
   const localSourceIdentifier = useId();
   const sourceIdentifier = props.sourceIdentifier ?? localSourceIdentifier;
+  const openImage = () => {
+    if (!props.previewSource && !props.uri) return;
+    props.onPressPreview(
+      withGallery({
+        ...(props.previewSource ?? { kind: "image", uri: props.uri! }),
+        name: props.actionsSource?.name ?? props.alt ?? gt("Image"),
+        sourceIdentifier,
+        actionsSource: props.actionsSource,
+      }),
+    );
+  };
   const mediaActions = useMediaActions(props.actionsSource);
   const contextWidth = useContext(MarkdownImageAvailableWidthContext);
   const [measuredWidth, setMeasuredWidth] = useState(0);
@@ -155,10 +167,15 @@ export function ThreadMarkdownImageView(props: {
             accessibilityHint={
               mediaActions.actions.length > 0 ? gt("Touch and hold for media actions") : undefined
             }
+            onPress={props.previewSource ? openImage : undefined}
             className="items-center justify-center rounded-[10px] bg-md-code-bg"
             style={frameStyle}
           >
-            {failed ? (
+            {failed && props.previewSource && !props.unavailableDetail ? (
+              <Text className="px-3 text-center text-xs text-foreground-muted underline">
+                {props.alt || gt("Image")}
+              </Text>
+            ) : failed ? (
               <Text className="px-3 text-center text-xs text-foreground-muted">
                 {props.unavailableDetail
                   ? gt("Image unavailable. {detail}", { detail: props.unavailableDetail })
@@ -179,17 +196,7 @@ export function ThreadMarkdownImageView(props: {
               accessibilityHint={
                 mediaActions.actions.length > 0 ? gt("Touch and hold for media actions") : undefined
               }
-              onPress={() =>
-                props.onPressPreview(
-                  withGallery({
-                    kind: "image",
-                    uri: props.uri!,
-                    name: props.actionsSource?.name ?? props.alt ?? gt("Image"),
-                    sourceIdentifier,
-                    actionsSource: props.actionsSource,
-                  }),
-                )
-              }
+              onPress={openImage}
               className="overflow-hidden rounded-[10px] bg-md-code-bg"
               style={{ alignSelf: "flex-start", ...frameStyle }}
             >
@@ -274,6 +281,7 @@ function ThreadMarkdownSvg(props: { readonly ast: JsxAST | null }) {
 }
 
 export function ThreadMarkdownImage(props: {
+  readonly thumbnailOnly?: boolean;
   readonly environmentId: EnvironmentId;
   readonly resource: Extract<
     AssetResource,
@@ -285,13 +293,21 @@ export function ThreadMarkdownImage(props: {
   readonly onPressPreview: (source: FilePreviewSource) => void;
 }) {
   const gt = useGT();
-  const withGallery = useFilePreviewGallery();
   const workspaceMutationId = useContext(WorkspaceMutationIdContext);
   const assetUrl = useAssetUrlState(
     props.environmentId,
     props.resource,
     props.resource._tag === "media-file" ? workspaceMutationId : undefined,
   );
+  const thumbnail =
+    props.thumbnailOnly && assetUrl._tag === "Success"
+      ? assetThumbnailSource(
+          props.environmentId,
+          props.resource,
+          assetUrl.url,
+          assetUrl.fileRevision,
+        )
+      : null;
   const resourceKey =
     props.resource._tag === "attachment"
       ? `attachment:${props.resource.attachmentId}`
@@ -307,11 +323,25 @@ export function ThreadMarkdownImage(props: {
 
   return (
     <ThreadMarkdownImageView
-      uri={assetUrl._tag === "Success" ? assetUrl.url + (props.srcFragment ?? "") : null}
+      uri={
+        props.thumbnailOnly
+          ? (thumbnail?.uri ?? null)
+          : assetUrl._tag === "Success"
+            ? assetUrl.url + (props.srcFragment ?? "")
+            : null
+      }
+      previewSource={{
+        kind: "image",
+        environmentId: props.environmentId,
+        resource: props.resource,
+        ...(props.srcFragment === undefined ? {} : { srcFragment: props.srcFragment }),
+      }}
       cacheKey={
-        assetUrl._tag === "Success"
-          ? assetImageCacheKey(props.environmentId, props.resource, assetUrl.fileRevision)
-          : undefined
+        props.thumbnailOnly
+          ? thumbnail?.cacheKey
+          : assetUrl._tag === "Success"
+            ? assetImageCacheKey(props.environmentId, props.resource, assetUrl.fileRevision)
+            : undefined
       }
       sourceKey={sourceKey}
       sourceIdentifier={filePreviewSourceIdentifier({
@@ -319,7 +349,10 @@ export function ThreadMarkdownImage(props: {
         environmentId: props.environmentId,
         resource: props.resource,
       })}
-      unavailable={assetUrl._tag === "Failure"}
+      unavailable={
+        assetUrl._tag === "Failure" ||
+        (props.thumbnailOnly === true && assetUrl._tag === "Success" && thumbnail === null)
+      }
       unavailableDetail={
         assetUrl._tag === "Failure" && assetUrl.reason === "missing-file-access"
           ? gt("This connection cannot read host files. Pair again with a new link to view it.")
@@ -327,6 +360,7 @@ export function ThreadMarkdownImage(props: {
       }
       knownSize={assetUrl._tag === "Success" ? assetUrl.imageDimensions : undefined}
       format={
+        !props.thumbnailOnly &&
         (props.resource._tag === "media-file" || props.resource._tag === "draft-workspace-file") &&
         /\.svg$/i.test(props.resource.path)
           ? "svg"
@@ -334,18 +368,7 @@ export function ThreadMarkdownImage(props: {
       }
       alt={props.alt}
       actionsSource={props.actionsSource}
-      onPressPreview={(source) => {
-        const { uri: _uri, ...rest } = source as FilePreviewSource & { uri?: string };
-        props.onPressPreview(
-          withGallery({
-            ...rest,
-            gallery: undefined,
-            environmentId: props.environmentId,
-            resource: props.resource,
-            ...(props.srcFragment === undefined ? {} : { srcFragment: props.srcFragment }),
-          }),
-        );
-      }}
+      onPressPreview={props.onPressPreview}
     />
   );
 }

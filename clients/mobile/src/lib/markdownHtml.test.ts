@@ -184,6 +184,18 @@ describe("file embeds in native thread and file Markdown", () => {
     threadId: ThreadId.make("thread-1"),
     workspaceRoot: "/repo",
   };
+  it("keeps workspace covers but renders direct images as tappable files in thread history", () => {
+    const converted = markdownWithFileEmbeds(
+      "Before ![photo](https://example.test/remote.jpg)\n\n![photo](./workspace.jpg)",
+      (href, standalone) =>
+        markdownFileEmbedLabel(href, { ...input, thumbnailOnly: true }, standalone),
+    );
+    expect(converted.markdown).toBe(
+      "Before [remote.jpg](<https://example.test/remote.jpg>)\n\n![photo](./workspace.jpg)",
+    );
+    expect([...converted.fileHrefs]).toEqual(["https://example.test/remote.jpg"]);
+  });
+
   const assets = (markdown: string) => {
     const result: MarkdownNode[] = [];
     const visit = (node: MarkdownNode) => {

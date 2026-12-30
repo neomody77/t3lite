@@ -4,6 +4,7 @@ import type {
   EnvironmentId,
   ProjectId,
   ServerProvider,
+  SkillSummary,
   ThreadId,
   ThreadPullRequestLink,
 } from "@t3tools/contracts";
@@ -47,6 +48,7 @@ import {
   getProviderSkillsForSlashMenu,
   getProviderSlashCommandsForSlashMenu,
   isProviderSkillUserInvocable,
+  mergeManagedSkillsWithProviderSkills,
   resolveProviderSkillsForCwd,
   resolveProviderSlashCommandsForCwd,
 } from "@t3tools/client-runtime/providerSkills";
@@ -265,6 +267,7 @@ export function useComposerCommandMenu({
   pullRequestRepository = null,
   threadPullRequests,
   selectedProviderStatus,
+  managedSkills,
   hasThread,
   hasCompactableConversation,
   offersUsageLimits = false,
@@ -290,6 +293,7 @@ export function useComposerCommandMenu({
   readonly pullRequestRepository?: string | null;
   readonly threadPullRequests?: ReadonlyArray<ThreadPullRequestLink>;
   readonly selectedProviderStatus: ServerProvider | null;
+  readonly managedSkills?: ReadonlyArray<SkillSummary>;
   readonly hasThread: boolean;
   readonly hasCompactableConversation: boolean;
   readonly offersUsageLimits?: boolean;
@@ -323,8 +327,8 @@ export function useComposerCommandMenu({
     setLocalSelection({ ownerKey, start: next.start, end: next.end });
 
   const skills = selectedProviderStatus
-    ? resolveProviderSkillsForCwd(selectedProviderStatus, projectCwd)
-    : [];
+    ? resolveProviderSkillsForCwd(selectedProviderStatus, projectCwd, managedSkills)
+    : mergeManagedSkillsWithProviderSkills([], managedSkills);
   const selectedProviderInstanceId = selectedProviderStatus?.instanceId;
   const refreshWorkspaceSnapshot = useAtomRefresh(
     environmentId && projectCwd && selectedProviderInstanceId

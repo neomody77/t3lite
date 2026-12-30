@@ -1972,7 +1972,7 @@ describe("queued messages keep a settled thread active", () => {
 });
 
 describe("label folder swipe actions and item keys", () => {
-  it("uses unfold swipe action for folded rows and gives distinct keys across multiple folders", () => {
+  it("uses settle swipe action for folded rows, unsettle for settled slim rows, and distinct keys across folders", () => {
     expect(
       resolveThreadListV2SwipeActions({
         variant: "slim",
@@ -1981,7 +1981,15 @@ describe("label folder swipe actions and item keys", () => {
         snoozable: true,
         folderTag: "Later",
       }),
-    ).toEqual({ primary: "unfold", secondary: null });
+    ).toEqual({ primary: "settle", secondary: "snooze" });
+    expect(
+      resolveThreadListV2SwipeActions({
+        variant: "slim",
+        settlementSupported: true,
+        snoozeSupported: true,
+        snoozable: true,
+      }),
+    ).toEqual({ primary: "unsettle", secondary: "snooze" });
 
     const multi = makeThread({
       id: ThreadId.make("multi"),

@@ -160,6 +160,12 @@ const SETTINGS_SEARCH_TERMS = {
     msg("wiki", { $context: "settings search keyword" }),
     "mcp",
   ],
+  SettingsSkills: [
+    msg("skills", { $context: "settings search keyword" }),
+    "skill.md",
+    msg("prompts", { $context: "settings search keyword" }),
+    msg("instructions", { $context: "settings search keyword" }),
+  ],
   SettingsProviderAccounts: [
     msg("provider accounts", { $context: "settings search keyword" }),
     "codex",

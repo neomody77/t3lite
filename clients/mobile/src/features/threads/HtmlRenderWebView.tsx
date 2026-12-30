@@ -17,7 +17,7 @@ import { WebView, type WebViewMessageEvent } from "react-native-webview";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { mobileHtmlRenderTheme } from "../../lib/htmlRenderTheme";
-import { useOpenPullRequest } from "../../native/useOpenPullRequest";
+import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 import { useAssetUrlState, useRefreshAssetUrl } from "../../state/assets";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { webViewDecelerationRate } from "../../lib/webViewDecelerationRate";
@@ -83,7 +83,6 @@ export function HtmlRenderWebView(props: {
   readonly onLoadError?: () => void;
 }) {
   const theme = useHtmlRenderTheme();
-  const openLink = useOpenPullRequest();
   const [initialTheme] = useState(theme);
   const [generation, setGeneration] = useState(0);
   const [loaded, setLoaded] = useState(false);
@@ -139,13 +138,23 @@ export function HtmlRenderWebView(props: {
         // with vertical overflow hold vertical drags until they reach an edge.
         nestedScrollEnabled={props.nested && overflow.y}
         overScrollMode={props.nested ? "never" : "always"}
-        onShouldStartLoadWithRequest={(request) =>
-          request.isTopFrame === false ||
-          withoutFragment(request.url) === withoutFragment(props.uri)
-        }
+        onShouldStartLoadWithRequest={(request) => {
+          if (
+            request.isTopFrame === false ||
+            withoutFragment(request.url) === withoutFragment(props.uri)
+          ) {
+            return true;
+          }
+          if (/^(?:https?|mailto|tel):/i.test(request.url)) {
+            void tryOpenExternalUrl(request.url, "external-link");
+          }
+          return false;
+        }}
         onOpenWindow={(event) => {
           const url = event.nativeEvent.targetUrl;
-          if (/^https?:/i.test(url)) void openLink(url);
+          if (/^(?:https?|mailto|tel):/i.test(url)) {
+            void tryOpenExternalUrl(url, "external-link");
+          }
         }}
         onLoadEnd={() => {
           setLoaded(true);

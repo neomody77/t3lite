@@ -1,11 +1,23 @@
 import { EnvironmentId, SOURCE_CONTROL_MEDIA_ASSET, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { assetImageCacheKey, assetImageSource } from "./assetImageSource";
+import { assetImageCacheKey, assetImageSource, assetThumbnailSource } from "./assetImageSource";
 
 const environmentId = EnvironmentId.make("environment-1");
 
 describe("assetImageSource", () => {
+  it("isolates cached covers from originals and never falls back to original bytes", () => {
+    const resource = { _tag: "attachment", attachmentId: "clip.mp4" } as const;
+    const url = "https://host/api/assets/token/clip.mp4";
+    const cover = assetThumbnailSource(environmentId, resource, url);
+    expect(cover).toEqual({
+      uri: url + "/thumbnail",
+      cacheKey: `thumbnail:${assetImageCacheKey(environmentId, resource)}`,
+    });
+    expect(assetThumbnailSource(environmentId, resource, "https://host/clip.mp4")).toBeNull();
+    expect(assetThumbnailSource(environmentId, resource, null)).toBeNull();
+  });
+
   it("caches an attachment under one key across re-signed URLs", () => {
     const resource = { _tag: "attachment", attachmentId: "thread-1-photo.jpg" } as const;
     const first = assetImageSource(

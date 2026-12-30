@@ -307,3 +307,21 @@ export async function shareGeneratedAttachment(input: {
     cached.preview.dispose();
   }
 }
+
+export async function shareGeneratedBase64Attachment(input: {
+  readonly base64: string;
+  readonly attachment: AttachmentFileMetadata;
+  readonly signal: AbortSignal;
+}): Promise<boolean> {
+  const sharing = await availableSharing(input.signal).catch(() => null);
+  if (sharing === null) return false;
+  const cached = await createCachedAttachmentFile(input.attachment);
+  try {
+    if (input.signal.aborted) return false;
+    await cached.file.write(input.base64.replace(/\s+/g, ""), { encoding: "base64" });
+    await cached.preview.share(input.signal);
+    return true;
+  } finally {
+    cached.preview.dispose();
+  }
+}

@@ -2,7 +2,7 @@ import { resolveFilesystemReadAccess } from "@t3tools/client-runtime/state/files
 import { useEnvironmentPresentation } from "../state/presentation";
 import { useEnvironmentQuery } from "../state/query";
 import { resolveMobileMarkdownMediaSource } from "../lib/markdownMediaSource";
-import { resolveAssetUrl } from "@t3tools/client-runtime/state/assets";
+import { resolveAssetUrl, signedAssetThumbnailUrl } from "@t3tools/client-runtime/state/assets";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import type { MarkdownImageSourceResolver } from "./SelectableMarkdownText.types";
 import { normalizeNativeMarkdownUrl } from "../lib/markdownLinks";
@@ -19,8 +19,9 @@ export function useMarkdownImageSource(props: {
   readonly threadId: ThreadId | null;
   readonly workspaceRoot: string | null;
   readonly captured?: boolean;
+  readonly thumbnailOnly?: boolean;
 }): MarkdownImageSourceResolver {
-  const { environmentId, threadId, workspaceRoot, captured } = props;
+  const { environmentId, threadId, workspaceRoot, captured, thumbnailOnly } = props;
   const connection = usePreparedConnection(environmentId);
   const environment = useEnvironmentPresentation(environmentId);
   const connectionPhase = environment.presentation?.connection.phase;
@@ -43,7 +44,10 @@ export function useMarkdownImageSource(props: {
         workspaceRoot,
         imageEmbed: true,
       });
-      if (media?.access === "direct") return { uri: normalizeNativeMarkdownUrl(media.uri) };
+      if (media?.access === "direct") {
+        if (thumbnailOnly) throw new Error("External image has no thumbnail");
+        return { uri: normalizeNativeMarkdownUrl(media.uri) };
+      }
       if (
         captured ||
         !fileAccess.canReadFiles ||
@@ -58,12 +62,14 @@ export function useMarkdownImageSource(props: {
         throw new Error("Markdown image is unavailable");
       const result = await createUrl({ environmentId, input: { resource: media.resource } });
       if (result._tag !== "Success") throw new Error("Could not authorize Markdown image");
-      const uri = resolveAssetUrl(httpBaseUrl, result.value.relativeUrl);
+      const url = resolveAssetUrl(httpBaseUrl, result.value.relativeUrl);
+      const uri = thumbnailOnly && url ? signedAssetThumbnailUrl(url) : url;
       if (uri === null) throw new Error("Markdown image URL is invalid");
       return { uri };
     },
     [
       captured,
+      thumbnailOnly,
       fileAccess.canReadFiles,
       connectionPhase,
       createUrl,

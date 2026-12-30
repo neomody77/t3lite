@@ -5,7 +5,6 @@ import {
 } from "@t3tools/contracts";
 import { LIVE_ACTIVITY_ROW_ID, type ThreadFeedEntry } from "../../lib/threadActivity";
 import { scopedThreadKey } from "../../lib/scopedEntities";
-import { threadHasCaughtUpTo } from "@t3tools/client-runtime/state/threads";
 import { resolveUserMessageGrouping } from "@t3tools/client-runtime/user-message";
 import { msg } from "gt-react-native";
 
@@ -30,16 +29,33 @@ export interface GuestPendingFeedEntry {
 export type PendingThreadFeedEntry = ThreadFeedEntry & {
   readonly pendingMessage?: QueuedThreadMessage;
   readonly acknowledged?: boolean;
+  readonly saved?: boolean;
 };
 
-// An acknowledged row stops being pending once the thread catches up to it,
-// even when the feed hides that message (a rolled-back or cancelled run).
+export function selectThreadQueuedMessages(
+  queues: Readonly<Record<string, ReadonlyArray<QueuedThreadMessage>>>,
+  threadKey: string | null,
+  acknowledged: ReadonlyArray<AcknowledgedThreadMessage>,
+) {
+  if (!threadKey) return [];
+  return (queues[threadKey] ?? []).filter(
+    (message) =>
+      message.creation === undefined &&
+      !acknowledged.some(
+        (entry) =>
+          scopedThreadKey(entry.environmentId, entry.threadId) === threadKey &&
+          entry.messageId === message.messageId &&
+          entry.commandId === message.commandId,
+      ),
+  );
+}
+
+// A command sequence can advance before the user message reaches the projection.
 export function selectPendingAcknowledgedMessages(
   acknowledged: ReadonlyArray<AcknowledgedThreadMessage>,
   thread: {
     readonly threadKey: string | null;
     readonly queuedMessages: ReadonlyArray<QueuedThreadMessage>;
-    readonly sequence: number;
     readonly projectedMessages: ReadonlyArray<{ readonly id: string }> | undefined;
   },
 ): ReadonlyArray<AcknowledgedThreadMessage> {
@@ -47,10 +63,7 @@ export function selectPendingAcknowledgedMessages(
     (message) =>
       scopedThreadKey(message.environmentId, message.threadId) === thread.threadKey &&
       !thread.queuedMessages.some((queued) => queued.messageId === message.messageId) &&
-      !threadHasCaughtUpTo(message, {
-        sequence: thread.sequence,
-        messages: thread.projectedMessages,
-      }),
+      !thread.projectedMessages?.some((entry) => entry.id === message.messageId),
   );
 }
 
@@ -63,6 +76,7 @@ export interface PendingFoldFeedEntry {
   readonly id: string;
   readonly createdAt: string;
   readonly messageId: string;
+  readonly saved: boolean;
 }
 
 /** A row of the thread feed's list. */
@@ -182,12 +196,34 @@ export function appendAcceptedThreadMessages(
   feed: ReadonlyArray<ThreadFeedEntry>,
   acknowledged: ReadonlyArray<QueuedThreadMessage>,
   creation: QueuedThreadMessage | null,
+  creationDelivered: boolean,
 ): ReadonlyArray<PendingThreadFeedEntry> {
-  const accepted = creation === null ? acknowledged : [...acknowledged, creation];
+  const anchored =
+    creation && !acknowledged.some((entry) => entry.messageId === creation.messageId)
+      ? creation
+      : null;
+  const accepted = anchored ? [...acknowledged, anchored] : acknowledged;
   if (accepted.length === 0) return feed;
   return appendPendingThreadMessages(feed, feed, accepted).map((entry) =>
-    entry.pendingMessage ? { ...entry, acknowledged: true } : entry,
+    entry.pendingMessage
+      ? { ...entry, acknowledged: entry.pendingMessage !== anchored || creationDelivered }
+      : entry,
   );
+}
+
+export function latestSavedMessageId(
+  feed: ReadonlyArray<PendingThreadFeedEntry>,
+  projected: ReadonlyArray<{ readonly id: string; readonly role: string }> | undefined,
+) {
+  const latest = feed.findLast(
+    (entry) => entry.type === "message" && entry.message.role === "user",
+  );
+  if (latest?.type !== "message") return null;
+  const id = latest.message.id;
+  return latest.acknowledged ||
+    projected?.some((message) => message.role === "user" && message.id === id)
+    ? id
+    : null;
 }
 
 /**
@@ -229,12 +265,13 @@ export function createPendingTurnAppender() {
       };
     }
     if (options.zen) return [...feed, activity];
-    if (fold?.messageId !== last.id) {
+    if (fold?.messageId !== last.id || fold.saved !== !!last.saved) {
       fold = {
         type: "pending-fold",
         id: `pending-fold:${last.id}`,
         createdAt: last.createdAt,
         messageId: last.id,
+        saved: !!last.saved,
       };
     }
     return [...feed, fold, activity];

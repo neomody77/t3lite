@@ -170,7 +170,7 @@ import { Image as ExpoImage } from "expo-image";
 import { useResolveClassNames } from "uniwind";
 import { useReduceMotionEnabled } from "../../lib/appState";
 import { useFilePreviewGallery, FilePreviewGallery } from "../../components/ui/FilePreviewGallery";
-import { assetImageSource } from "../../lib/assetImageSource";
+import { assetThumbnailSource } from "../../lib/assetImageSource";
 import {
   filePreviewSourceIdentifier,
   remoteAttachmentImageSource,
@@ -233,10 +233,7 @@ import {
 import { uuidv4 } from "../../lib/uuid";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { PierreEntryIcon } from "../../components/PierreEntryIcon";
-import {
-  normalizeNativeMarkdownUrl,
-  resolveMarkdownLinkPresentation,
-} from "../../lib/markdownLinks";
+import { resolveMarkdownLinkPresentation } from "../../lib/markdownLinks";
 import {
   createThreadFeedCache,
   threadFeedCompactionLabels,
@@ -279,7 +276,7 @@ import { resolveThreadFeedFixedItemSize } from "./thread-feed-item-size";
 import { htmlRenderFrameHeight } from "@t3tools/shared/htmlRender";
 import { htmlRenderRowHeight, ThreadHtmlRender } from "./HtmlRenderWebView";
 import { ThreadMcpApp } from "./McpAppWebView";
-import { assetEnvironment, useAssetUrl, useRefreshAssetUrl } from "../../state/assets";
+import { assetEnvironment, useAssetUrl } from "../../state/assets";
 import { useAtomQueryRunner } from "../../state/use-atom-query-runner";
 import { readEnvironmentScope, usePreparedConnection } from "../../state/session";
 import { environmentProjects, projectEnvironment } from "../../state/projects";
@@ -333,7 +330,6 @@ import {
   MarkdownImageAvailableWidthContext,
   ThreadMarkdownImage,
   ThreadMarkdownImageUnavailable,
-  ThreadMarkdownImageView,
 } from "./ThreadMarkdownImage";
 import { ZoomableImagePressable } from "./ZoomableImagePressable";
 import { openSettings } from "../settings/settings-navigation";
@@ -595,19 +591,25 @@ function MessageImage(props: {
             : undefined,
       ]}
     >
-      <ExpoImage
-        source={props.source}
-        cachePolicy="memory-disk"
-        style={{ width: "100%", height: "100%" }}
-        contentFit={contentFit}
-        placeholder={props.handoff ? { uri: props.handoff.uri } : undefined}
-        placeholderContentFit={contentFit}
-        onLoad={(event) => {
-          if (props.maxWidth !== undefined) setSize(event.source);
-          props.onLoad?.(event.source);
-        }}
-        onError={props.onError}
-      />
+      {props.source === null ? (
+        <View className="flex-1 items-center justify-center bg-subtle">
+          <SymbolView name="photo" size={24} tintColorClassName="accent-foreground-muted" />
+        </View>
+      ) : (
+        <ExpoImage
+          source={props.source}
+          cachePolicy="memory-disk"
+          style={{ width: "100%", height: "100%" }}
+          contentFit={contentFit}
+          placeholder={props.handoff ? { uri: props.handoff.uri } : undefined}
+          placeholderContentFit={contentFit}
+          onLoad={(event) => {
+            if (props.maxWidth !== undefined) setSize(event.source);
+            props.onLoad?.(event.source);
+          }}
+          onError={props.onError}
+        />
+      )}
     </ZoomableImagePressable>
   );
 }
@@ -630,32 +632,11 @@ function MessageAttachmentImage(props: {
   const { resource } = previewSource;
   const sourceIdentifier = filePreviewSourceIdentifier(previewSource);
   const uri = useAssetUrl(props.environmentId, resource);
-  const refreshAssetUrl = useRefreshAssetUrl(props.environmentId, resource);
-  const retriedImage = useRef(false);
   const { handoff } = props;
+  const thumbnail = assetThumbnailSource(props.environmentId, resource, uri);
+  const [failedUri, setFailedUri] = useState<string | null>(null);
   const source =
-    uri !== null
-      ? assetImageSource(props.environmentId, resource, uri)
-      : handoff !== undefined
-        ? { uri: handoff.uri }
-        : null;
-
-  if (source === null) {
-    return (
-      <View
-        className={`${props.className} items-center justify-center`}
-        style={
-          props.maxWidth !== undefined
-            ? { width: Math.min(props.maxWidth, MARKDOWN_IMAGE_MAX_WIDTH), aspectRatio: 1.3 }
-            : props.height !== undefined
-              ? { height: props.height }
-              : undefined
-        }
-      >
-        <AppActivityIndicator />
-      </View>
-    );
-  }
+    thumbnail && thumbnail.uri !== failedUri ? thumbnail : handoff ? { uri: handoff.uri } : null;
 
   return (
     <PresentationSource identifier={sourceIdentifier}>
@@ -669,15 +650,10 @@ function MessageAttachmentImage(props: {
         {...handoffProps(handoff)}
         onPress={() => props.onPressPreview(withGallery({ ...previewSource, sourceIdentifier }))}
         onLoad={(size) => {
-          retriedImage.current = false;
           if (handoff)
             props.onImageLoad?.({ uri: handoff.uri, aspectRatio: size.width / size.height });
         }}
-        onError={() => {
-          if (retriedImage.current) return;
-          retriedImage.current = true;
-          void refreshAssetUrl();
-        }}
+        onError={() => setFailedUri(thumbnail?.uri ?? null)}
       />
     </PresentationSource>
   );
@@ -844,6 +820,7 @@ function MessageAttachmentFile(props: {
     return (
       <View className="my-1" style={{ width: 224, maxWidth: "100%" }}>
         <ThreadMarkdownVideo
+          thumbnailOnly
           source={attachmentVideoPreviewSource(props.environmentId, attachment, sourceIdentifier)}
           onPlaybackStart={props.onPlaybackStart}
         />
@@ -1134,6 +1111,7 @@ function UserMessageVideo(props: {
   }
   return (
     <ThreadMarkdownVideo
+      thumbnailOnly
       source={source}
       thumbnailKey={JSON.stringify(["user-message-video", props.messageId, props.index])}
       onPlaybackStart={props.onPlaybackStart}
@@ -1718,6 +1696,22 @@ function RunFoldButton({
   );
 }
 
+function SavedMessageStatus() {
+  const m = useMessages();
+  const label = m(msg("Saved"));
+  return (
+    <View
+      accessible
+      accessibilityLabel={label}
+      accessibilityLiveRegion="polite"
+      className="flex-row items-center gap-1"
+    >
+      <SymbolView name="checkmark" size={12} tintColorClassName="accent-foreground-secondary" />
+      <Text className="font-t3-medium text-xs text-foreground-secondary">{label}</Text>
+    </View>
+  );
+}
+
 function renderFeedEntry(
   info: { item: ThreadFeedRow; index: number },
   props: Pick<
@@ -1807,13 +1801,17 @@ function renderFeedEntry(
             minHeight: Math.max(TURN_FOLD_HEIGHT - 3.5, props.workRowSizing.estimatedRowHeight),
           }}
         >
-          <Text
-            key={props.workRowSizing.textSizeKey}
-            numberOfLines={1}
-            className="shrink font-t3-medium text-sm text-foreground-muted"
-          >
-            {m(msg("Pending", { $context: "message not yet sent" }))}
-          </Text>
+          {entry.saved ? (
+            <SavedMessageStatus />
+          ) : (
+            <Text
+              key={props.workRowSizing.textSizeKey}
+              numberOfLines={1}
+              className="shrink font-t3-medium text-sm text-foreground-muted"
+            >
+              {m(msg("Pending", { $context: "message not yet sent" }))}
+            </Text>
+          )}
         </View>
       </View>
     );
@@ -2396,6 +2394,11 @@ function renderFeedEntry(
                 >
                   ·
                 </Text>
+              ) : null}
+              {entry.saved &&
+              presentation.attribution === null &&
+              entry.id !== props.pendingFoldMessageId ? (
+                <SavedMessageStatus />
               ) : null}
               <Text className="font-t3-medium text-xs tabular-nums text-foreground-secondary">
                 {entry.pendingMessage &&
@@ -3276,6 +3279,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     }
   };
   const resolveImageSource = useMarkdownImageSource({
+    thumbnailOnly: true,
     environmentId: props.environmentId,
     threadId: props.threadId,
     workspaceRoot: props.workspaceRoot ?? null,
@@ -3285,6 +3289,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
       markdownFileEmbedLabel(
         href,
         {
+          thumbnailOnly: true,
           environmentId: props.environmentId,
           threadId: props.threadId,
           workspaceRoot: props.workspaceRoot,
@@ -3417,6 +3422,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     if (media?.kind === "video") {
       return (
         <ThreadMarkdownVideo
+          thumbnailOnly
           key={image.href}
           source={{ ...media.source, name: image.alt ?? media.source.name }}
           onPlaybackStart={onInlinePlaybackStart}
@@ -3435,6 +3441,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     }
     const fileLink = resolveMarkdownLinkPresentation(image.href);
     if (
+      classifyMarkdownImageSource(image.href, props.workspaceRoot ?? null)._tag === "Direct" ||
       (media && (media.kind === "pdf" || media.kind === "document" || media.kind === "file")) ||
       (fileLink.kind === "file" && fileLink.line !== undefined)
     ) {
@@ -3455,25 +3462,6 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
         </Text>
       );
     }
-    const imageSource = classifyMarkdownImageSource(image.href, props.workspaceRoot ?? null);
-    if (imageSource._tag === "Direct") {
-      return (
-        <ThreadMarkdownImageView
-          uri={normalizeNativeMarkdownUrl(imageSource.uri)}
-          sourceKey={imageSource.uri}
-          format={
-            /\.svg(?:[?#]|$)/i.test(imageSource.uri) ||
-            imageSource.uri.startsWith("data:image/svg+xml")
-              ? "svg"
-              : undefined
-          }
-          unavailable={false}
-          alt={image.alt}
-          actionsSource={media?.source.actionsSource}
-          onPressPreview={onPressPreview}
-        />
-      );
-    }
     if (
       media?.kind !== "image" ||
       !("resource" in media.source) ||
@@ -3483,6 +3471,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     }
     return (
       <ThreadMarkdownImage
+        thumbnailOnly
         environmentId={media.source.environmentId}
         resource={media.source.resource}
         alt={image.alt}
@@ -3508,6 +3497,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     const actionsSource = media?.source.actionsSource;
     return viewedImage ? (
       <ThreadMarkdownImage
+        thumbnailOnly
         environmentId={props.environmentId}
         resource={viewedImage.resource}
         alt={viewedImage.alt}
