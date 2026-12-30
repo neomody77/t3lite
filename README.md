@@ -53,7 +53,7 @@ pnpm run build:macos            # builds clients/macos/dist/T3Lite.app (unsigned
 
 # Test
 pnpm run test:server
-pnpm run test:macos-helper
+pnpm run test:macos
 pnpm run test:tailcat
 pnpm run test:runtime
 pnpm run test:web

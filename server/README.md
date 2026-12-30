@@ -99,9 +99,11 @@ The authenticated unary RPC `server.clientDiagnostics` uses `orchestration:read`
 
 Each report accepts at most 100 events. The only fields are integer `atMs` relative to the sample window (0–900000), `event` (`connected`, `message`, `steer`, `promote`, `stop`, `sync`, `error`, `disconnected`) and `route` (`ws`, `wss`, `tailcat`, `rtc`, `unknown`). No message text, identifiers, error details, addresses or credentials are accepted. Reports stay in memory. CLI output goes to stdout, so protect any copies you make. The worker caps active grants at 64 and reports at 128. Manual uploads are limited to one per five seconds per connection. Diagnostic calls are limited to 24 per minute per connection and 240 per minute per worker.
 
-## Local worker upgrades (macOS and Linux)
+## Local control and worker upgrades (macOS and Linux)
 
-Use `master` instead of `server` to keep the TCP and optional Tailcat listeners open across worker replacements. The first switch from an older standalone server requires a maintenance window: wait for work to finish, stop the old service, back up the stopped base, then start `master` with the same base and listener settings. Old binaries cannot participate in the lock or hand off their sockets. Keep the launcher and each worker in separate, immutable release paths.
+`master` is the stable entry point. It holds the base lock, TCP and optional Tailcat listeners, and enforces a single database writer. `reload` replaces the control process and worker together while the master, its configuration and Web assets stay in place. Keep the launcher and releases at distinct immutable paths, including any release still referenced by the base.
+
+**First deployment.** Moving from standalone `server` or a master without the control protocol requires a maintenance window. Let work finish, stop the service, back up the stopped base, then start the new `master` with the same base and listener settings. An old master cannot gain this protocol through `reload`. On a fresh base the launcher supplies both processes. For legacy state the launcher supplies control and the recorded active binary still supplies the worker. That binary must support the worker handshake. Use the first successful `reload` to move both roles to a release that supports both protocols.
 
 ```sh
 /opt/t3lite/launcher/t3lite master --base-dir "$go_host_dir" \
@@ -113,9 +115,11 @@ Use `master` instead of `server` to keep the TCP and optional Tailcat listeners 
 /opt/t3lite/launcher/t3lite status --base-dir "$go_host_dir"
 ```
 
-Use a trusted build's SHA-256. `waiting-idle` acknowledges the request, not the upgrade. Check the same `updateId` for `committed`, `rejected`, `busy-timeout` or `rolled-back`. Active work, queues or terminals can defer replacement for up to 15 minutes. Existing WebSockets must reconnect. Requests may stall during the stopped database snapshot; do not blindly retry mutations.
+Use a trusted build's SHA-256. The new control process takes over upgrade orchestration first. It preflights the new worker while the old worker still serves requests. At `waiting-idle`, `controlVersion` can already show the new release while `active` still shows the old one. The controller retries a busy drain. Follow the same `updateId` in `status` until `committed`, `rejected` or `rolled-back`.
 
-Only one worker opens the databases at a time. A failed trial before commit restores the SQLite snapshot and previous worker; other files are not reverted. If interrupted, restart `master` on the same base for recovery. After durable commit the new worker may have accepted writes, so a crash restarts that version without rewinding data. `reload` does not replace the master, its configuration or the Web assets.
+The old worker stops before the new worker opens the databases. Compatible turn runners and terminal sessions can survive the handoff, but existing worker WebSockets must reconnect. New connections may queue and in-flight requests may fail. Check the outcome before retrying a mutation.
+
+Matching nonzero storage versions allow a handoff without a snapshot. Otherwise the master takes a SQLite snapshot after the old worker stops. A failed trial before commit returns to the previous version and restores the snapshot if taken. Other files are outside rollback. If interrupted, restart `master` on the same base. Once committed, both control and worker use the recorded release even on cold starts through the original launcher. Recovery preserves writes made after commit.
 
 ## State and offline migration
 
