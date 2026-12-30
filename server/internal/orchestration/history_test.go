@@ -12,7 +12,30 @@ import (
 	"t3lite.local/server/internal/store"
 )
 
-func seedRichBoundedThread(t *testing.T, e *Engine, threadID string, turns int) {
+func BenchmarkColdThreadSnapshot(b *testing.B) {
+	st, err := store.Open(filepath.Join(b.TempDir(), "db"))
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer st.Close()
+	seedRichBoundedThread(b, New(st), "large", 80)
+	for _, turns := range []int{4, 1} {
+		b.Run(fmt.Sprintf("turns=%d", turns), func(b *testing.B) {
+			opts := BoundedThreadOptions{MaxUserTurns: turns, MaxEncodedBytes: turns * 65536, DeferWork: true, CompactTurnItems: true, DedupeBodies: true, CompactIds: true}
+			var snapshot Object
+			for b.Loop() {
+				// Use a fresh engine so repeated opens can't hit the snapshot cache.
+				snapshot, _, err = New(st).GetThreadStreamSnapshot(b.Context(), "large", true, opts)
+				if err != nil {
+					b.Fatal(err)
+				}
+			}
+			b.ReportMetric(float64(jsonByteLength(snapshot)), "wire-B/op")
+		})
+	}
+}
+
+func seedRichBoundedThread(t testing.TB, e *Engine, threadID string, turns int) {
 	t.Helper()
 	ctx := context.Background()
 	cwd := t.TempDir()
@@ -1007,5 +1030,97 @@ func TestGetThreadHistoryPageConversationIgnoresWorkBytesInFirstPass(t *testing.
 
 	if _, err := e.GetThreadHistoryPage(ctx, threadID, ThreadHistoryOptions{Cursor: cursor, View: "bogus"}); !errors.Is(err, ErrInvalidHistoryView) {
 		t.Fatalf("expected ErrInvalidHistoryView, got %v", err)
+	}
+}
+
+func TestGetBoundedThreadNarrowNewestWindowAndBackwardPaging(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	e := New(st)
+	ctx := context.Background()
+	const threadID = "thread-narrow"
+	if _, err := e.MutateProject(ctx, Object{"type": "project.create", "commandId": "p-n", "projectId": "p-n", "workspaceRoot": t.TempDir(), "title": "P"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Dispatch(ctx, Object{"type": "thread.create", "commandId": "c-n", "threadId": threadID, "projectId": "p-n", "title": "Narrow", "modelSelection": Object{"instanceId": "codex", "model": "gpt-5.4"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Store.Update(ctx, "", Object{}, func(tx *store.Tx) (any, error) {
+		p, err := tx.Get("thread", threadID)
+		if err != nil {
+			return nil, err
+		}
+		baseTime := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+		runs, messages, turnItems, visible := []any{}, []any{}, []any{}, []any{}
+		ord := int64(10)
+		for turn := 1; turn <= 12; turn++ {
+			ts := baseTime.Add(time.Duration(turn) * time.Minute).Format(time.RFC3339Nano)
+			runID := fmt.Sprintf("run-%02d", turn)
+			nodeID := fmt.Sprintf("node-%02d", turn)
+			uID := fmt.Sprintf("u-%02d", turn)
+			aID := fmt.Sprintf("a-%02d", turn)
+			runs = append(runs, Object{"id": runID, "threadId": threadID, "ordinal": turn, "status": "completed", "rootNodeId": nodeID})
+			messages = append(messages,
+				Object{"id": uID, "threadId": threadID, "runId": runID, "nodeId": nodeID, "role": "user", "text": fmt.Sprintf("turn-%02d", turn), "createdBy": "user", "creationSource": "web", "attachments": []any{}, "streaming": false, "createdAt": ts, "updatedAt": ts},
+				Object{"id": aID, "threadId": threadID, "runId": runID, "nodeId": nodeID, "role": "assistant", "text": fmt.Sprintf("ans-%02d", turn), "createdBy": "agent", "creationSource": "provider", "attachments": []any{}, "streaming": false, "createdAt": ts, "updatedAt": ts},
+			)
+			for _, it := range []Object{
+				{"id": "item-" + uID, "ordinal": ord, "threadId": threadID, "runId": runID, "nodeId": nodeID, "status": "completed", "startedAt": ts, "completedAt": ts, "updatedAt": ts, "type": "user_message", "createdBy": "user", "creationSource": "web", "messageId": uID, "inputIntent": "turn_start", "text": fmt.Sprintf("turn-%02d", turn), "attachments": []any{}},
+				{"id": "item-" + aID, "ordinal": ord + 10, "threadId": threadID, "runId": runID, "nodeId": nodeID, "status": "completed", "startedAt": ts, "completedAt": ts, "updatedAt": ts, "type": "assistant_message", "messageId": aID, "text": fmt.Sprintf("ans-%02d", turn), "streaming": false},
+			} {
+				visible = append(visible, Object{"position": len(turnItems), "visibility": "local", "sourceThreadId": threadID, "sourceItemId": it["id"], "item": it})
+				turnItems = append(turnItems, it)
+			}
+			ord += 20
+		}
+		p["runs"], p["messages"], p["turnItems"], p["visibleTurnItems"] = runs, messages, turnItems, visible
+		return nil, tx.Put("thread", threadID, p)
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	bounded, err := e.GetBoundedThread(ctx, threadID, BoundedThreadOptions{MaxUserTurns: 4, MaxEncodedBytes: 262_144})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bounded["hasMoreHistory"] != true {
+		t.Fatalf("expected hasMoreHistory=true, got %#v", bounded["hasMoreHistory"])
+	}
+	seen := map[string]bool{}
+	userTurns := 0
+	for _, v := range Arr(Obj(bounded["projection"])["visibleTurnItems"]) {
+		it := Obj(Obj(v)["item"])
+		seen[Text(it["id"])] = true
+		if Text(it["type"]) == "user_message" {
+			userTurns++
+		}
+	}
+	if userTurns != 4 {
+		t.Fatalf("expected 4 newest user turns, got %d", userTurns)
+	}
+	if !seen["item-u-12"] || !seen["item-u-09"] || seen["item-u-08"] {
+		t.Fatalf("expected turns 9..12 in initial window, got seen=%v", seen)
+	}
+	cursor := Text(bounded["historyCursor"])
+	if cursor == "" {
+		t.Fatal("missing historyCursor")
+	}
+	page, err := e.GetThreadHistoryPage(ctx, threadID, ThreadHistoryOptions{Cursor: cursor})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page["hasMoreHistory"] != false {
+		t.Fatalf("expected remaining 8 turns to fit in one page, got hasMoreHistory=%v", page["hasMoreHistory"])
+	}
+	for _, v := range Arr(page["items"]) {
+		seen[Text(Obj(v)["sourceItemId"])] = true
+	}
+	for turn := 1; turn <= 12; turn++ {
+		if !seen[fmt.Sprintf("item-u-%02d", turn)] {
+			t.Fatalf("missing turn %02d after backward paging", turn)
+		}
 	}
 }

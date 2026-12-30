@@ -68,21 +68,39 @@ func (e *Engine) runAttempt(ctx context.Context, req RunRequest) (*store.Effect,
 	defer stop()
 	attempt := &liveAttempt{cancel: stop, ctx: child}
 	e.mu.Lock()
+	if e.handoffDraining {
+		e.mu.Unlock()
+		return nil, ErrDetachedForUpgrade
+	}
 	if err := child.Err(); err != nil {
 		e.mu.Unlock()
 		return nil, err
 	}
 	e.attempts[req.RunID] = attempt
 	e.mu.Unlock()
-	err := e.Runner(child, req, func(event RunEvent) error {
-		if child.Err() != nil {
-			return child.Err()
-		}
-		return e.recordAttemptEvent(child, req.ThreadID, req.RunID, event, attempt)
-	})
+	var err error
+	if e.RunnerBatch != nil {
+		err = e.RunnerBatch(child, req, func(events []RunEvent) error {
+			if child.Err() != nil {
+				return child.Err()
+			}
+			return e.recordAttemptEvents(child, req.ThreadID, req.RunID, events, attempt)
+		})
+	} else {
+		err = e.Runner(child, req, func(event RunEvent) error {
+			if child.Err() != nil {
+				return child.Err()
+			}
+			return e.recordAttemptEvent(child, req.ThreadID, req.RunID, event, attempt)
+		})
+	}
 	e.mu.Lock()
 	delete(e.attempts, req.RunID)
+	draining := e.handoffDraining
 	e.mu.Unlock()
+	if errors.Is(err, ErrDetachedForUpgrade) || (draining && (err != nil || child.Err() != nil)) {
+		return nil, ErrDetachedForUpgrade
+	}
 	return attempt.replacement, err
 }
 

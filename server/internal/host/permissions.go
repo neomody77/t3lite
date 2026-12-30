@@ -102,6 +102,8 @@ func (s *Server) requiredScopes(method string, p Object) []string {
 		}
 	case "server.updateSettings":
 		scopes = settingsScopes(orchestration.Obj(p["patch"]), p["providerInstanceMutation"] != nil)
+	case "server.renameThreadLabel":
+		scopes = []string{"settings:write", "orchestration:operate"}
 	case "device.simlockIdentity", "device.easAccount", "server.listTextGeneratorModels":
 		if containsReference(p) {
 			scopes = []string{"settings:write", "providers:manage"}

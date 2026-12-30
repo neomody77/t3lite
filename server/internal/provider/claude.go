@@ -81,6 +81,16 @@ func (m *Manager) runClaude(ctx context.Context, req Request, cfg instanceConfig
 	promptID := uuid.NewString()
 	var held map[string]any
 	var heldTimeout <-chan time.Time
+	var waitingForChildren bool
+	complete := func(result map[string]any) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		agents.settle()
+		settleTools(tools, nil, emit)
+		emit("turn.completed", result)
+		return nil
+	}
 	var replyWait claudeReplyWait
 	defer func() { settleTools(tools, err, emit) }()
 	announce := func(id string) {
@@ -121,6 +131,21 @@ func (m *Manager) runClaude(ctx context.Context, req Request, cfg instanceConfig
 		return err
 	}
 	for {
+		if held != nil && heldTimeout == nil {
+			switch {
+			case len(steering.pending) != 0:
+				// A hook may drop a follow-up without producing its own result.
+				heldTimeout = time.After(15 * time.Second)
+			case agents.runningBackground():
+				waitingForChildren = true
+			case waitingForChildren:
+				// Claude may automatically start a new reply on task notification.
+				// Bound only the idle gap, never a running child or a streaming reply.
+				heldTimeout = time.After(2 * time.Second)
+			default:
+				return complete(held)
+			}
+		}
 		stops := run.stops
 		if agents.written != nil || steering.written != nil {
 			stops = nil
@@ -148,20 +173,22 @@ func (m *Manager) runClaude(ctx context.Context, req Request, cfg instanceConfig
 			for id := range steering.pending {
 				steering.finish(id, ErrSteerUnconfirmed)
 			}
-			frame.data, held, heldTimeout = held, nil, nil
+			heldTimeout, waitingForChildren = nil, false
+			continue
 		case <-steering.cancelled:
 			steering.pruneCancelled()
-			if held == nil || len(steering.pending) != 0 {
-				continue
+			if len(steering.pending) == 0 {
+				heldTimeout = nil
 			}
-			frame.data, held, heldTimeout = held, nil, nil
+			continue
 		case writeErr := <-steering.written:
 			steering.wrote(writeErr)
-			if held == nil || len(steering.pending) != 0 {
-				continue
+			if writeErr != nil && len(steering.pending) == 0 {
+				heldTimeout = nil
 			}
-			frame.data, held, heldTimeout = held, nil, nil
+			continue
 		case r := <-steering.inbox():
+			heldTimeout = nil
 			steering.send(p, r, map[string]any{"type": "user", "uuid": r.id, "message": map[string]any{"role": "user", "content": r.input}, "parent_tool_use_id": nil, "session_id": nativeSession})
 			continue
 		case reply := <-run.responses:
@@ -179,6 +206,18 @@ func (m *Manager) runClaude(ctx context.Context, req Request, cfg instanceConfig
 				}
 				if replyWait.deadline != nil {
 					return replyWait.failure("stdout_closed", req.ResumeID != "")
+				}
+				if held != nil {
+					// A clean CLI exit makes any further notifications impossible.
+					select {
+					case <-p.done:
+						if p.waitErr == nil {
+							return complete(held)
+						}
+					case <-ctx.Done():
+						return ctx.Err()
+					case <-time.After(2 * time.Second):
+					}
 				}
 				return p.exitError(ctx)
 			}
@@ -243,16 +282,8 @@ func (m *Manager) runClaude(ctx context.Context, req Request, cfg instanceConfig
 			}
 			steering.finish(id, replyErr)
 		}
-		if matched {
-			held, heldTimeout = nil, nil
-		}
-		if len(steering.pending) != 0 && kind == "result" {
-			identified := str(msg["user_message_uuid"]) != "" || len(claudePromptIDs(msg)) > 0
-			if matched || (identified && msg["subtype"] == "success" && msg["is_error"] != true) {
-				// A hook may drop a follow-up without producing its own result.
-				held, heldTimeout = msg, time.After(15*time.Second)
-				continue
-			}
+		if held != nil && kind != "result" && (matched || claudeReplyStarted(msg)) {
+			held, heldTimeout, waitingForChildren = nil, nil, false
 		}
 		switch kind {
 		case "system":
@@ -394,10 +425,11 @@ func (m *Manager) runClaude(ctx context.Context, req Request, cfg instanceConfig
 				startTurn()
 				emit("text.delta", map[string]any{"delta": text})
 			}
-			agents.settle()
-			settleTools(tools, nil, emit)
-			emit("turn.completed", msg)
-			return nil
+			if held != nil && str(msg["result"]) != "" && str(msg["result"]) != str(held["result"]) {
+				// No assistant frame preceded this result-only follow-up.
+				emit("text.delta", map[string]any{"delta": str(msg["result"])})
+			}
+			held, heldTimeout, waitingForChildren = msg, nil, false
 		case "error":
 			return errors.New("Claude: " + formatProtocolError(msg))
 		case "rate_limit_event":
@@ -408,6 +440,21 @@ func (m *Manager) runClaude(ctx context.Context, req Request, cfg instanceConfig
 			}
 		}
 	}
+}
+
+func claudeReplyStarted(msg map[string]any) bool {
+	switch msg["type"] {
+	case "assistant", "thinking_tokens":
+		return true
+	case "stream_event":
+		switch obj(msg["event"])["type"] {
+		case "message_start", "content_block_start", "content_block_delta":
+			return true
+		}
+	case "control_request":
+		return str(msg["parent_tool_use_id"]) == "" && obj(msg["request"])["subtype"] == "can_use_tool"
+	}
+	return false
 }
 
 func claudePromptIDs(msg map[string]any) []any {

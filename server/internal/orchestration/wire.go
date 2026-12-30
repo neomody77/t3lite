@@ -142,7 +142,7 @@ func jsonByteLength(v any) int {
 
 func summarizeDynamicValue(value any) any {
 	var serialized string
-	if s, ok := value.(string); ok && utf16Units(s) > MaxDynamicValueBytes {
+	if s, ok := value.(string); ok && len(s) > MaxDynamicValueBytes {
 		serialized = s
 	} else {
 		raw, err := json.Marshal(value)
@@ -258,7 +258,7 @@ func readToolResultEnvelope(value any, budget *toolResultReadBudget, depth int) 
 	}
 	switch v := value.(type) {
 	case string:
-		if utf16Units(v) > budget.remainingBytes || len(v) > budget.remainingBytes {
+		if len(v) > budget.remainingBytes {
 			budget.exceeded = true
 			return toolResultEnvelope{}
 		}

@@ -4,21 +4,26 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"t3lite.local/server/internal/assets"
 	"t3lite.local/server/internal/auth"
 	"t3lite.local/server/internal/clientlogs"
 	"t3lite.local/server/internal/config"
 	"t3lite.local/server/internal/disabled"
+	"t3lite.local/server/internal/mcpbridge"
 	"t3lite.local/server/internal/orchestration"
 	"t3lite.local/server/internal/peer"
 	"t3lite.local/server/internal/plugins"
@@ -26,9 +31,11 @@ import (
 	"t3lite.local/server/internal/requests"
 	"t3lite.local/server/internal/rtc"
 	"t3lite.local/server/internal/sharing"
+	"t3lite.local/server/internal/skills"
 	"t3lite.local/server/internal/store"
 	"t3lite.local/server/internal/system"
 	"t3lite.local/server/internal/terminal"
+	"t3lite.local/server/internal/turnrunner"
 	"t3lite.local/server/internal/validation"
 	"t3lite.local/server/internal/workbench"
 	"t3lite.local/server/internal/workspace"
@@ -48,6 +55,9 @@ type Config struct {
 	BeforeActivate func() error
 	// Optional executable override for the internal orchestrator stdio MCP bridge.
 	MCPBinary string
+	// Optional executable override for detached PTY and agent turn runners.
+	RunnerBinary           string
+	DisableDetachedRunners bool
 }
 type Server struct {
 	clientLogs *clientlogs.Hub
@@ -59,8 +69,9 @@ type Server struct {
 	Engine     *orchestration.Engine
 	Providers  *provider.Manager
 	Workspace  *workspace.Service
-	Terminal   *terminal.Manager
-	Validation *validation.Validator
+	Terminal    *terminal.Manager
+	TurnRunners *turnrunner.Manager
+	Validation  *validation.Validator
 	Assets     *assets.Service
 	rtc        *rtc.Service
 	rtcWeb     *rtc.Service
@@ -69,17 +80,23 @@ type Server struct {
 	System     *system.Service
 	Peer       *peer.Service
 	Plugins    *plugins.Service
+	Skills     *skills.Service
 	Workbench  *workbench.Service
-	mcpServer       *http.Server
-	mcpURL          string
-	pluginHostURL   string
-	pluginAuditURL  string
-	pluginHostToken string
-	pluginKVmu      sync.Mutex
-	pluginCallMu    sync.Mutex
-	pluginCallEdges map[string]map[string]int
-	mcpMu           sync.Mutex
-	mcpTokens       map[string]mcpRunScope
+	panelEvents *panelEventHub
+	mcpServer        *http.Server
+	internalUnixLn   net.Listener
+	internalSockPath string
+	mcpURL           string
+	pluginHostURL    string
+	pluginAuditURL   string
+	pluginHostToken  string
+	pluginKVmu       sync.Mutex
+	pluginCallMu     sync.Mutex
+	pluginCallEdges  map[string]map[string]int
+	renameLabelMu    sync.Mutex
+	mcpMu            sync.Mutex
+	mcpTokens        map[string]mcpRunScope
+	mcpRevoked       map[string]struct{}
 	handler    http.Handler
 	ctx        context.Context
 	cancel     context.CancelFunc
@@ -98,7 +115,7 @@ func New(ctx context.Context, c Config) (*Server, error) {
 		c.Label = "t3lite"
 	}
 	ctx, cancel := context.WithCancel(ctx)
-	s := &Server{Config: c, ctx: ctx, cancel: cancel}
+	s := &Server{Config: c, ctx: ctx, cancel: cancel, panelEvents: newPanelEventHub()}
 	failed := true
 	defer func() {
 		if failed {
@@ -142,7 +159,8 @@ func New(ctx context.Context, c Config) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	s.Terminal, err = terminal.New(terminal.Config{BaseDir: c.BaseDir, ResolveProviderEnvironment: func(ctx context.Context, id string, input map[string]string) (map[string]string, bool, error) {
+	runnerBin := s.runnerBinaryPath()
+	s.Terminal, err = terminal.New(terminal.Config{BaseDir: c.BaseDir, RunnerBinary: runnerBin, ResolveProviderEnvironment: func(ctx context.Context, id string, input map[string]string) (map[string]string, bool, error) {
 		instance, _ := s.providerInstances()[id].(map[string]any)
 		return s.Providers.TerminalEnvironment(ctx, id, instance, input)
 	}})
@@ -171,6 +189,7 @@ func New(ctx context.Context, c Config) (*Server, error) {
 		Settings:           s.Settings,
 		HostEndpoint:       s.pluginHostURL,
 		AuditEndpoint:      s.pluginAuditURL,
+		InternalSocket:     s.internalSockPath,
 		HostToken:          s.pluginHostToken,
 		HostTokenForPlugin: s.pluginTokenFor,
 		MCPProxyBinary:     s.mcpBinaryPath(),
@@ -217,6 +236,10 @@ func New(ctx context.Context, c Config) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	s.Skills, err = skills.New(c.BaseDir)
+	if err != nil {
+		return nil, err
+	}
 	s.Peer, err = peer.New(peer.Config{BaseDir: c.BaseDir, EnvironmentID: c.EnvironmentID, Label: c.Label, Engine: s.Engine, Auth: s.Auth, Settings: s.Settings.Get, SubscribeSettings: s.Settings.Subscribe, Notify: s.notifyPeer})
 	if err != nil {
 		return nil, err
@@ -225,50 +248,260 @@ func New(ctx context.Context, c Config) (*Server, error) {
 	s.Engine.ClaimAttachment = s.Assets.ClaimAttachment
 	s.Engine.OnThreadRetired = s.Terminal.CloseThread
 	s.Engine.OnThreadSettled = s.Terminal.StopOnSettle
-	s.Engine.Steer = func(ctx context.Context, r orchestration.RunRequest) error {
-		req, err := s.providerRequest(r, false)
-		if err != nil {
+	if runnerBin != "" {
+		s.TurnRunners = turnrunner.NewManager(c.BaseDir, runnerBin)
+		s.Engine.DetachedRuns = true
+		s.TurnRunners.DeferDoneAck = true
+		s.TurnRunners.OnControlRegistered = s.Store.ControlRegistered
+		s.Engine.AckDone = s.TurnRunners.AckDone
+		s.Engine.AckControl = s.TurnRunners.AckControl
+		s.Engine.RespondEffect = s.TurnRunners.RespondEffect
+		s.Engine.ObserveControl = func(ctx context.Context, runID, effectID string, submitted func()) error {
+			err := s.TurnRunners.ObserveControl(ctx, runID, effectID, submitted)
+			if errors.Is(err, provider.ErrSteerNotDelivered) {
+				return fmt.Errorf("%w: %w", orchestration.ErrSteerNotDelivered, err)
+			}
 			return err
 		}
-		req.OnSteerSubmitted = r.OnSteerSubmitted
-		return s.Providers.Steer(ctx, r.RunID, req)
-	}
-	s.Engine.StopSubagent = s.Providers.StopSubagent
-	s.Engine.Responder = s.Providers.Respond
-	s.Engine.Runner = func(ctx context.Context, r orchestration.RunRequest, emit func(orchestration.RunEvent) error) error {
-		var eventErr error
-		var mu sync.Mutex
-		runCtx, cancel := context.WithCancel(ctx)
-		defer cancel()
-		token := s.mintMCPToken(mcpRunScope{
-			ThreadID:           r.ThreadID,
-			RunID:              r.RunID,
-			Cwd:                r.Cwd,
-			RuntimeMode:        r.RuntimeMode,
-			InteractionMode:    r.InteractionMode,
-			ProviderInstanceID: r.ProviderInstanceID,
-			Model:              r.Model,
-		})
-		defer s.revokeMCPToken(token)
-		r.MCPToken = token
-		req, err := s.providerRequest(r, true)
-		if err != nil {
+		s.Engine.ProbeRunner = s.TurnRunners.Probe
+		s.Engine.DetachRunnersForUpgrade = s.TurnRunners.DetachAllForUpgrade
+		s.Engine.ResumeRunnersFromUpgrade = s.TurnRunners.ResumeFromUpgrade
+		s.Engine.Steer = func(ctx context.Context, r orchestration.RunRequest) error {
+			req, err := s.providerRequest(r, false)
+			if err != nil {
+				return err
+			}
+			req.OnSteerSubmitted = r.OnSteerSubmitted
+			err = s.TurnRunners.SteerEffect(ctx, r.RunID, r.EffectID, req)
+			if errors.Is(err, provider.ErrSteerNotDelivered) {
+				return fmt.Errorf("%w: %w", orchestration.ErrSteerNotDelivered, err)
+			}
 			return err
 		}
-		err = s.Providers.Run(runCtx, req, func(e provider.Event) {
-			mu.Lock()
-			defer mu.Unlock()
-			if eventErr == nil {
-				eventErr = emit(orchestration.RunEvent{Type: e.Type, Data: e.Data})
+		s.Engine.StopSubagent = s.TurnRunners.StopSubagent
+		s.Engine.Responder = s.TurnRunners.Respond
+		s.Engine.ReattachRunnerBatch = func(ctx context.Context, r orchestration.RunRequest, afterSeq int64, emit func([]orchestration.RunEvent) error) error {
+			var eventErr error
+			var mu sync.Mutex
+			runCtx, cancel := context.WithCancel(ctx)
+			defer cancel()
+			err := s.TurnRunners.ReattachAndRunBatch(runCtx, r.RunID, afterSeq, func(batch []turnrunner.SequencedEvent) error {
+				mu.Lock()
+				defer mu.Unlock()
+				if eventErr != nil {
+					return eventErr
+				}
+				events := make([]orchestration.RunEvent, len(batch))
+				for i, item := range batch {
+					if item.Event.Type == "turn.completed" {
+						s.persistInstructionsHashFromRun(r)
+					}
+					events[i] = orchestration.RunEvent{Seq: item.Seq, Type: item.Event.Type, Data: item.Event.Data}
+				}
+				eventErr = emit(events)
 				if eventErr != nil {
 					cancel()
 				}
+				return eventErr
+			})
+			if errors.Is(err, turnrunner.ErrDetachedForUpgrade) {
+				return orchestration.ErrDetachedForUpgrade
 			}
-		})
-		if eventErr != nil {
-			return eventErr
+			if eventErr != nil {
+				return eventErr
+			}
+			return err
 		}
-		return err
+		s.Engine.ReattachRunner = func(ctx context.Context, r orchestration.RunRequest, afterSeq int64, emit func(orchestration.RunEvent) error) error {
+			var eventErr error
+			var mu sync.Mutex
+			runCtx, cancel := context.WithCancel(ctx)
+			defer cancel()
+			err := s.TurnRunners.ReattachAndRun(runCtx, r.RunID, afterSeq, func(seq int64, e provider.Event) error {
+				mu.Lock()
+				defer mu.Unlock()
+				if eventErr != nil {
+					return eventErr
+				}
+				if e.Type == "turn.completed" {
+					s.persistInstructionsHashFromRun(r)
+				}
+				eventErr = emit(orchestration.RunEvent{Seq: seq, Type: e.Type, Data: e.Data})
+				if eventErr != nil {
+					cancel()
+				}
+				return eventErr
+			})
+			if errors.Is(err, turnrunner.ErrDetachedForUpgrade) {
+				return orchestration.ErrDetachedForUpgrade
+			}
+			if eventErr != nil {
+				return eventErr
+			}
+			return err
+		}
+		s.Engine.RunnerBatch = func(ctx context.Context, r orchestration.RunRequest, emit func([]orchestration.RunEvent) error) error {
+			var eventErr error
+			var mu sync.Mutex
+			runCtx, cancel := context.WithCancel(ctx)
+			defer cancel()
+			token := s.mintMCPToken(mcpRunScope{
+				ThreadID:           r.ThreadID,
+				RunID:              r.RunID,
+				Cwd:                r.Cwd,
+				RuntimeMode:        r.RuntimeMode,
+				InteractionMode:    r.InteractionMode,
+				ProviderInstanceID: r.ProviderInstanceID,
+				Model:              r.Model,
+			})
+			r.MCPToken = token
+			req, err := s.providerRequest(r, true)
+			if err != nil {
+				s.revokeMCPToken(token)
+				return err
+			}
+			req.LastInstructionsHash = s.loadInstructionsHash(r.ProviderInstanceID, r.ThreadID)
+			sentHash := ""
+			if strings.TrimSpace(req.HostInstructions) != "" {
+				sentHash = provider.InstructionsHash(req.HostInstructions)
+				if r.FreshContext || r.Fork != nil {
+					req.LastInstructionsHash = ""
+				}
+			}
+			err = s.TurnRunners.StartAndRunBatch(runCtx, turnrunner.FromProviderRequest(req), func(batch []turnrunner.SequencedEvent) error {
+				mu.Lock()
+				defer mu.Unlock()
+				if eventErr != nil {
+					return eventErr
+				}
+				events := make([]orchestration.RunEvent, len(batch))
+				for i, item := range batch {
+					if item.Event.Type == "turn.completed" && sentHash != "" {
+						s.saveInstructionsHash(r.ProviderInstanceID, r.ThreadID, sentHash)
+					}
+					events[i] = orchestration.RunEvent{Seq: item.Seq, Type: item.Event.Type, Data: item.Event.Data}
+				}
+				eventErr = emit(events)
+				if eventErr != nil {
+					cancel()
+				}
+				return eventErr
+			})
+			if !errors.Is(err, turnrunner.ErrDetachedForUpgrade) {
+				s.revokeMCPToken(token)
+			}
+			if errors.Is(err, turnrunner.ErrDetachedForUpgrade) {
+				return orchestration.ErrDetachedForUpgrade
+			}
+			if eventErr != nil {
+				return eventErr
+			}
+			return err
+		}
+		s.Engine.Runner = func(ctx context.Context, r orchestration.RunRequest, emit func(orchestration.RunEvent) error) error {
+			var eventErr error
+			var mu sync.Mutex
+			runCtx, cancel := context.WithCancel(ctx)
+			defer cancel()
+			token := s.mintMCPToken(mcpRunScope{
+				ThreadID:           r.ThreadID,
+				RunID:              r.RunID,
+				Cwd:                r.Cwd,
+				RuntimeMode:        r.RuntimeMode,
+				InteractionMode:    r.InteractionMode,
+				ProviderInstanceID: r.ProviderInstanceID,
+				Model:              r.Model,
+			})
+			r.MCPToken = token
+			req, err := s.providerRequest(r, true)
+			if err != nil {
+				s.revokeMCPToken(token)
+				return err
+			}
+			req.LastInstructionsHash = s.loadInstructionsHash(r.ProviderInstanceID, r.ThreadID)
+			sentHash := ""
+			if strings.TrimSpace(req.HostInstructions) != "" {
+				sentHash = provider.InstructionsHash(req.HostInstructions)
+				if r.FreshContext || r.Fork != nil {
+					req.LastInstructionsHash = ""
+				}
+			}
+			err = s.TurnRunners.StartAndRun(runCtx, turnrunner.FromProviderRequest(req), func(seq int64, e provider.Event) error {
+				mu.Lock()
+				defer mu.Unlock()
+				if eventErr != nil {
+					return eventErr
+				}
+				if e.Type == "turn.completed" && sentHash != "" {
+					s.saveInstructionsHash(r.ProviderInstanceID, r.ThreadID, sentHash)
+				}
+				eventErr = emit(orchestration.RunEvent{Seq: seq, Type: e.Type, Data: e.Data})
+				if eventErr != nil {
+					cancel()
+				}
+				return eventErr
+			})
+			if !errors.Is(err, turnrunner.ErrDetachedForUpgrade) {
+				s.revokeMCPToken(token)
+			}
+			if errors.Is(err, turnrunner.ErrDetachedForUpgrade) {
+				return orchestration.ErrDetachedForUpgrade
+			}
+			if eventErr != nil {
+				return eventErr
+			}
+			return err
+		}
+	} else {
+		s.Engine.Steer = func(ctx context.Context, r orchestration.RunRequest) error {
+			req, err := s.providerRequest(r, false)
+			if err != nil {
+				return err
+			}
+			req.OnSteerSubmitted = r.OnSteerSubmitted
+			err = s.Providers.Steer(ctx, r.RunID, req)
+			if errors.Is(err, provider.ErrSteerNotDelivered) {
+				return fmt.Errorf("%w: %w", orchestration.ErrSteerNotDelivered, err)
+			}
+			return err
+		}
+		s.Engine.StopSubagent = s.Providers.StopSubagent
+		s.Engine.Responder = s.Providers.Respond
+		s.Engine.Runner = func(ctx context.Context, r orchestration.RunRequest, emit func(orchestration.RunEvent) error) error {
+			var eventErr error
+			var mu sync.Mutex
+			runCtx, cancel := context.WithCancel(ctx)
+			defer cancel()
+			token := s.mintMCPToken(mcpRunScope{
+				ThreadID:           r.ThreadID,
+				RunID:              r.RunID,
+				Cwd:                r.Cwd,
+				RuntimeMode:        r.RuntimeMode,
+				InteractionMode:    r.InteractionMode,
+				ProviderInstanceID: r.ProviderInstanceID,
+				Model:              r.Model,
+			})
+			defer s.revokeMCPToken(token)
+			r.MCPToken = token
+			req, err := s.providerRequest(r, true)
+			if err != nil {
+				return err
+			}
+			err = s.Providers.Run(runCtx, req, func(e provider.Event) {
+				mu.Lock()
+				defer mu.Unlock()
+				if eventErr == nil {
+					eventErr = emit(orchestration.RunEvent{Type: e.Type, Data: e.Data})
+					if eventErr != nil {
+						cancel()
+					}
+				}
+			})
+			if eventErr != nil {
+				return eventErr
+			}
+			return err
+		}
 	}
 	mux := http.NewServeMux()
 	s.Auth.Register(mux)
@@ -294,7 +527,7 @@ func New(ctx context.Context, c Config) (*Server, error) {
 	mux.HandleFunc("GET /ws", s.webSocket)
 	s.protect(mux, "GET /api/projects", "orchestration:read", func(w http.ResponseWriter, r *http.Request) {
 		v, err := s.Engine.Projects(r.Context())
-		s.answer(w, v, err, "projects_snapshot_failed")
+		s.answerReq(w, r, v, err, "projects_snapshot_failed")
 	})
 	s.protect(mux, "POST /api/projects/mutate", "orchestration:operate", func(w http.ResponseWriter, r *http.Request) {
 		p, err := readObject(w, r)
@@ -323,9 +556,27 @@ func New(ctx context.Context, c Config) (*Server, error) {
 			return nil, err
 		}
 	}
+	if err = s.startInternalUnixSocket(); err != nil {
+		return nil, err
+	}
+	if err = s.Terminal.Recover(); err != nil {
+		return nil, err
+	}
 	if err = s.Engine.Start(ctx); err != nil {
 		return nil, err
 	}
+	go func() {
+		ticker := time.NewTicker(30 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-s.ctx.Done():
+				return
+			case <-ticker.C:
+				_, _ = s.Store.PruneEvents(s.ctx, 4096, 200)
+			}
+		}
+	}()
 	s.clientLogs = clientlogs.Start(c.BaseDir, c.EnvironmentID)
 	failed = false
 	return s, nil
@@ -338,7 +589,24 @@ func (s *Server) TailcatHandler() http.Handler {
 	return nativeDebugHandler(auth.TailcatTransportHandler(s.handler))
 }
 func (s *Server) Close() error {
+	return s.close(false)
+}
+
+func (s *Server) CloseForUpgrade() error {
+	return s.close(true)
+}
+
+func (s *Server) close(forUpgrade bool) error {
+	if forUpgrade {
+		if s.TurnRunners != nil {
+			s.TurnRunners.DetachAllForUpgrade()
+		}
+		if s.Engine != nil {
+			s.Engine.MarkHandoffDraining()
+		}
+	}
 	s.cancel()
+	s.closeInternalUnixSocket(!forUpgrade)
 	s.clientLogs.Close()
 	if s.rtcWeb != nil {
 		s.rtcWeb.Close()
@@ -361,11 +629,18 @@ func (s *Server) Close() error {
 	if s.Peer != nil {
 		_ = s.Peer.Close()
 	}
+	if !forUpgrade && s.TurnRunners != nil {
+		s.TurnRunners.StopAll()
+	}
 	if s.Providers != nil {
 		_ = s.Providers.Close()
 	}
 	if s.Terminal != nil {
-		_ = s.Terminal.Close()
+		if forUpgrade {
+			_ = s.Terminal.CloseForUpgrade()
+		} else {
+			_ = s.Terminal.Close()
+		}
 	}
 	if s.Engine != nil {
 		s.Engine.Wait()
@@ -377,6 +652,57 @@ func (s *Server) Close() error {
 		return s.Store.Close()
 	}
 	return nil
+}
+
+func (s *Server) runnerBinaryPath() string {
+	if s.Config.DisableDetachedRunners {
+		return ""
+	}
+	if s.Config.RunnerBinary != "" {
+		return s.Config.RunnerBinary
+	}
+	exe, err := os.Executable()
+	if err != nil || exe == "" {
+		return ""
+	}
+	if strings.HasSuffix(exe, ".test") {
+		return ""
+	}
+	return exe
+}
+
+func (s *Server) loadInstructionsHash(instanceID, threadID string) string {
+	if s.Store == nil || instanceID == "" || threadID == "" {
+		return ""
+	}
+	key := instanceID + "\x00" + threadID
+	var hash string
+	_ = s.Store.View(s.ctx, func(tx *store.Tx) error {
+		obj, err := tx.Get("thread_instructions_hash", key)
+		if err == nil {
+			hash = orchestration.Text(obj["hash"])
+		}
+		return nil
+	})
+	return hash
+}
+
+func (s *Server) saveInstructionsHash(instanceID, threadID, hash string) {
+	if s.Store == nil || instanceID == "" || threadID == "" || hash == "" {
+		return
+	}
+	key := instanceID + "\x00" + threadID
+	_, _ = s.Store.Update(context.WithoutCancel(s.ctx), "", nil, func(tx *store.Tx) (any, error) {
+		return nil, tx.Put("thread_instructions_hash", key, Object{"hash": hash})
+	})
+}
+
+func (s *Server) persistInstructionsHashFromRun(r orchestration.RunRequest) {
+	if s.Store == nil || r.ProviderInstanceID == "" || r.ThreadID == "" {
+		return
+	}
+	// When a turn re-attaches after worker swap, its instructions hash is persisted
+	// on start by the original worker if needed; no-op when empty.
 }
 func (s *Server) providerRequest(r orchestration.RunRequest, forTurn bool) (provider.Request, error) {
 	resolved := make([]any, 0, len(r.Attachments))
@@ -399,17 +725,74 @@ func (s *Server) providerRequest(r orchestration.RunRequest, forTurn bool) (prov
 	}
 	req := provider.Request{RunID: r.RunID, ThreadID: r.ThreadID, Cwd: r.Cwd, Prompt: r.Prompt, ProviderInstanceID: r.ProviderInstanceID, Model: r.Model, RuntimeMode: r.RuntimeMode, InteractionMode: r.InteractionMode, ResumeID: r.ResumeID, FreshContext: r.FreshContext, Options: r.Options, Instance: r.Instance, Attachments: resolved, Context: r.Context}
 	if forTurn {
-		if srv, ok := s.orchestratorMCPServer(r.MCPToken); ok {
-			req.MCPServers = append(req.MCPServers, srv)
+		extraEnv := map[string]string{
+			"T3LITE_BASE_DIR":  s.Config.BaseDir,
+			"T3LITE_THREAD_ID": r.ThreadID,
+			"T3LITE_RUN_ID":    r.RunID,
+		}
+		if bin := s.mcpBinaryPath(); bin != "" {
+			extraEnv["T3LITE_BIN"] = bin
+		}
+		if s.internalSockPath != "" {
+			extraEnv["T3LITE_INTERNAL_SOCKET"] = s.internalSockPath
+		}
+		if s.pluginHostURL != "" {
+			extraEnv["T3LITE_HOST_ENDPOINT"] = s.pluginHostURL
+		}
+		var availableSkills []provider.AvailableSkillEntry
+		if r.MCPToken != "" && (s.mcpURL != "" || s.internalSockPath != "") {
+			extraEnv[mcpbridge.EnvOrchestratorToken] = r.MCPToken
+			if s.internalSockPath != "" {
+				extraEnv[mcpbridge.EnvOrchestratorSocket] = s.internalSockPath
+			}
+			if s.mcpURL != "" {
+				extraEnv[mcpbridge.EnvOrchestratorEndpoint] = s.mcpURL
+			}
+			if bin := s.mcpBinaryPath(); bin != "" {
+				if skillPath, err := s.ensurePanelSkillFile(); err == nil {
+					availableSkills = append(availableSkills, provider.AvailableSkillEntry{
+						ID:       "t3lite-panel",
+						Name:     "Sidebar panel",
+						Summary:  "Open a directory or file in this thread's right sidebar (live-updating file explorer) via \"$T3LITE_BIN\" panel open <path>.",
+						FilePath: skillPath,
+					})
+				}
+			}
+		}
+		if s.orchestratorUsesMCP() {
+			if srv, ok := s.orchestratorMCPServer(r.MCPToken); ok {
+				req.MCPServers = append(req.MCPServers, srv)
+			}
+		} else if bin := s.mcpBinaryPath(); bin != "" && r.MCPToken != "" && (s.mcpURL != "" || s.internalSockPath != "") {
+			if skillPath, err := s.ensureOrchestratorSkillFile(); err == nil {
+				availableSkills = append(availableSkills, provider.AvailableSkillEntry{
+					ID:       "t3lite-tasks",
+					Name:     "Subagent tasks",
+					Summary:  "Delegate async child subagent threads (completion wakes this thread automatically) via \"$T3LITE_BIN\" task CLI.",
+					FilePath: skillPath,
+				})
+			}
 		}
 		if s.Plugins != nil {
-			specs := s.Plugins.MCPServers(s.ctx, plugins.MCPCallMeta{
+			meta := plugins.MCPCallMeta{
 				ThreadID:           r.ThreadID,
 				RunID:              r.RunID,
 				Cwd:                r.Cwd,
 				ProviderInstanceID: r.ProviderInstanceID,
 				Model:              r.Model,
-			})
+			}
+			for _, sk := range s.Plugins.SkillEntries(s.ctx, meta) {
+				for k, v := range sk.Env {
+					extraEnv[k] = v
+				}
+				availableSkills = append(availableSkills, provider.AvailableSkillEntry{
+					ID:       sk.ID,
+					Name:     sk.Name,
+					Summary:  sk.Summary,
+					FilePath: sk.SkillFilePath,
+				})
+			}
+			specs := s.Plugins.MCPServers(s.ctx, meta)
 			if len(specs) > 0 {
 				for _, spec := range specs {
 					req.MCPServers = append(req.MCPServers, provider.MCPServer{
@@ -425,6 +808,19 @@ func (s *Server) providerRequest(r orchestration.RunRequest, forTurn bool) (prov
 				}
 			}
 		}
+		req.ExtraEnv = extraEnv
+		var activeSkills []provider.SkillInstruction
+		if s.Skills != nil {
+			for _, sk := range s.Skills.ActiveForTurn(r.ThreadID, r.Prompt) {
+				activeSkills = append(activeSkills, provider.SkillInstruction{
+					ID:          sk.ID,
+					Name:        sk.Name,
+					Description: sk.Description,
+					FilePath:    sk.FilePath,
+					Content:     sk.Content,
+				})
+			}
+		}
 		req.HostInstructions = provider.BuildHostInstructions(provider.HostInstructionsInput{
 			HostLabel:       s.Config.Label,
 			Driver:          orchestration.Text(r.Instance["driver"]),
@@ -432,6 +828,8 @@ func (s *Server) providerRequest(r orchestration.RunRequest, forTurn bool) (prov
 			InteractionMode: r.InteractionMode,
 			Cwd:             r.Cwd,
 			MCPServers:      req.MCPServers,
+			AvailableSkills: availableSkills,
+			ActiveSkills:    activeSkills,
 		})
 	}
 	if r.Fork != nil {
@@ -469,13 +867,16 @@ func (s *Server) serverConfig(ctx context.Context) (Object, error) {
 	} else {
 		pluginList = []plugins.Summary{}
 	}
-	return Object{"environment": s.Descriptor(), "auth": s.Auth.Descriptor(), "cwd": s.Config.Cwd, "hostname": hostname, "keybindingsConfigPath": s.System.KeybindingsConfigPath(), "keybindings": bindings["keybindings"], "issues": bindings["issues"], "providers": providers, "availableEditors": []any{}, "observability": Object{"logsDirectoryPath": filepath.Join(s.Config.BaseDir, "userdata", "logs"), "localTracingEnabled": false, "otlpTracesEnabled": false, "otlpMetricsEnabled": false, "otlpLogsEnabled": false}, "settings": s.Settings.Public(), "plugins": pluginList, "serverTime": orchestration.Now(), "shellResumeCompletionMarker": true, "threadResumeCompletionMarker": true, "threadSnapshotPagination": true}, nil
+	var skillList []skills.Summary
+	if s.Skills != nil {
+		skillList = s.Skills.List()
+	} else {
+		skillList = []skills.Summary{}
+	}
+	return Object{"environment": s.Descriptor(), "auth": s.Auth.Descriptor(), "cwd": s.Config.Cwd, "hostname": hostname, "keybindingsConfigPath": s.System.KeybindingsConfigPath(), "keybindings": bindings["keybindings"], "issues": bindings["issues"], "providers": providers, "availableEditors": []any{}, "observability": Object{"logsDirectoryPath": filepath.Join(s.Config.BaseDir, "userdata", "logs"), "localTracingEnabled": false, "otlpTracesEnabled": false, "otlpMetricsEnabled": false, "otlpLogsEnabled": false}, "settings": s.Settings.Public(), "plugins": pluginList, "skills": skillList, "serverTime": orchestration.Now(), "shellResumeCompletionMarker": true, "threadResumeCompletionMarker": true, "threadSnapshotPagination": true}, nil
 }
 func jsonResponse(w http.ResponseWriter, status int, value any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Cache-Control", "no-store")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(value)
+	writeJSONResponse(w, nil, status, value)
 }
 func readObject(w http.ResponseWriter, r *http.Request) (Object, error) {
 	r.Body = http.MaxBytesReader(w, r.Body, 16<<20)
@@ -498,8 +899,11 @@ func (s *Server) httpError(w http.ResponseWriter, status int, code, reason strin
 	jsonResponse(w, status, Object{"_tag": tags[status], "code": code, "reason": reason, "traceId": orchestration.ID()})
 }
 func (s *Server) answer(w http.ResponseWriter, value any, err error, reason string) {
+	s.answerReq(w, nil, value, err, reason)
+}
+func (s *Server) answerReq(w http.ResponseWriter, r *http.Request, value any, err error, reason string) {
 	if err == nil {
-		jsonResponse(w, 200, value)
+		writeJSONResponse(w, r, 200, value)
 		return
 	}
 	var ae *auth.Error
@@ -539,20 +943,24 @@ func (s *Server) httpShell(w http.ResponseWriter, r *http.Request) {
 	} else {
 		v, err = s.Engine.Shell(r.Context())
 	}
-	s.answer(w, v, err, "orchestration_snapshot_failed")
+	s.answerReq(w, r, v, err, "orchestration_snapshot_failed")
 }
 func (s *Server) httpThread(w http.ResponseWriter, r *http.Request) {
 	id, view := r.PathValue("threadId"), r.PathValue("view")
 	q := r.URL.Query()
 	switch view {
 	case "bounded":
+		maxUserTurns, _ := strconv.Atoi(q.Get("maxUserTurns"))
+		maxBytes, _ := strconv.Atoi(q.Get("maxBytes"))
 		v, err := s.Engine.GetBoundedThread(r.Context(), id, orchestration.BoundedThreadOptions{
 			DeferWork:        q.Get("deferWork") == "1",
 			CompactTurnItems: q.Get("compactTurnItems") == "1",
 			DedupeBodies:     q.Get("dedupeBodies") == "1",
 			CompactIds:       q.Get("compactIds") == "1",
+			MaxUserTurns:     maxUserTurns,
+			MaxEncodedBytes:  maxBytes,
 		})
-		s.answer(w, v, err, "orchestration_thread_snapshot_failed")
+		s.answerReq(w, r, v, err, "orchestration_thread_snapshot_failed")
 		return
 	case "history":
 		cursor := q.Get("cursor")
@@ -575,12 +983,12 @@ func (s *Server) httpThread(w http.ResponseWriter, r *http.Request) {
 			s.httpError(w, 400, "invalid_request", "invalid_command")
 			return
 		}
-		s.answer(w, v, err, "orchestration_thread_history_failed")
+		s.answerReq(w, r, v, err, "orchestration_thread_history_failed")
 		return
 	}
 	v, err := s.Engine.GetThread(r.Context(), id)
 	if err != nil {
-		s.answer(w, nil, err, "orchestration_thread_snapshot_failed")
+		s.answerReq(w, r, nil, err, "orchestration_thread_snapshot_failed")
 		return
 	}
 	p := orchestration.Obj(v["projection"])
@@ -593,7 +1001,7 @@ func (s *Server) httpThread(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	jsonResponse(w, 200, v)
+	writeJSONResponse(w, r, 200, v)
 }
 func (s *Server) static(w http.ResponseWriter, r *http.Request) {
 	if s.Config.WebRoot == "" {
@@ -606,13 +1014,19 @@ func (s *Server) static(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer root.Close()
-	rel := strings.TrimPrefix(r.URL.Path, "/")
+	rel := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
 	if rel == "" {
 		rel = "index.html"
 	}
+	isEntry := rel == "index.html" || rel == "t3lite-assets-sw.js"
 	f, err := root.Open(rel)
 	if err != nil {
+		if strings.HasPrefix(rel, "assets/") {
+			http.NotFound(w, r)
+			return
+		}
 		f, err = root.Open("index.html")
+		isEntry = true
 	}
 	if err != nil {
 		http.NotFound(w, r)
@@ -625,6 +1039,14 @@ func (s *Server) static(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	switch {
+	case isEntry:
+		w.Header().Set("Cache-Control", "no-store")
+	case strings.HasPrefix(rel, "assets/"):
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	default:
+		w.Header().Set("Cache-Control", "public, no-cache")
+	}
 	http.ServeContent(staticWriter{w}, r, stat.Name(), stat.ModTime(), f)
 }
 func (s *Server) cors(next http.Handler) http.Handler {
@@ -672,6 +1094,11 @@ func (s *Server) unary(ctx context.Context, method string, p Object) (any, error
 			return value, err
 		}
 	}
+	if s.Skills != nil {
+		if value, handled, err := s.Skills.Dispatch(ctx, method, p); handled {
+			return value, err
+		}
+	}
 	if assets.HasMethod(method) {
 		return s.Assets.Dispatch(ctx, method, p)
 	}
@@ -703,6 +1130,8 @@ func (s *Server) unary(ctx context.Context, method string, p Object) (any, error
 	case "server.updateSettings":
 		mutation, _ := p["providerInstanceMutation"].(map[string]any)
 		return s.Settings.Update(orchestration.Obj(p["patch"]), mutation)
+	case "server.renameThreadLabel":
+		return s.renameThreadLabel(ctx, p)
 	case "server.refreshProviders":
 		v, err := s.Providers.RefreshProviders(usageContext(ctx), s.providerInstances(), p)
 		return Object{"providers": v}, err
@@ -744,14 +1173,7 @@ func (s *Server) unary(ctx context.Context, method string, p Object) (any, error
 		}
 		return v, nil
 	case "orchestration.getThreadTitles":
-		out := Object{}
-		for _, id := range orchestration.Arr(p["threadIds"]) {
-			v, err := s.Engine.GetThread(ctx, orchestration.Text(id))
-			if err == nil {
-				out[orchestration.Text(id)] = orchestration.Obj(orchestration.Obj(v["projection"])["thread"])["title"]
-			}
-		}
-		return out, nil
+		return s.Engine.ThreadTitles(ctx, orchestration.Arr(p["threadIds"]))
 	case "orchestration.getTurnItem":
 		v, err := s.Engine.GetThread(ctx, orchestration.Text(p["threadId"]))
 		if err != nil {
@@ -766,4 +1188,41 @@ func (s *Server) unary(ctx context.Context, method string, p Object) (any, error
 	default:
 		return nil, &UnsupportedRPCError{Method: method}
 	}
+}
+
+func (s *Server) renameThreadLabel(ctx context.Context, p Object) (Object, error) {
+	oldTag, err := orchestration.ValidateThreadTag(orchestration.Text(p["oldTag"]))
+	if err != nil {
+		return nil, err
+	}
+	newTag, err := orchestration.ValidateThreadTag(orchestration.Text(p["newTag"]))
+	if err != nil {
+		return nil, err
+	}
+	if oldTag == newTag {
+		return nil, errors.New("new label must differ from old label")
+	}
+	s.renameLabelMu.Lock()
+	defer s.renameLabelMu.Unlock()
+	currentSettings := s.Settings.Get()
+	if config.HasTagInSlice(currentSettings["folderThreadTags"], newTag) ||
+		config.HasTagInSlice(currentSettings["hiddenThreadTags"], newTag) {
+		return nil, fmt.Errorf("label %q already exists", newTag)
+	}
+	settingsHasOld := config.HasTagInSlice(currentSettings["folderThreadTags"], oldTag) ||
+		config.HasTagInSlice(currentSettings["hiddenThreadTags"], oldTag)
+	renamedCount, err := s.Engine.RenameThreadLabel(ctx, oldTag, newTag, settingsHasOld)
+	if err != nil {
+		return nil, err
+	}
+	updatedSettings, err := s.Settings.RenameThreadLabel(oldTag, newTag)
+	if err != nil {
+		return nil, err
+	}
+	return Object{
+		"oldTag":             oldTag,
+		"newTag":             newTag,
+		"renamedThreadCount": renamedCount,
+		"settings":           updatedSettings,
+	}, nil
 }

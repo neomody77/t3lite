@@ -201,6 +201,32 @@ func (m *Manager) resolve(id string, instance map[string]any) (instanceConfig, e
 	}
 	return instanceConfig{driver: driver, binary: binary, home: home, args: args, env: environ, enabled: enabled, raw: raw}, nil
 }
+func mergeEnv(base []string, extra map[string]string) []string {
+	merged := make(map[string]string, len(base)+len(extra))
+	for _, entry := range base {
+		k, v, ok := strings.Cut(entry, "=")
+		if ok && k != "" {
+			merged[k] = v
+		}
+	}
+	for k, v := range extra {
+		if k == "" || strings.ContainsAny(k, "=\x00") || strings.ContainsRune(v, 0) {
+			continue
+		}
+		merged[k] = v
+	}
+	keys := make([]string, 0, len(merged))
+	for k := range merged {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	out := make([]string, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, k+"="+merged[k])
+	}
+	return out
+}
+
 func ambientSecret(k string) bool {
 	for _, prefix := range []string{"ANTHROPIC_", "OPENAI_", "AZURE_OPENAI_", "CODEX_API_", "CLAUDE_CODE_OAUTH_TOKEN", "DEEPSEEK_API_", "QWEN_API_", "GEMINI_API_", "GOOGLE_API_KEY", "AWS_ACCESS_KEY", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_BEARER_TOKEN", "XAI_API_KEY", "KIRO_API_KEY", "CURSOR_API_KEY", "META_API_KEY"} {
 		if strings.HasPrefix(k, prefix) {

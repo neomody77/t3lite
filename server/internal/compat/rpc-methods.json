@@ -83,6 +83,10 @@
     "kind": "unary",
     "stream": false
   },
+  "filesystem.watchDirectory": {
+    "kind": "stream",
+    "stream": true
+  },
   "git.preparePullRequestThread": {
     "kind": "unary",
     "stream": false
@@ -803,6 +807,10 @@
     "kind": "unary",
     "stream": false
   },
+  "server.renameThreadLabel": {
+    "kind": "unary",
+    "stream": false
+  },
   "server.reportClientActivity": {
     "kind": "unary",
     "stream": false
@@ -855,6 +863,46 @@
     "kind": "unary",
     "stream": false
   },
+  "skills.get": {
+    "kind": "unary",
+    "stream": false
+  },
+  "skills.getThread": {
+    "kind": "unary",
+    "stream": false
+  },
+  "skills.install": {
+    "kind": "unary",
+    "stream": false
+  },
+  "skills.list": {
+    "kind": "unary",
+    "stream": false
+  },
+  "skills.refresh": {
+    "kind": "unary",
+    "stream": false
+  },
+  "skills.remove": {
+    "kind": "unary",
+    "stream": false
+  },
+  "skills.scanLocal": {
+    "kind": "unary",
+    "stream": false
+  },
+  "skills.setDefaultEnabled": {
+    "kind": "unary",
+    "stream": false
+  },
+  "skills.setThread": {
+    "kind": "unary",
+    "stream": false
+  },
+  "skills.updateContent": {
+    "kind": "unary",
+    "stream": false
+  },
   "sourceControl.appAccess": {
     "kind": "unary",
     "stream": false
@@ -900,6 +948,10 @@
     "stream": true
   },
   "subscribeDiscoveredLocalServers": {
+    "kind": "stream",
+    "stream": true
+  },
+  "subscribePanelEvents": {
     "kind": "stream",
     "stream": true
   },

@@ -140,6 +140,7 @@ func pluginBootstrapScript(pluginID, pageID string) string {
   var contextListeners = [];
   var headerActionListeners = [];
   var routeListeners = [];
+  var backListeners = [];
   var applyTheme = function(theme) {
     if (!theme || typeof theme !== "object") return;
     var root = document.documentElement;
@@ -188,6 +189,8 @@ func pluginBootstrapScript(pluginID, pageID string) string {
       var nextRoute = msg.route || { path: "", params: {} };
       if (context) context.route = nextRoute;
       routeListeners.forEach(function(fn) { try { fn(nextRoute); } catch (_) {} });
+    } else if (msg.type === "back") {
+      backListeners.forEach(function(fn) { try { fn(); } catch (_) {} });
     }
   };
   window.addEventListener("message", function(event) {
@@ -239,14 +242,40 @@ func pluginBootstrapScript(pluginID, pageID string) string {
       if (context && context.route) { try { fn(context.route); } catch (_) {} }
       return function() { routeListeners = routeListeners.filter(function(f) { return f !== fn; }); };
     },
+    onBack: function(fn) {
+      if (typeof fn !== "function") return function() {};
+      backListeners.push(fn);
+      return function() { backListeners = backListeners.filter(function(f) { return f !== fn; }); };
+    },
     host: {
       startThread: function(payload) { return request("hostAction", { action: "startThread", payload: payload || {} }); },
       openThread: function(payload) { return request("hostAction", { action: "openThread", payload: payload || {} }); },
+      addProject: function(payload) { return request("hostAction", { action: "addProject", payload: payload || {} }); },
+      openPlugin: function(payload) { return request("hostAction", { action: "openPlugin", payload: payload || {} }); },
+      setDashboard: function(payload) { return request("hostAction", { action: "setDashboard", payload: payload || {} }); },
+      listWorkingSessions: function(payload) { return request("hostAction", { action: "listWorkingSessions", payload: payload || {} }); },
       notify: function(payload) { return request("hostAction", { action: "notify", payload: payload || {} }); },
       setHeader: function(payload) { return request("hostAction", { action: "setHeader", payload: payload || {} }); },
-      setRoute: function(payload) { return request("hostAction", { action: "setRoute", payload: payload || {} }); }
+      setRoute: function(payload) { return request("hostAction", { action: "setRoute", payload: payload || {} }); },
+      setBackState: function(payload) { return request("hostAction", { action: "setBackState", payload: payload || {} }); },
+      openExternal: function(url) { return request("hostAction", { action: "openExternal", payload: typeof url === "string" ? { url: url } : (url || {}) }); },
+      saveFile: function(payload) { return request("hostAction", { action: "saveFile", payload: payload || {} }); }
     }
   };
+  document.addEventListener("click", function(event) {
+    if (event.defaultPrevented) return;
+    var target = event.target;
+    if (!target || typeof target.closest !== "function") return;
+    var anchor = target.closest("a[href]");
+    if (!anchor) return;
+    var rawHref = (anchor.getAttribute("href") || "").trim();
+    if (!rawHref || rawHref.charAt(0) === "#") return;
+    if (!/^(?:https?|mailto):/i.test(rawHref)) return;
+    var href = anchor.href || rawHref;
+    if (!/^(?:https?|mailto):/i.test(href)) return;
+    event.preventDefault();
+    window.t3Plugin.host.openExternal(href);
+  });
   post({ __t3Plugin: 1, type: "ready", pluginId: pluginId, pageId: pageId });
 })();
 </script>`, pluginID, pageID)

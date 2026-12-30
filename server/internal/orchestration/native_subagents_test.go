@@ -14,11 +14,11 @@ func TestNativeChildrenStopOnlyAddressedChild(t *testing.T) {
 	finish := make(chan struct{})
 	e, root := fixtureEngine(t, func(ctx context.Context, req RunRequest, emit func(RunEvent) error) error {
 		for _, ev := range []RunEvent{
-			{"turn.started", Object{"nativeTurnId": "turn"}},
-			{"subagent.started", Object{"id": "private-first", "driver": "claudeAgent", "prompt": "first task", "title": "one", "background": true}},
-			{"subagent.started", Object{"id": "private-second", "driver": "claudeAgent", "title": "two"}},
-			{"subagent.progress", Object{"id": "private-first", "progress": "Read", "canStop": true}},
-			{"subagent.progress", Object{"id": "private-first", "progress": "Bash"}},
+			{Type: "turn.started", Data: Object{"nativeTurnId": "turn"}},
+			{Type: "subagent.started", Data: Object{"id": "private-first", "driver": "claudeAgent", "prompt": "first task", "title": "one", "background": true}},
+			{Type: "subagent.started", Data: Object{"id": "private-second", "driver": "claudeAgent", "title": "two"}},
+			{Type: "subagent.progress", Data: Object{"id": "private-first", "progress": "Read", "canStop": true}},
+			{Type: "subagent.progress", Data: Object{"id": "private-first", "progress": "Bash"}},
 		} {
 			if err := emit(ev); err != nil {
 				return err
@@ -30,11 +30,11 @@ func TestNativeChildrenStopOnlyAddressedChild(t *testing.T) {
 			return ctx.Err()
 		}
 		for _, ev := range []RunEvent{
-			{"subagent.completed", Object{"id": "private-first", "status": "cancelled"}},
-			{"subagent.progress", Object{"id": "private-first", "progress": "must not reopen"}},
-			{"subagent.completed", Object{"id": "private-second", "status": "completed", "result": "second result"}},
-			{"subagent.completed", Object{"id": "private-second", "status": "failed"}},
-			{"text.delta", Object{"delta": "parent result"}},
+			{Type: "subagent.completed", Data: Object{"id": "private-first", "status": "cancelled"}},
+			{Type: "subagent.progress", Data: Object{"id": "private-first", "progress": "must not reopen"}},
+			{Type: "subagent.completed", Data: Object{"id": "private-second", "status": "completed", "result": "second result"}},
+			{Type: "subagent.completed", Data: Object{"id": "private-second", "status": "failed"}},
+			{Type: "text.delta", Data: Object{"delta": "parent result"}},
 		} {
 			if err := emit(ev); err != nil {
 				return err
@@ -116,7 +116,7 @@ func TestNativeChildrenStopOnlyAddressedChild(t *testing.T) {
 func TestOrphanChildInterruptedAndUnconfirmedStop(t *testing.T) {
 	finish := make(chan struct{})
 	e, root := fixtureEngine(t, func(ctx context.Context, _ RunRequest, emit func(RunEvent) error) error {
-		if err := emit(RunEvent{"subagent.started", Object{"driver": "claudeAgent", "id": "child", "canStop": true}}); err != nil {
+		if err := emit(RunEvent{Type: "subagent.started", Data: Object{"driver": "claudeAgent", "id": "child", "canStop": true}}); err != nil {
 			return err
 		}
 		select {
@@ -153,9 +153,9 @@ func TestOrphanChildInterruptedAndUnconfirmedStop(t *testing.T) {
 func TestAntigravityNativeSubagentAcceptedAndNotStoppable(t *testing.T) {
 	e, root := fixtureEngine(t, func(ctx context.Context, _ RunRequest, emit func(RunEvent) error) error {
 		for _, ev := range []RunEvent{
-			{"subagent.started", Object{"driver": "antigravity", "id": "ag-child", "title": "Researcher", "prompt": "Check ACP", "canStop": true, "background": true}},
-			{"subagent.progress", Object{"driver": "antigravity", "id": "ag-child", "progress": "Reading files"}},
-			{"subagent.completed", Object{"driver": "antigravity", "id": "ag-child", "status": "completed", "result": "All clear"}},
+			{Type: "subagent.started", Data: Object{"driver": "antigravity", "id": "ag-child", "title": "Researcher", "prompt": "Check ACP", "canStop": true, "background": true}},
+			{Type: "subagent.progress", Data: Object{"driver": "antigravity", "id": "ag-child", "progress": "Reading files"}},
+			{Type: "subagent.completed", Data: Object{"driver": "antigravity", "id": "ag-child", "status": "completed", "result": "All clear"}},
 		} {
 			if err := emit(ev); err != nil {
 				return err

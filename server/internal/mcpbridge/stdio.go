@@ -13,12 +13,15 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"t3lite.local/server/internal/runtimeipc"
 )
 
 const InternalMCPFlag = "--internal-orchestrator-mcp"
 
 const (
 	EnvEndpoint = "T3LITE_MCP_ENDPOINT"
+	EnvSocket   = "T3LITE_MCP_SOCKET"
 	EnvToken    = "T3LITE_MCP_TOKEN"
 )
 
@@ -107,11 +110,20 @@ func ToolDefinitions() []map[string]any {
 
 func ServeStdio(ctx context.Context, in io.Reader, out io.Writer) error {
 	endpoint := strings.TrimSpace(os.Getenv(EnvEndpoint))
+	sockPath := strings.TrimSpace(os.Getenv(EnvSocket))
 	token := strings.TrimSpace(os.Getenv(EnvToken))
-	return ServeStdioWithEndpoint(ctx, in, out, endpoint, token)
+	return serveStdio(ctx, in, out, endpoint, sockPath, token)
 }
 
 func ServeStdioWithEndpoint(ctx context.Context, in io.Reader, out io.Writer, endpoint, token string) error {
+	return serveStdio(ctx, in, out, endpoint, "", token)
+}
+
+func ServeStdioWithSocket(ctx context.Context, in io.Reader, out io.Writer, sockPath, token string) error {
+	return serveStdio(ctx, in, out, "", sockPath, token)
+}
+
+func serveStdio(ctx context.Context, in io.Reader, out io.Writer, endpoint, sockPath, token string) error {
 	client := &http.Client{Timeout: 60 * time.Second}
 	var writeMu sync.Mutex
 	write := func(resp rpcResponse) error {
@@ -127,7 +139,7 @@ func ServeStdioWithEndpoint(ctx context.Context, in io.Reader, out io.Writer, en
 	}
 
 	callHost := func(tool string, args json.RawMessage) (map[string]any, error) {
-		if endpoint == "" || token == "" {
+		if (endpoint == "" && sockPath == "") || token == "" {
 			return nil, errors.New("orchestrator MCP endpoint or token is not configured")
 		}
 		if len(args) == 0 {
@@ -140,13 +152,18 @@ func ServeStdioWithEndpoint(ctx context.Context, in io.Reader, out io.Writer, en
 		if err != nil {
 			return nil, err
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
-		if err != nil {
-			return nil, err
+		var resp *http.Response
+		if sockPath != "" {
+			resp, err = runtimeipc.PostUnixWithRetry(ctx, sockPath, "/internal/mcp/v1/call", token, nil, payload, 6*time.Second)
+		} else {
+			req, reqErr := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
+			if reqErr != nil {
+				return nil, reqErr
+			}
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Authorization", "Bearer "+token)
+			resp, err = client.Do(req)
 		}
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Authorization", "Bearer "+token)
-		resp, err := client.Do(req)
 		if err != nil {
 			return nil, err
 		}

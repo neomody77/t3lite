@@ -36,9 +36,11 @@ type Request struct {
 	Instance     map[string]any
 	ResumeID     string
 	FreshContext     bool
-	Fork             *ForkSource `json:"-"`
-	MCPServers       []MCPServer `json:"-"`
-	HostInstructions string      `json:"-"`
+	Fork                 *ForkSource `json:"-"`
+	MCPServers           []MCPServer `json:"-"`
+	HostInstructions     string            `json:"-"`
+	LastInstructionsHash string            `json:"-"`
+	ExtraEnv             map[string]string `json:"-"`
 	// OnSteerSubmitted runs in Steer after admission to the ordered writer.
 	// Delivery is confirmed separately by the return value of Steer.
 	OnSteerSubmitted func() `json:"-"`
@@ -108,6 +110,9 @@ func (m *Manager) Run(ctx context.Context, req Request, emit func(Event)) (err e
 	cfg, err := m.resolve(req.ProviderInstanceID, req.Instance)
 	if err != nil {
 		return err
+	}
+	if len(req.ExtraEnv) > 0 {
+		cfg.env = mergeEnv(cfg.env, req.ExtraEnv)
 	}
 	if !cfg.enabled {
 		return fmt.Errorf("provider %s is disabled", req.ProviderInstanceID)

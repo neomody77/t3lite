@@ -23,15 +23,15 @@ func TestDelegatedTaskAsyncLifecycleAndAutoWake(t *testing.T) {
 			case <-ctx.Done():
 				return ctx.Err()
 			}
-			_ = emit(RunEvent{"text.delta", Object{"delta": "Child finished cleanly"}})
+			_ = emit(RunEvent{Type: "text.delta", Data: Object{"delta": "Child finished cleanly"}})
 			return nil
 		}
 		if strings.Contains(req.Prompt, "Subagent task") {
 			wakeReceived <- req.Prompt
-			_ = emit(RunEvent{"text.delta", Object{"delta": "Parent acknowledged wake"}})
+			_ = emit(RunEvent{Type: "text.delta", Data: Object{"delta": "Parent acknowledged wake"}})
 			return nil
 		}
-		_ = emit(RunEvent{"text.delta", Object{"delta": "Delegating work"}})
+		_ = emit(RunEvent{Type: "text.delta", Data: Object{"delta": "Delegating work"}})
 		return nil
 	})
 	ctx, cancel := context.WithTimeout(root, 10*time.Second)

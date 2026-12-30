@@ -48,18 +48,20 @@ func (h *webHandler) runRPC(direct context.Context, session *auth.Session, c net
 	defer c.Close()
 	stop := context.AfterFunc(direct, func() { c.Close() })
 	defer stop()
-	if !h.verifyAuth(c, session, token, "rpc", time.Now().Add(5*time.Second)) || direct.Err() != nil {
+	ok, compression := h.verifyRPCAuth(c, session, token, time.Now().Add(5*time.Second))
+	if !ok || direct.Err() != nil {
 		return
 	}
-	h.rpc(direct, session, &rpcStream{Conn: c, reader: bufio.NewReader(c), direct: direct, handler: h, gate: gate})
+	h.rpc(direct, session, &rpcStream{Conn: c, reader: bufio.NewReader(c), direct: direct, handler: h, gate: gate, compressGzip: compression == "gzip"})
 }
 
 type rpcStream struct {
-	gate *directGate
+	gate         *directGate
 	net.Conn
-	reader  *bufio.Reader
-	direct  context.Context
-	handler *webHandler
+	reader       *bufio.Reader
+	direct       context.Context
+	handler      *webHandler
+	compressGzip bool
 }
 
 func (c *rpcStream) ConnectionPath() string { return c.gate.path(c.direct) }
@@ -68,7 +70,11 @@ func (c *rpcStream) Ready() error {
 	if err := c.direct.Err(); err != nil {
 		return err
 	}
-	return c.handler.ready(c.Conn)
+	comp := ""
+	if c.compressGzip {
+		comp = "gzip"
+	}
+	return c.handler.readyWithCompression(c.Conn, comp)
 }
 func (c *rpcStream) CloseNow() error { return c.Close() }
 func (c *rpcStream) ReadMessage(ctx context.Context) ([]byte, error) {
@@ -79,18 +85,15 @@ func (c *rpcStream) ReadMessage(ctx context.Context) ([]byte, error) {
 	if err := c.SetReadDeadline(time.Now().Add(30 * time.Second)); err != nil {
 		return nil, err
 	}
-	m, err := readFrame(c.reader, MaxRPCMessage+1)
+	data, err := readRPCFrame(c.reader, c.compressGzip, MaxRPCMessage+1)
 	if err != nil {
 		return nil, err
-	}
-	if !m.IsString {
-		return nil, errFrame
 	}
 	if err = ctx.Err(); err != nil {
 		return nil, err
 	}
 	c.gate.pacer.interactive()
-	return m.Data, c.SetReadDeadline(time.Time{})
+	return data, c.SetReadDeadline(time.Time{})
 }
 func (c *rpcStream) WriteMessage(ctx context.Context, data []byte) error {
 	if err := ctx.Err(); err != nil {
@@ -100,7 +103,7 @@ func (c *rpcStream) WriteMessage(ctx context.Context, data []byte) error {
 	err := c.SetWriteDeadline(deadline)
 	if err == nil {
 		c.gate.pacer.interactive()
-		err = writeLimitedFrame(c.Conn, data, true, MaxRPCMessage+1)
+		err = writeRPCFrame(c.Conn, data, c.compressGzip, MaxRPCMessage+1)
 	}
 	if err != nil {
 		c.Close()

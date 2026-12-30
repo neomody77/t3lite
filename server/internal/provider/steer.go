@@ -15,6 +15,9 @@ import (
 // ErrSteerUnconfirmed means delivery may already have occurred. Never replay it automatically.
 var ErrSteerUnconfirmed = errors.New("provider steering delivery unconfirmed")
 
+// ErrSteerNotDelivered means zero bytes were written to the provider CLI, so an auto follow-up may safely queue a new turn.
+var ErrSteerNotDelivered = errors.New("provider steering not delivered")
+
 type steering struct {
 	ctx                      context.Context
 	thread, instance, driver string
@@ -41,7 +44,7 @@ func (m *Manager) Steer(ctx context.Context, runID string, req Request) error {
 	run := m.runs[runID]
 	m.mu.Unlock()
 	if run == nil {
-		return errors.New("unknown provider run")
+		return fmt.Errorf("%w: unknown provider run", ErrSteerNotDelivered)
 	}
 	s := &run.steering
 	if req.RunID != "" && req.RunID != runID || req.ThreadID != "" && req.ThreadID != s.thread || req.ProviderInstanceID != "" && req.ProviderInstanceID != s.instance {
@@ -51,7 +54,7 @@ func (m *Manager) Steer(ctx context.Context, runID string, req Request) error {
 		return fmt.Errorf("this %s session cannot steer this input", s.driver)
 	}
 	if !s.ready.Load() {
-		return errors.New("provider turn is not ready for steering")
+		return fmt.Errorf("%w: provider turn is not ready for steering", ErrSteerNotDelivered)
 	}
 	if strings.TrimSpace(req.Prompt) == "" && req.Context == nil && len(req.Attachments) == 0 {
 		return errors.New("empty provider steer")
@@ -97,15 +100,15 @@ func (m *Manager) Steer(ctx context.Context, runID string, req Request) error {
 	}
 	select {
 	case <-dispatch.Done():
-		return dispatch.Err()
+		return fmt.Errorf("%w: %w", ErrSteerNotDelivered, dispatch.Err())
 	case <-s.ctx.Done():
-		return s.ctx.Err()
+		return fmt.Errorf("%w: %w", ErrSteerNotDelivered, s.ctx.Err())
 	case s.requests <- r:
 	}
 	// The receiving loop always decides admission synchronously, even when
 	// cancellation races the handoff. Never call host code on the stream loop.
 	if err := <-r.submitted; err != nil {
-		return err
+		return fmt.Errorf("%w: %w", ErrSteerNotDelivered, err)
 	}
 	if req.OnSteerSubmitted != nil {
 		req.OnSteerSubmitted()

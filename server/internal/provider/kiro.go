@@ -73,7 +73,7 @@ func kiroACPFlavor() acpFlavor {
 					}
 				}
 			}
-			if model := modelID(req.Model); model != "" && model != s.setup.CurrentModelID {
+			if model := modelID(req.Model); model != "" && (s.resumed || model != s.setup.CurrentModelID) {
 				if err := s.setModel(model); err != nil {
 					return err
 				}

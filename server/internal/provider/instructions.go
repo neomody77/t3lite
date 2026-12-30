@@ -7,6 +7,21 @@ import (
 	"strings"
 )
 
+type SkillInstruction struct {
+	ID          string
+	Name        string
+	Description string
+	FilePath    string
+	Content     string
+}
+
+type AvailableSkillEntry struct {
+	ID       string
+	Name     string
+	Summary  string
+	FilePath string
+}
+
 type HostInstructionsInput struct {
 	HostLabel       string
 	Driver          string
@@ -14,6 +29,8 @@ type HostInstructionsInput struct {
 	InteractionMode string
 	Cwd             string
 	MCPServers      []MCPServer
+	AvailableSkills []AvailableSkillEntry
+	ActiveSkills    []SkillInstruction
 }
 
 // BuildHostInstructions builds concise, plugin-agnostic runtime guidance so
@@ -48,6 +65,34 @@ func BuildHostInstructions(in HostInstructionsInput) string {
 	}
 	runtimeLines = append(runtimeLines, "Formatting: link cited or produced files by absolute path, and embed images, video, or audio using Markdown image syntax with absolute file paths.")
 	sections = append(sections, strings.Join(runtimeLines, "\n"))
+
+	if len(in.AvailableSkills) > 0 {
+		var availLines []string
+		availLines = append(availLines,
+			"## Available T3Lite skills",
+			"Read a skill's SKILL.md on demand before calling its CLI; skip unused skills to keep context lean.",
+		)
+		for _, sk := range in.AvailableSkills {
+			id := strings.TrimSpace(sk.ID)
+			name := strings.TrimSpace(sk.Name)
+			if name == "" {
+				name = id
+			}
+			if name == "" || strings.TrimSpace(sk.FilePath) == "" {
+				continue
+			}
+			line := fmt.Sprintf("- **%s**", name)
+			if id != "" {
+				line += fmt.Sprintf(" (`%s`)", id)
+			}
+			if summary := strings.TrimSpace(sk.Summary); summary != "" {
+				line += ": " + summary
+			}
+			line += fmt.Sprintf(" Guide: `%s`", strings.TrimSpace(sk.FilePath))
+			availLines = append(availLines, line)
+		}
+		sections = append(sections, strings.Join(availLines, "\n"))
+	}
 
 	if len(in.MCPServers) > 0 {
 		var pluginLines []string
@@ -91,6 +136,36 @@ func BuildHostInstructions(in HostInstructionsInput) string {
 		}, "\n"))
 	}
 
+	if len(in.ActiveSkills) > 0 {
+		var skillLines []string
+		skillLines = append(skillLines,
+			"## Active skills",
+			"The following T3Lite skills are enabled for this session. Follow their instructions when relevant.",
+		)
+		for _, sk := range in.ActiveSkills {
+			name := strings.TrimSpace(sk.Name)
+			id := strings.TrimSpace(sk.ID)
+			if name == "" {
+				name = id
+			}
+			if name == "" {
+				continue
+			}
+			heading := fmt.Sprintf("### %s", name)
+			if id != "" {
+				heading = fmt.Sprintf("### %s (`%s`)", name, id)
+			}
+			skillLines = append(skillLines, heading)
+			if path := strings.TrimSpace(sk.FilePath); path != "" {
+				skillLines = append(skillLines, fmt.Sprintf("Managed file: `%s`", path))
+			}
+			if body := strings.TrimSpace(sk.Content); body != "" {
+				skillLines = append(skillLines, body)
+			}
+		}
+		sections = append(sections, strings.Join(skillLines, "\n\n"))
+	}
+
 	boundary := "Built-in capabilities in this session are limited to the provider's own workspace, file, and shell tools plus the enabled plugins and MCP servers listed above. Do not assume T3Lite desktop-only tools such as `preview_*`, `device_*`, `delegate_task`, or built-in Git RPC tools exist unless they actually appear in your tool list."
 	if hasOrchestrator {
 		boundary = "Built-in capabilities in this session are limited to the provider's own workspace, file, and shell tools plus the enabled plugins and MCP servers listed above. Do not assume T3Lite desktop-only tools such as `preview_*`, `device_*`, or built-in Git RPC tools exist unless they actually appear in your tool list."
@@ -114,4 +189,8 @@ func wrapACPInstructions(prompt, instructions string) string {
 func instructionsHash(instructions string) string {
 	sum := sha256.Sum256([]byte(strings.TrimSpace(instructions)))
 	return hex.EncodeToString(sum[:])
+}
+
+func InstructionsHash(instructions string) string {
+	return instructionsHash(instructions)
 }

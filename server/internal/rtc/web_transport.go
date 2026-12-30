@@ -3,6 +3,8 @@
 package rtc
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/subtle"
 	"encoding/binary"
@@ -23,7 +25,18 @@ import (
 	"tailscale.com/wgengine/filter"
 )
 
-const maxFrame = 65536
+const (
+	maxFrame         = 65536
+	rpcGzipFrameType = byte(3)
+	rpcGzipMinBytes  = 1024
+)
+
+var rpcGzipPool = sync.Pool{
+	New: func() any {
+		w, _ := gzip.NewWriterLevel(io.Discard, gzip.BestSpeed)
+		return w
+	},
+}
 
 var errFrame = errors.New("invalid RTC frame")
 
@@ -129,6 +142,69 @@ func writeLimitedFrame(w io.Writer, data []byte, text bool, limit int) error {
 	}
 	return err
 }
+func writeRPCFrame(w io.Writer, data []byte, compressGzip bool, limit int) error {
+	if compressGzip && len(data) >= rpcGzipMinBytes && utf8.Valid(data) {
+		var buf bytes.Buffer
+		gz := rpcGzipPool.Get().(*gzip.Writer)
+		gz.Reset(&buf)
+		_, wErr := gz.Write(data)
+		cErr := gz.Close()
+		rpcGzipPool.Put(gz)
+		if wErr == nil && cErr == nil && buf.Len() > 0 && buf.Len() < len(data) && buf.Len() < limit {
+			compressed := buf.Bytes()
+			b := make([]byte, 5+len(compressed))
+			binary.BigEndian.PutUint32(b, uint32(1+len(compressed)))
+			b[4] = rpcGzipFrameType
+			copy(b[5:], compressed)
+			n, err := w.Write(b)
+			if err == nil && n != len(b) {
+				return io.ErrShortWrite
+			}
+			return err
+		}
+	}
+	return writeLimitedFrame(w, data, true, limit)
+}
+func readRPCFrame(r io.Reader, allowGzip bool, limit uint32) ([]byte, error) {
+	var header [5]byte
+	if _, err := io.ReadFull(r, header[:4]); err != nil {
+		return nil, err
+	}
+	n := binary.BigEndian.Uint32(header[:4])
+	if n < 2 || n > limit {
+		return nil, errFrame
+	}
+	if _, err := io.ReadFull(r, header[4:]); err != nil {
+		return nil, err
+	}
+	payload := make([]byte, n-1)
+	if _, err := io.ReadFull(r, payload); err != nil {
+		return nil, err
+	}
+	switch header[4] {
+	case 1:
+		if !utf8.Valid(payload) {
+			return nil, errFrame
+		}
+		return payload, nil
+	case rpcGzipFrameType:
+		if !allowGzip {
+			return nil, errFrame
+		}
+		gz, err := gzip.NewReader(bytes.NewReader(payload))
+		if err != nil {
+			return nil, errFrame
+		}
+		out, readErr := io.ReadAll(io.LimitReader(gz, int64(limit)))
+		closeErr := gz.Close()
+		if readErr != nil || closeErr != nil || len(out) >= int(limit) || !utf8.Valid(out) {
+			return nil, errFrame
+		}
+		return out, nil
+	default:
+		return nil, errFrame
+	}
+}
 
 type webAuth struct {
 	Type        string `json:"type"`
@@ -138,7 +214,37 @@ type webAuth struct {
 	Environment string `json:"environmentId"`
 }
 
+func (h *webHandler) verifyRPCAuth(c net.Conn, session *auth.Session, token string, until time.Time) (bool, string) {
+	if c.SetDeadline(until) != nil {
+		return false, ""
+	}
+	m, err := readFrame(c, 4097)
+	if err != nil || !m.IsString {
+		return false, ""
+	}
+	var rpc struct {
+		webAuth
+		Protocol    int    `json:"orchestrationProtocol"`
+		Compression string `json:"compression,omitempty"`
+	}
+	if json.Unmarshal(m.Data, &rpc, json.RejectUnknownMembers(true)) != nil || rpc.Protocol != 2 {
+		return false, ""
+	}
+	if rpc.Compression != "" && rpc.Compression != "gzip" {
+		return false, ""
+	}
+	a := rpc.webAuth
+	if !(a.Type == "auth" && a.Version == 1 && a.Role == "rpc" && a.Environment == h.env && subtle.ConstantTimeCompare([]byte(a.Token), []byte(token)) == 1 && h.owner(session)) {
+		return false, ""
+	}
+	return true, rpc.Compression
+}
+
 func (h *webHandler) verifyAuth(c net.Conn, session *auth.Session, token, role string, until time.Time) bool {
+	if role == "rpc" {
+		ok, _ := h.verifyRPCAuth(c, session, token, until)
+		return ok
+	}
 	if c.SetDeadline(until) != nil {
 		return false
 	}
@@ -147,16 +253,7 @@ func (h *webHandler) verifyAuth(c net.Conn, session *auth.Session, token, role s
 		return false
 	}
 	var a webAuth
-	if role == "rpc" {
-		var rpc struct {
-			webAuth
-			Protocol int `json:"orchestrationProtocol"`
-		}
-		if json.Unmarshal(m.Data, &rpc, json.RejectUnknownMembers(true)) != nil || rpc.Protocol != 2 {
-			return false
-		}
-		a = rpc.webAuth
-	} else if json.Unmarshal(m.Data, &a, json.RejectUnknownMembers(true)) != nil {
+	if json.Unmarshal(m.Data, &a, json.RejectUnknownMembers(true)) != nil {
 		return false
 	}
 	return a.Type == "auth" && a.Version == 1 && a.Role == role && a.Environment == h.env && subtle.ConstantTimeCompare([]byte(a.Token), []byte(token)) == 1 && h.owner(session)
@@ -166,8 +263,12 @@ func (h *webHandler) authenticate(c net.Conn, session *auth.Session, token, role
 	return h.verifyAuth(c, session, token, role, until) && h.ready(c) == nil
 }
 
-func (h *webHandler) ready(c net.Conn) error {
-	ready, err := json.Marshal(map[string]any{"type": "ready", "version": 1, "environmentId": h.env})
+func (h *webHandler) readyWithCompression(c net.Conn, compression string) error {
+	payload := map[string]any{"type": "ready", "version": 1, "environmentId": h.env}
+	if compression != "" {
+		payload["compression"] = compression
+	}
+	ready, err := json.Marshal(payload)
 	if err != nil {
 		return err
 	}
@@ -175,6 +276,10 @@ func (h *webHandler) ready(c net.Conn) error {
 		return err
 	}
 	return c.SetDeadline(time.Time{})
+}
+
+func (h *webHandler) ready(c net.Conn) error {
+	return h.readyWithCompression(c, "")
 }
 
 func (h *webHandler) serve(l *lease, session *auth.Session, srv *webServer, token string, limitedRetries bool) {

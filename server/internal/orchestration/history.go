@@ -2,10 +2,12 @@ package orchestration
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"regexp"
+	"strings"
 
 	"t3lite.local/server/internal/store"
 )
@@ -38,6 +40,9 @@ type HistoryPagePolicy struct {
 	MaxItems        int
 	MaxTurnItems    int
 	MaxEncodedBytes int
+	initialWindow   bool
+	snapshotRows    int
+	pinned          string
 }
 
 var defaultHistoryPagePolicy = HistoryPagePolicy{
@@ -54,6 +59,9 @@ type HistoryCursorPayload struct {
 	Si        string `json:"si"`
 	P         int    `json:"p"`
 	Inclusive bool   `json:"inclusive,omitempty"`
+	Pinned    string `json:"pinned,omitempty"`
+	Hashed    bool   `json:"hashed,omitempty"`
+	Rows      int    `json:"rows,omitempty"`
 }
 
 type BoundedThreadOptions struct {
@@ -61,6 +69,19 @@ type BoundedThreadOptions struct {
 	CompactTurnItems bool
 	DedupeBodies     bool
 	CompactIds       bool
+	MaxUserTurns     int
+	MaxEncodedBytes  int
+}
+
+func (opts BoundedThreadOptions) PagePolicy() HistoryPagePolicy {
+	policy := defaultHistoryPagePolicy
+	if opts.MaxUserTurns > 0 {
+		policy.MaxUserTurns = min(max(opts.MaxUserTurns, 1), DefaultMaxUserTurns)
+	}
+	if opts.MaxEncodedBytes > 0 {
+		policy.MaxEncodedBytes = min(max(opts.MaxEncodedBytes, 32*1024), MaxEncodedBytes)
+	}
+	return policy
 }
 
 type ThreadHistoryOptions struct {
@@ -89,9 +110,24 @@ func EncodeHistoryCursor(snapshotSequence int64, sourceThreadID, sourceItemID st
 		P:         position,
 		Inclusive: inclusive,
 	}
+	return encodeHistoryPayload(payload)
+}
+
+const groupedHistoryVersion = 2
+
+func cursorKey(id string) string {
+	sum := sha256.Sum256([]byte(id))
+	return base64.RawURLEncoding.EncodeToString(sum[:])
+}
+
+func encodeHistoryPayload(payload HistoryCursorPayload) (string, error) {
 	raw, err := json.Marshal(payload)
 	if err != nil {
 		return "", err
+	}
+	if payload.V == groupedHistoryVersion && !payload.Hashed && base64.RawURLEncoding.EncodedLen(len(raw)) > MaxCursorLength {
+		payload.St, payload.Si, payload.Hashed = cursorKey(payload.St), cursorKey(payload.Si), true
+		return encodeHistoryPayload(payload)
 	}
 	return base64.RawURLEncoding.EncodeToString(raw), nil
 }
@@ -113,7 +149,7 @@ func DecodeHistoryCursor(cursor string) (HistoryCursorPayload, error) {
 	st, okSt := raw["st"].(string)
 	si, okSi := raw["si"].(string)
 	p, okP := safeInteger(raw["p"])
-	if !okV || v != 1 || !okSeq || seq < 0 || !okSt || st == "" || !okSi || si == "" || !okP || p < 0 {
+	if !okV || (v != 1 && v != groupedHistoryVersion) || !okSeq || seq < 0 || !okSt || st == "" || !okSi || si == "" || !okP || p < 0 {
 		return HistoryCursorPayload{}, ErrInvalidHistoryCursor
 	}
 	var inclusive bool
@@ -124,13 +160,31 @@ func DecodeHistoryCursor(cursor string) (HistoryCursorPayload, error) {
 		}
 		inclusive = b
 	}
+	var pinned string
+	var hashed bool
+	var rows int64
+	if v == groupedHistoryVersion {
+		var valid bool
+		rows, valid = safeInteger(raw["rows"])
+		if !valid || rows < 1 || int64(int(rows)) != rows {
+			return HistoryCursorPayload{}, ErrInvalidHistoryCursor
+		}
+		pinned = Text(raw["pinned"])
+		hashed = raw["hashed"] == true
+		if pinned != "" && len(pinned) != base64.RawURLEncoding.EncodedLen(sha256.Size) {
+			return HistoryCursorPayload{}, ErrInvalidHistoryCursor
+		}
+	}
 	return HistoryCursorPayload{
-		V:         1,
+		V:         int(v),
 		Seq:       seq,
 		St:        st,
 		Si:        si,
 		P:         int(p),
 		Inclusive: inclusive,
+		Pinned:    pinned,
+		Hashed:    hashed,
+		Rows:      int(rows),
 	}, nil
 }
 
@@ -181,6 +235,40 @@ func isFoldableWorkEntry(entry timelineEntry) bool {
 	return isDeferrableWorkItem(item)
 }
 
+func matchesInlineWorkToken(s string, quotedViewed bool) bool {
+	if s == "" {
+		return false
+	}
+	lower := strings.ToLower(s)
+	if strings.Contains(lower, "htmlrender") || strings.Contains(lower, "t3mcpapp") || strings.Contains(lower, "sentmessage") {
+		return true
+	}
+	if quotedViewed {
+		return strings.Contains(lower, `"viewedimagepath"`)
+	}
+	return strings.Contains(lower, "viewedimagepath")
+}
+
+func hasInlineWorkOutputValue(v any) bool {
+	switch x := v.(type) {
+	case map[string]any:
+		for k, val := range x {
+			if matchesInlineWorkToken(k, false) || hasInlineWorkOutputValue(val) {
+				return true
+			}
+		}
+	case []any:
+		for _, elem := range x {
+			if hasInlineWorkOutputValue(elem) {
+				return true
+			}
+		}
+	case string:
+		return matchesInlineWorkToken(x, true)
+	}
+	return false
+}
+
 func isInlineWorkOutputItem(item Object) bool {
 	if Text(item["type"]) != "dynamic_tool" {
 		return false
@@ -191,10 +279,7 @@ func isInlineWorkOutputItem(item Object) bool {
 	if tn, ok := item["toolName"].(string); ok && inlineToolNameRe.MatchString(tn) {
 		return true
 	}
-	if raw, err := json.Marshal(item); err == nil {
-		return inlineWorkOutputRe.Match(raw)
-	}
-	return false
+	return hasInlineWorkOutputValue(item)
 }
 
 func buildTimelineEntries(rawProjection, wireProjection Object) []timelineEntry {
@@ -265,6 +350,71 @@ func buildTimelineEntries(rawProjection, wireProjection Object) []timelineEntry 
 		}
 	}
 	return entries
+}
+
+// Queued inputs can precede the previous answer, and queue order may change.
+// Move only overlapping prompts. Output and work retain their persisted order.
+func groupOverlappingTurns(entries []timelineEntry, threadID string) []timelineEntry {
+	starts := map[string]int{}
+	firstOutput := map[string]int{}
+	lastOutput := map[int]int{}
+	for i, entry := range entries {
+		if !isLocalRow(threadID, entry.row) {
+			continue
+		}
+		item := Obj(entry.row["item"])
+		id := Text(item["runId"])
+		if id == "" {
+			continue
+		}
+		if start, ok := starts[id]; ok {
+			lastOutput[start] = i
+			if _, found := firstOutput[id]; !found {
+				firstOutput[id] = i
+			}
+		} else if isThreadHistoryTurnStart(item) {
+			starts[id] = i
+		}
+	}
+	var before map[int][]timelineEntry
+	end := -1
+	for i, entry := range entries {
+		id := Text(Obj(entry.row["item"])["runId"])
+		if start, ok := starts[id]; !ok || start != i {
+			continue
+		}
+		if i > end {
+			end = lastOutput[i]
+			if firstOutput[id] <= i+1 {
+				continue
+			}
+		}
+		if before == nil {
+			before = make(map[int][]timelineEntry)
+		}
+		target, answered := firstOutput[id]
+		if !answered {
+			target = end + 1
+		}
+		before[target] = append(before[target], entry)
+		entries[i].row = nil
+		end = max(end, lastOutput[i])
+	}
+	if before == nil {
+		return entries
+	}
+	out := make([]timelineEntry, 0, len(entries))
+	for i, entry := range entries {
+		out = append(out, before[i]...)
+		if entry.row != nil {
+			out = append(out, entry)
+		}
+	}
+	out = append(out, before[len(entries)]...)
+	for i := range out {
+		out[i].canonicalPosition = i
+	}
+	return out
 }
 
 func itemOrdinalOrPosition(row Object) int {
@@ -406,7 +556,11 @@ func threadHistoryTurnStarts(entries []timelineEntry) []bool {
 
 func findCursorEndIndex(entries []timelineEntry, cursor HistoryCursorPayload) int {
 	for i, entry := range entries {
-		if Text(entry.row["sourceThreadId"]) == cursor.St && Text(entry.row["sourceItemId"]) == cursor.Si {
+		st, si := Text(entry.row["sourceThreadId"]), Text(entry.row["sourceItemId"])
+		if cursor.Hashed {
+			st, si = cursorKey(st), cursorKey(si)
+		}
+		if st == cursor.St && si == cursor.Si {
 			if cursor.Inclusive {
 				return i + 1
 			}
@@ -525,13 +679,21 @@ func selectOlderTimelinePage(
 		if rowBytesFn != nil {
 			rb = rowBytesFn(entry.row)
 		}
+		if policy.initialWindow && len(selected) == 0 && entry.runStatus == "queued" && rb > policy.MaxEncodedBytes {
+			// The queue control record remains available. Fetch the oversized body
+			// on the first older page, where one item always makes progress.
+			c, err := encodeHistoryPayload(HistoryCursorPayload{V: groupedHistoryVersion, Rows: policy.snapshotRows, Seq: snapshotSequence, St: Text(entry.row["sourceThreadId"]), Si: Text(entry.row["sourceItemId"]), P: rowPosition(entry.row, i), Inclusive: true})
+			if err == nil {
+				return timelinePageSelection{nextCursor: c, hasMoreHistory: true}
+			}
+		}
 		if len(selected) > 0 && encodedBytes+rb > policy.MaxEncodedBytes {
 			break
 		}
 		selected = append(selected, entry)
 		encodedBytes += rb
 		item := Obj(entry.row["item"])
-		if isThreadHistoryUserTurn(item) {
+		if isThreadHistoryUserTurn(item) && !(policy.initialWindow && isLive(entry.runStatus)) {
 			userTurns++
 		}
 		if turnStarts[i] {
@@ -539,7 +701,7 @@ func selectOlderTimelinePage(
 		}
 	}
 
-	if userTurns == 0 && len(selected) > policy.MaxItems {
+	if userTurns == 0 && len(selected) > policy.MaxItems && !(policy.initialWindow && rawTurns > 0) {
 		selected = selected[:policy.MaxItems]
 	}
 
@@ -561,13 +723,13 @@ func selectOlderTimelinePage(
 			}
 		}
 		if oldestIndex > 0 {
-			if c, err := EncodeHistoryCursor(
-				snapshotSequence,
-				oldestThread,
-				oldestItem,
-				rowPosition(oldest.row, oldestIndex),
-				false,
-			); err == nil {
+			payload := HistoryCursorPayload{V: 1, Seq: snapshotSequence, St: oldestThread, Si: oldestItem, P: rowPosition(oldest.row, oldestIndex)}
+			if policy.snapshotRows > 0 {
+				payload.Rows = policy.snapshotRows
+				payload.V = groupedHistoryVersion
+				payload.Pinned = policy.pinned
+			}
+			if c, err := encodeHistoryPayload(payload); err == nil {
 				nextCursor = c
 			}
 		}
@@ -669,12 +831,14 @@ func messagesForBoundedProjection(projection Object, turnItems []any) []any {
 	for _, v := range Arr(projection["runs"]) {
 		run := Obj(v)
 		status := Text(run["status"])
+		if status == "queued" {
+			continue
+		}
 		if (latestRun != nil && Text(run["id"]) == Text(latestRun["id"])) ||
 			status == "preparing" ||
 			status == "starting" ||
 			status == "running" ||
-			status == "waiting" ||
-			status == "queued" {
+			status == "waiting" {
 			retainedRunIDs[Text(run["id"])] = true
 			if umid := Text(run["userMessageId"]); umid != "" {
 				retainedMessageIDs[umid] = true
@@ -730,6 +894,18 @@ func missingInterruptRequests(all []timelineEntry, page []timelineEntry) []timel
 }
 
 func BuildBoundedThreadProjection(rawProjection Object, snapshotSequence int64, deferWork bool) Object {
+	return BuildBoundedThreadProjectionWithPolicy(rawProjection, snapshotSequence, deferWork, defaultHistoryPagePolicy)
+}
+
+func BuildBoundedThreadProjectionWithPolicy(rawProjection Object, snapshotSequence int64, deferWork bool, policy HistoryPagePolicy) Object {
+	maxBytes := policy.MaxEncodedBytes
+	if maxBytes <= 0 {
+		maxBytes = MaxEncodedBytes
+	}
+	maxUserTurns := policy.MaxUserTurns
+	if maxUserTurns <= 0 {
+		maxUserTurns = DefaultMaxUserTurns
+	}
 	latestLocalTurnOrdinal := computeLatestLocalTurnOrdinal(Arr(rawProjection["turnItems"]))
 	wire := ProjectThreadProjectionForWire(rawProjection)
 	threadID := Text(Obj(wire["thread"])["id"])
@@ -815,24 +991,62 @@ func BuildBoundedThreadProjection(rawProjection Object, snapshotSequence int64, 
 	budgetProbe["visibleTurnItems"] = []any{}
 	controlBytes := jsonByteLength(budgetProbe)
 
-	halfMinusReserve := max(0, MaxEncodedBytes/2-dependencyReserve)
-	remaining := MaxEncodedBytes - dependencyReserve - controlBytes - 1024
+	halfMinusReserve := max(0, maxBytes/2-dependencyReserve)
+	remaining := maxBytes - dependencyReserve - controlBytes - 1024
 	windowBudget := max(halfMinusReserve, remaining)
 
-	entries := buildTimelineEntries(rawProjection, wire)
+	entries := groupOverlappingTurns(buildTimelineEntries(rawProjection, wire), threadID)
+	snapshotRows := len(entries)
 	if deferWork {
 		entries = deferWorkTimelineEntries(entries)
 	}
 
 	windowPolicy := defaultHistoryPagePolicy
+	windowPolicy.initialWindow = true
+	windowPolicy.snapshotRows = snapshotRows
+	windowPolicy.MaxUserTurns = maxUserTurns
 	windowPolicy.MaxEncodedBytes = windowBudget
-	window := selectOlderTimelinePage(
-		entries,
-		len(entries),
-		snapshotSequence,
-		windowPolicy,
-		withSubagentBytes(threadID, paged, projectedRowBoundedSnapshotEncodedBytes(threadID)),
-	)
+	rowBytes := projectedRowBoundedSnapshotEncodedBytes(threadID)
+	queued := map[string]bool{}
+	for _, v := range Arr(wire["runs"]) {
+		if run := Obj(v); run["status"] == "queued" {
+			queued[Text(run["id"])] = true
+		}
+	}
+	if len(queued) > 0 {
+		windowPolicy.MaxEncodedBytes = max(0, remaining)
+	}
+	queuedMessages := map[string]Object{}
+	for _, v := range Arr(wire["messages"]) {
+		if msg := Obj(v); queued[Text(msg["runId"])] {
+			queuedMessages[Text(msg["id"])] = msg
+		}
+	}
+	measure := withSubagentBytes(threadID, paged, func(row Object) int {
+		n := rowBytes(row)
+		if msg := queuedMessages[Text(Obj(row["item"])["messageId"])]; msg != nil {
+			n += jsonByteLength(msg)
+		}
+		return n
+	})
+	window := selectOlderTimelinePage(entries, len(entries), snapshotSequence, windowPolicy, measure)
+	// If queue or work rows consumed the budget, reserve the latest active
+	// answer first. Carry its ID through older pages until they pass it.
+	for i := len(entries) - 1; i >= 0 && window.hasMoreHistory; i-- {
+		entry := entries[i]
+		if entry.runStatus == "queued" || !isLive(entry.runStatus) || !isLocalRow(threadID, entry.row) || Obj(entry.row["item"])["type"] != "assistant_message" {
+			continue
+		}
+		if i < len(entries)-len(window.entries) {
+			copy(entries[i:], entries[i+1:])
+			entries[len(entries)-1] = entry
+			windowPolicy.pinned = cursorKey(Text(entry.row["sourceItemId"]))
+			window = selectOlderTimelinePage(entries, len(entries), snapshotSequence, windowPolicy, measure)
+			copy(window.entries[1:], window.entries[:len(window.entries)-1])
+			window.entries[0] = entry
+		}
+		break
+	}
 
 	visibleTurnItems := renumberVisibleRows(window.entries)
 
@@ -935,6 +1149,10 @@ func BuildBoundedThreadProjection(rawProjection Object, snapshotSequence int64, 
 		allTasks := Arr(wire["subagents"])
 		retainedOlder := map[string]bool{}
 		olderBytes := 0
+		olderSubagentCap := MaxRetainedOlderSubagentBytes
+		if maxBytes < MaxEncodedBytes {
+			olderSubagentCap = min(olderSubagentCap, maxBytes/4)
+		}
 		for i := len(allTasks) - 1; i >= 0; i-- {
 			sub := Obj(allTasks[i])
 			id := Text(sub["id"])
@@ -942,7 +1160,7 @@ func BuildBoundedThreadProjection(rawProjection Object, snapshotSequence int64, 
 				continue
 			}
 			size := jsonByteLength(sub)
-			if olderBytes+size > MaxRetainedOlderSubagentBytes {
+			if olderBytes+size > olderSubagentCap {
 				break
 			}
 			retainedOlder[id] = true
@@ -1005,7 +1223,7 @@ func loadActiveThreadInTx(tx *store.Tx, id string) (Object, int64, error) {
 // BuildThreadStreamSnapshotItem builds the WS subscribeThread initial snapshot stream item.
 func BuildThreadStreamSnapshotItem(normalized Object, seq int64, acceptBounded bool, opts BoundedThreadOptions) Object {
 	if acceptBounded {
-		bounded := BuildBoundedThreadProjection(normalized, seq, opts.DeferWork)
+		bounded := BuildBoundedThreadProjectionWithPolicy(normalized, seq, opts.DeferWork, opts.PagePolicy())
 		item := formatBoundedEnvelope(bounded, opts.CompactTurnItems, opts.DedupeBodies, opts.CompactIds)
 		item["kind"] = "snapshot"
 		return item
@@ -1021,34 +1239,174 @@ func BuildThreadStreamSnapshotItem(normalized Object, seq int64, acceptBounded b
 	}
 }
 
-func (e *Engine) GetBoundedThread(ctx context.Context, id string, opts BoundedThreadOptions) (Object, error) {
-	var out Object
-	err := e.Store.View(ctx, func(tx *store.Tx) error {
-		normalized, seq, err := loadActiveThreadInTx(tx, id)
-		if err != nil {
-			return err
-		}
-		bounded := BuildBoundedThreadProjection(normalized, seq, opts.DeferWork)
-		out = formatBoundedEnvelope(bounded, opts.CompactTurnItems, opts.DedupeBodies, opts.CompactIds)
+const maxBoundedSnapshotCacheEntries = 32
+
+type boundedSnapshotCacheKey struct {
+	threadID            string
+	rev                 uint64
+	opts                BoundedThreadOptions
+	olderSubagentBudget int
+}
+
+type boundedSnapshotCacheEntry struct {
+	key      boundedSnapshotCacheKey
+	envelope Object
+}
+
+func reencodeHistoryCursorSequence(cursor string, seq int64) string {
+	if cursor == "" {
+		return ""
+	}
+	payload, err := DecodeHistoryCursor(cursor)
+	if err != nil || payload.Seq == seq {
+		return cursor
+	}
+	payload.Seq = seq
+	reencoded, err := encodeHistoryPayload(payload)
+	if err != nil {
+		return cursor
+	}
+	return reencoded
+}
+
+func cloneCachedBoundedEnvelope(cached Object, seq int64, withSnapshotKind bool) Object {
+	out := shallowCloneObject(cached)
+	out["snapshotSequence"] = seq
+	if cur := Text(out["historyCursor"]); cur != "" {
+		out["historyCursor"] = reencodeHistoryCursorSequence(cur, seq)
+	}
+	if withSnapshotKind {
+		out["kind"] = "snapshot"
+	} else {
+		delete(out, "kind")
+	}
+	return out
+}
+
+func (e *Engine) getBoundedSnapshotCache(key boundedSnapshotCacheKey) Object {
+	if key.rev == 0 {
 		return nil
+	}
+	e.boundedCacheMu.Lock()
+	defer e.boundedCacheMu.Unlock()
+	for i, entry := range e.boundedCache {
+		if entry.key == key {
+			if i != len(e.boundedCache)-1 {
+				copy(e.boundedCache[i:], e.boundedCache[i+1:])
+				e.boundedCache[len(e.boundedCache)-1] = entry
+			}
+			return entry.envelope
+		}
+	}
+	return nil
+}
+
+func (e *Engine) putBoundedSnapshotCache(key boundedSnapshotCacheKey, envelope Object) {
+	if key.rev == 0 {
+		return
+	}
+	stored := shallowCloneObject(envelope)
+	delete(stored, "kind")
+	e.boundedCacheMu.Lock()
+	defer e.boundedCacheMu.Unlock()
+	for i, entry := range e.boundedCache {
+		if entry.key == key {
+			copy(e.boundedCache[i:], e.boundedCache[i+1:])
+			e.boundedCache[len(e.boundedCache)-1] = boundedSnapshotCacheEntry{key: key, envelope: stored}
+			return
+		}
+	}
+	if len(e.boundedCache) >= maxBoundedSnapshotCacheEntries {
+		copy(e.boundedCache, e.boundedCache[1:])
+		e.boundedCache[len(e.boundedCache)-1] = boundedSnapshotCacheEntry{key: key, envelope: stored}
+		return
+	}
+	e.boundedCache = append(e.boundedCache, boundedSnapshotCacheEntry{key: key, envelope: stored})
+}
+
+func (e *Engine) loadBoundedSnapshot(ctx context.Context, id string, opts BoundedThreadOptions, withSnapshotKind bool) (Object, int64, error) {
+	cacheKey := boundedSnapshotCacheKey{threadID: id, opts: opts, olderSubagentBudget: MaxRetainedOlderSubagentBytes}
+	var hit Object
+	var rawJSON []byte
+	var seq int64
+	var rev uint64
+	err := e.Store.View(ctx, func(tx *store.Tx) error {
+		seq = tx.Sequence()
+		rev = tx.ThreadRevision(id)
+		cacheKey.rev = rev
+		if rev != 0 {
+			if cached := e.getBoundedSnapshotCache(cacheKey); cached != nil {
+				rec, sErr := tx.Get("thread_shell", id)
+				if sErr == nil {
+					if rec["deletedAt"] != nil {
+						return store.ErrNotFound
+					}
+					hit = cloneCachedBoundedEnvelope(cached, seq, withSnapshotKind)
+					return nil
+				}
+				if !errors.Is(sErr, store.ErrNotFound) {
+					return sErr
+				}
+			}
+		}
+		var err error
+		rawJSON, err = tx.ThreadBytes(id)
+		return err
 	})
+	if err != nil {
+		return nil, 0, err
+	}
+	if hit != nil {
+		return hit, seq, nil
+	}
+	var p Object
+	if err := json.Unmarshal(rawJSON, &p); err != nil {
+		return nil, 0, err
+	}
+	if Obj(p["thread"])["deletedAt"] != nil {
+		return nil, 0, store.ErrNotFound
+	}
+	normalized := store.NormalizeDecodedThreadProjection(p)
+	bounded := BuildBoundedThreadProjectionWithPolicy(normalized, seq, opts.DeferWork, opts.PagePolicy())
+	formatted := formatBoundedEnvelope(bounded, opts.CompactTurnItems, opts.DedupeBodies, opts.CompactIds)
+	e.putBoundedSnapshotCache(cacheKey, formatted)
+	return cloneCachedBoundedEnvelope(formatted, seq, withSnapshotKind), seq, nil
+}
+
+func (e *Engine) GetBoundedThread(ctx context.Context, id string, opts BoundedThreadOptions) (Object, error) {
+	out, _, err := e.loadBoundedSnapshot(ctx, id, opts, false)
 	return out, err
 }
 
 // GetThreadStreamSnapshot reads the current thread snapshot item and sequence inside one store view.
 func (e *Engine) GetThreadStreamSnapshot(ctx context.Context, id string, acceptBounded bool, opts BoundedThreadOptions) (Object, int64, error) {
-	var item Object
+	if acceptBounded {
+		return e.loadBoundedSnapshot(ctx, id, opts, true)
+	}
+	var rawJSON []byte
 	var seq int64
 	err := e.Store.View(ctx, func(tx *store.Tx) error {
-		normalized, seqVal, err := loadActiveThreadInTx(tx, id)
+		var err error
+		rawJSON, err = tx.ThreadBytes(id)
 		if err != nil {
 			return err
 		}
-		seq = seqVal
-		item = BuildThreadStreamSnapshotItem(normalized, seq, acceptBounded, opts)
+		seq = tx.Sequence()
 		return nil
 	})
-	return item, seq, err
+	if err != nil {
+		return nil, 0, err
+	}
+	var p Object
+	if err := json.Unmarshal(rawJSON, &p); err != nil {
+		return nil, 0, err
+	}
+	if Obj(p["thread"])["deletedAt"] != nil {
+		return nil, 0, store.ErrNotFound
+	}
+	normalized := store.NormalizeDecodedThreadProjection(p)
+	item := BuildThreadStreamSnapshotItem(normalized, seq, false, opts)
+	return item, seq, nil
 }
 
 func olderHistoryPagePolicy(entries []timelineEntry, cursor HistoryCursorPayload, throughEntryID string) HistoryPagePolicy {
@@ -1104,168 +1462,205 @@ func (e *Engine) GetThreadHistoryPage(ctx context.Context, id string, opts Threa
 		return nil, ErrInvalidHistoryView
 	}
 
-	var out Object
+	var rawJSON []byte
+	var seq int64
 	err = e.Store.View(ctx, func(tx *store.Tx) error {
-		raw, seq, err := loadActiveThreadInTx(tx, id)
+		var err error
+		rawJSON, err = tx.ThreadBytes(id)
 		if err != nil {
 			return err
 		}
-		wire := ProjectThreadProjectionForWire(raw)
-		indexed := buildTimelineEntries(raw, wire)
-		tasks := map[string]Object{}
-		for _, v := range Arr(wire["subagents"]) {
-			sub := Obj(v)
-			if sub["threadId"] == id {
-				tasks[Text(sub["id"])] = sub
+		seq = tx.Sequence()
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	var p Object
+	if err := json.Unmarshal(rawJSON, &p); err != nil {
+		return nil, err
+	}
+	if Obj(p["thread"])["deletedAt"] != nil {
+		return nil, store.ErrNotFound
+	}
+	raw := store.NormalizeDecodedThreadProjection(p)
+	wire := ProjectThreadProjectionForWire(raw)
+	indexed := buildTimelineEntries(raw, wire)
+	if cursor.V == groupedHistoryVersion {
+		// A later queue promotion can append output in a different run order.
+		// Only regroup rows present when this history window was opened.
+		indexed = indexed[:min(len(indexed), cursor.Rows)]
+		indexed = groupOverlappingTurns(indexed, id)
+	}
+	if cursor.Pinned != "" {
+		for i, entry := range indexed {
+			if isLocalRow(id, entry.row) && cursorKey(Text(entry.row["sourceItemId"])) == cursor.Pinned {
+				copy(indexed[i:], indexed[i+1:])
+				indexed[len(indexed)-1] = entry
+				for j := i; j < len(indexed); j++ {
+					indexed[j].canonicalPosition = j
+				}
+				break
 			}
 		}
-		pageBytes := withSubagentBytes(id, tasks, rowByteLength)
+	}
+	tasks := map[string]Object{}
+	for _, v := range Arr(wire["subagents"]) {
+		sub := Obj(v)
+		if sub["threadId"] == id {
+			tasks[Text(sub["id"])] = sub
+		}
+	}
+	pageBytes := withSubagentBytes(id, tasks, rowByteLength)
 
-		var page timelinePageSelection
-		var finalEntries []timelineEntry
+	var page timelinePageSelection
+	var finalEntries []timelineEntry
 
-		if opts.View == "work" {
-			end := findCursorEndIndex(indexed, cursor)
-			start := -1
-			for i, entry := range indexed {
-				if Text(entry.row["sourceItemId"]) == opts.ThroughEntryID {
-					start = i
+	if opts.View == "work" {
+		end := findCursorEndIndex(indexed, cursor)
+		start := -1
+		for i, entry := range indexed {
+			if Text(entry.row["sourceItemId"]) == opts.ThroughEntryID {
+				start = i
+				break
+			}
+		}
+		if start < 0 || start >= end {
+			return nil, ErrInvalidHistoryCursor
+		}
+		anchor := indexed[start]
+		anchorSourceThread := Text(anchor.row["sourceThreadId"])
+		anchorRunID := Text(Obj(anchor.row["item"])["runId"])
+		workItems := []timelineEntry{}
+		for i := start; i < end; i++ {
+			entry := indexed[i]
+			item := Obj(entry.row["item"])
+			if Text(entry.row["sourceThreadId"]) == anchorSourceThread &&
+				Text(item["runId"]) == anchorRunID &&
+				entry.attemptID == anchor.attemptID &&
+				!entry.persistentOutput &&
+				isDeferrableWorkItem(item) {
+				workItems = append(workItems, entry)
+			}
+		}
+		policy := defaultHistoryPagePolicy
+		policy.snapshotRows = cursor.Rows
+		policy.pinned = cursor.Pinned
+		page = selectOlderTimelinePage(workItems, len(workItems), seq, policy, rowByteLength)
+		finalEntries = page.entries
+	} else {
+		historyItems := indexed
+		if opts.DeferWork {
+			historyItems = deferWorkTimelineEntries(indexed)
+		}
+		policy := olderHistoryPagePolicy(indexed, cursor, opts.ThroughEntryID)
+		policy.snapshotRows = cursor.Rows
+		policy.pinned = cursor.Pinned
+		rawEnd := findCursorEndIndex(indexed, cursor)
+		end := len(historyItems)
+		if rawEnd < len(indexed) {
+			cursorCanon := indexed[rawEnd].canonicalPosition
+			found := -1
+			for i, entry := range historyItems {
+				if entry.canonicalPosition >= cursorCanon {
+					found = i
 					break
 				}
 			}
-			if start < 0 || start >= end {
-				return ErrInvalidHistoryCursor
+			if found >= 0 {
+				end = found
 			}
-			anchor := indexed[start]
-			anchorSourceThread := Text(anchor.row["sourceThreadId"])
-			anchorRunID := Text(Obj(anchor.row["item"])["runId"])
-			workItems := []timelineEntry{}
-			for i := start; i < end; i++ {
-				entry := indexed[i]
-				item := Obj(entry.row["item"])
-				if Text(entry.row["sourceThreadId"]) == anchorSourceThread &&
-					Text(item["runId"]) == anchorRunID &&
-					entry.attemptID == anchor.attemptID &&
-					!entry.persistentOutput &&
-					isDeferrableWorkItem(item) {
-					workItems = append(workItems, entry)
-				}
-			}
-			page = selectOlderTimelinePage(workItems, len(workItems), seq, defaultHistoryPagePolicy, rowByteLength)
-			finalEntries = page.entries
-		} else {
-			historyItems := indexed
-			if opts.DeferWork {
-				historyItems = deferWorkTimelineEntries(indexed)
-			}
-			policy := olderHistoryPagePolicy(indexed, cursor, opts.ThroughEntryID)
-			rawEnd := findCursorEndIndex(indexed, cursor)
-			end := len(historyItems)
-			if rawEnd < len(indexed) {
-				cursorCanon := indexed[rawEnd].canonicalPosition
-				found := -1
-				for i, entry := range historyItems {
-					if entry.canonicalPosition >= cursorCanon {
-						found = i
-						break
-					}
-				}
-				if found >= 0 {
-					end = found
-				}
-			}
-			firstPassRowBytes := pageBytes
-			if opts.View == "conversation" {
-				firstPassRowBytes = nil
-			}
-			page = selectOlderTimelinePage(historyItems, end, seq, policy, firstPassRowBytes)
+		}
+		firstPassRowBytes := pageBytes
+		if opts.View == "conversation" {
+			firstPassRowBytes = nil
+		}
+		page = selectOlderTimelinePage(historyItems, end, seq, policy, firstPassRowBytes)
 
-			if opts.View == "conversation" {
-				lastCanon := -1
-				if len(page.entries) > 0 {
-					lastCanon = page.entries[len(page.entries)-1].canonicalPosition
+		if opts.View == "conversation" {
+			lastCanon := -1
+			if len(page.entries) > 0 {
+				lastCanon = page.entries[len(page.entries)-1].canonicalPosition
+			}
+			endPos := lastCanon + 1
+			hasUserTurns := false
+			for _, entry := range indexed {
+				if entry.canonicalPosition < endPos && isThreadHistoryUserTurn(Obj(entry.row["item"])) {
+					hasUserTurns = true
+					break
 				}
-				endPos := lastCanon + 1
-				hasUserTurns := false
-				for _, entry := range indexed {
-					if entry.canonicalPosition < endPos && isThreadHistoryUserTurn(Obj(entry.row["item"])) {
-						hasUserTurns = true
-						break
-					}
-				}
-				items := page.entries
-				if hasUserTurns {
-					filtered := make([]timelineEntry, 0, len(page.entries))
-					for _, entry := range page.entries {
-						if isConversationHistoryItem(Obj(entry.row["item"])) {
-							filtered = append(filtered, entry)
-						}
-					}
-					items = filtered
-				}
-				bounded := selectOlderTimelinePage(items, len(items), seq, policy, pageBytes)
-				requests := missingInterruptRequests(indexed, bounded.entries)
-				merged := make([]timelineEntry, 0, len(requests)+len(bounded.entries))
-				merged = append(merged, requests...)
-				merged = append(merged, bounded.entries...)
-				merged = renumberTimelineEntries(merged)
-				filteredRows := make([]timelineEntry, 0, len(merged))
-				for _, entry := range merged {
+			}
+			items := page.entries
+			if hasUserTurns {
+				filtered := make([]timelineEntry, 0, len(page.entries))
+				for _, entry := range page.entries {
 					if isConversationHistoryItem(Obj(entry.row["item"])) {
-						filteredRows = append(filteredRows, entry)
+						filtered = append(filtered, entry)
 					}
 				}
-				finalEntries = filteredRows
-				if bounded.hasMoreHistory {
-					page.nextCursor = bounded.nextCursor
-					page.hasMoreHistory = true
-				}
-			} else {
-				requests := missingInterruptRequests(indexed, page.entries)
-				merged := make([]timelineEntry, 0, len(requests)+len(page.entries))
-				merged = append(merged, requests...)
-				merged = append(merged, page.entries...)
-				finalEntries = renumberTimelineEntries(merged)
+				items = filtered
 			}
-		}
-
-		subagentIDs := map[string]bool{}
-		rows := make([]any, len(finalEntries))
-		for i, entry := range finalEntries {
-			rows[i] = entry.row
-			item := Obj(entry.row["item"])
-			if Text(item["type"]) == "subagent" && Text(entry.row["sourceThreadId"]) == id {
-				if sid := Text(item["subagentId"]); sid != "" {
-					subagentIDs[sid] = true
+			bounded := selectOlderTimelinePage(items, len(items), seq, policy, pageBytes)
+			requests := missingInterruptRequests(indexed, bounded.entries)
+			merged := make([]timelineEntry, 0, len(requests)+len(bounded.entries))
+			merged = append(merged, requests...)
+			merged = append(merged, bounded.entries...)
+			merged = renumberTimelineEntries(merged)
+			filteredRows := make([]timelineEntry, 0, len(merged))
+			for _, entry := range merged {
+				if isConversationHistoryItem(Obj(entry.row["item"])) {
+					filteredRows = append(filteredRows, entry)
 				}
 			}
+			finalEntries = filteredRows
+			if bounded.hasMoreHistory {
+				page.nextCursor = bounded.nextCursor
+				page.hasMoreHistory = true
+			}
+		} else {
+			requests := missingInterruptRequests(indexed, page.entries)
+			merged := make([]timelineEntry, 0, len(requests)+len(page.entries))
+			merged = append(merged, requests...)
+			merged = append(merged, page.entries...)
+			finalEntries = renumberTimelineEntries(merged)
 		}
+	}
 
-		subagents := []any{}
-		if len(subagentIDs) > 0 {
-			for _, v := range Arr(wire["subagents"]) {
-				sub := Obj(v)
-				if sub["threadId"] == id && subagentIDs[Text(sub["id"])] {
-					subagents = append(subagents, sub)
-				}
+	subagentIDs := map[string]bool{}
+	rows := make([]any, len(finalEntries))
+	for i, entry := range finalEntries {
+		rows[i] = entry.row
+		item := Obj(entry.row["item"])
+		if Text(item["type"]) == "subagent" && Text(entry.row["sourceThreadId"]) == id {
+			if sid := Text(item["subagentId"]); sid != "" {
+				subagentIDs[sid] = true
 			}
 		}
+	}
 
-		out = Object{
-			"snapshotSequence": seq,
-			"items":            rows,
-			"nextCursor":       page.nextCursor,
-			"hasMoreHistory":   page.hasMoreHistory,
+	subagents := []any{}
+	if len(subagentIDs) > 0 {
+		for _, v := range Arr(wire["subagents"]) {
+			sub := Obj(v)
+			if sub["threadId"] == id && subagentIDs[Text(sub["id"])] {
+				subagents = append(subagents, sub)
+			}
 		}
-		if len(subagents) > 0 {
-			out["subagents"] = subagents
-		}
-		if opts.CompactIds {
-			out = EncodeRecordIdTable(out, "")
-		}
-		return nil
-	})
-	return out, err
+	}
+
+	out := Object{
+		"snapshotSequence": seq,
+		"items":            rows,
+		"nextCursor":       page.nextCursor,
+		"hasMoreHistory":   page.hasMoreHistory,
+	}
+	if len(subagents) > 0 {
+		out["subagents"] = subagents
+	}
+	if opts.CompactIds {
+		out = EncodeRecordIdTable(out, "")
+	}
+	return out, nil
 }
 
 func coalescibleUpdateKey(ev Object) string {

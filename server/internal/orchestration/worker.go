@@ -4,18 +4,240 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"t3lite.local/server/internal/store"
 )
 
+func int64Value(v any) int64 {
+	switch x := v.(type) {
+	case int64:
+		return x
+	case int:
+		return int64(x)
+	case float64:
+		return int64(x)
+	}
+	return 0
+}
+
+func (e *Engine) isHandoffDraining() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.handoffDraining
+}
+
+func (e *Engine) MarkHandoffDraining() {
+	e.mu.Lock()
+	e.handoffDraining = true
+	e.mu.Unlock()
+}
+
+func syncMapToObject(m *sync.Map) Object {
+	out := Object{}
+	m.Range(func(k, v any) bool {
+		if ks, ok := k.(string); ok {
+			if vs, ok := v.(string); ok {
+				out[ks] = vs
+			}
+		}
+		return true
+	})
+	return out
+}
+
+func objectToSyncMap(m *sync.Map, obj Object) {
+	for k, v := range obj {
+		if vs, ok := v.(string); ok && k != "" && vs != "" {
+			m.Store(k, vs)
+		}
+	}
+}
+
+func (e *Engine) attachExistingRun(ctx context.Context, threadID, runID string) (bool, error) {
+	if !e.DetachedRuns || e.ProbeRunner == nil || e.ReattachRunner == nil || threadID == "" || runID == "" {
+		return false, nil
+	}
+	if !e.ProbeRunner(runID) {
+		return false, nil
+	}
+	var afterSeq int64
+	var req RunRequest
+	childNodes := Object{}
+	childTargets := Object{}
+	live := false
+	err := e.Store.View(ctx, func(tx *store.Tx) error {
+		p, err := tx.Get("thread", threadID)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				return nil
+			}
+			return err
+		}
+		r := find(p, "runs", runID)
+		if r == nil || !isLive(Text(r["status"])) || r["forceStopped"] == true {
+			return nil
+		}
+		live = true
+		req = RunRequest{
+			RunID:              runID,
+			ThreadID:           threadID,
+			ProviderInstanceID: Text(r["providerInstanceId"]),
+			Model:              Text(Obj(r["modelSelection"])["model"]),
+			RuntimeMode:        Text(Obj(p["thread"])["runtimeMode"]),
+			InteractionMode:    Text(Obj(p["thread"])["interactionMode"]),
+			Options:            map[string]any{},
+			Instance:           Obj(Obj(e.Settings()["providerInstances"])[Text(r["providerInstanceId"])]),
+		}
+		if len(req.Instance) == 0 {
+			req.Instance = Object{"driver": req.ProviderInstanceID, "enabled": true, "config": Object{}}
+		}
+		if project, pErr := tx.Get("project", Text(Obj(p["thread"])["projectId"])); pErr == nil {
+			req.Cwd = Text(project["workspaceRoot"])
+		}
+		if w := Text(Obj(p["thread"])["worktreePath"]); w != "" {
+			req.Cwd = w
+		}
+		if rs, rsErr := tx.Get("runner_state", runID); rsErr == nil {
+			afterSeq = int64Value(rs["seq"])
+			if meta := Obj(rs["req"]); len(meta) > 0 {
+				if v := Text(meta["cwd"]); v != "" {
+					req.Cwd = v
+				}
+				if v := Text(meta["providerInstanceId"]); v != "" {
+					req.ProviderInstanceID = v
+				}
+				if v := Text(meta["model"]); v != "" {
+					req.Model = v
+				}
+				if v := Text(meta["runtimeMode"]); v != "" {
+					req.RuntimeMode = v
+				}
+				if v := Text(meta["interactionMode"]); v != "" {
+					req.InteractionMode = v
+				}
+				if opts := Obj(meta["options"]); len(opts) > 0 {
+					req.Options = opts
+				}
+				if inst := Obj(meta["instance"]); len(inst) > 0 {
+					req.Instance = inst
+				}
+			}
+			childNodes = Obj(rs["childNodes"])
+			childTargets = Obj(rs["childTargets"])
+		}
+		return nil
+	})
+	if err != nil || !live {
+		return false, err
+	}
+	e.mu.Lock()
+	if e.handoffDraining {
+		e.mu.Unlock()
+		return false, nil
+	}
+	if _, exists := e.running[threadID]; exists {
+		e.mu.Unlock()
+		return true, nil
+	}
+	runCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	attempt := &liveAttempt{cancel: cancel, ctx: runCtx}
+	objectToSyncMap(&attempt.childNodes, childNodes)
+	objectToSyncMap(&attempt.childTargets, childTargets)
+	e.running[threadID] = cancel
+	e.runningCtx[threadID] = runCtx
+	e.runningDone[threadID] = done
+	e.runningRun[threadID] = runID
+	e.attempts[runID] = attempt
+	e.wg.Add(1)
+	e.mu.Unlock()
+
+	go func() {
+		defer e.wg.Done()
+		defer cancel()
+		defer func() {
+			e.mu.Lock()
+			delete(e.running, threadID)
+			delete(e.runningCtx, threadID)
+			delete(e.runningDone, threadID)
+			delete(e.runningRun, threadID)
+			delete(e.attempts, runID)
+			close(done)
+			draining := e.handoffDraining
+			e.mu.Unlock()
+			if !draining && ctx.Err() == nil {
+				e.drainEffects(ctx)
+			}
+		}()
+		e.executeReattached(runCtx, threadID, runID, req, afterSeq, attempt)
+	}()
+	return true, nil
+}
+
+func (e *Engine) executeReattached(ctx context.Context, threadID, runID string, req RunRequest, afterSeq int64, attempt *liveAttempt) {
+	var err error
+	if e.ReattachRunnerBatch != nil {
+		err = e.ReattachRunnerBatch(ctx, req, afterSeq, func(events []RunEvent) error {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return e.recordAttemptEvents(ctx, threadID, runID, events, attempt)
+		})
+	} else {
+		err = e.ReattachRunner(ctx, req, afterSeq, func(event RunEvent) error {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return e.recordAttemptEvent(ctx, threadID, runID, event, attempt)
+		})
+	}
+	e.mu.Lock()
+	delete(e.attempts, runID)
+	draining := e.handoffDraining
+	e.mu.Unlock()
+	if errors.Is(err, ErrDetachedForUpgrade) || (draining && (err != nil || ctx.Err() != nil)) {
+		return
+	}
+	if attempt.replacement != nil {
+		replacement := attempt.replacement
+		err = e.restartInput(ctx, &req, *replacement)
+		if err == nil {
+			err = e.finishAttempt(ctx, threadID, runID, "interrupted", nil, true)
+		}
+		if doneErr := e.finishSteer(context.WithoutCancel(ctx), *replacement, err == nil); doneErr != nil && err == nil {
+			err = doneErr
+		}
+		if err == nil && ctx.Err() == nil {
+			e.executePrepared(ctx, threadID, runID, req, nil)
+			return
+		}
+	}
+	status := "completed"
+	if err != nil {
+		status = "failed"
+	}
+	if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		status = "interrupted"
+		err = nil
+	}
+	_ = e.finishRun(context.WithoutCancel(ctx), threadID, runID, status, err)
+}
+
 func (e *Engine) Start(ctx context.Context) error {
 	if e.Runner == nil {
 		return errors.New("provider runner is required")
 	}
+	e.mu.Lock()
+	e.engineCtx = ctx
+	e.mu.Unlock()
 	effects, err := e.Store.Effects(ctx)
 	if err != nil {
 		return err
+	}
+	if e.DetachedRuns && e.ObserveControl != nil {
+		e.recoverControls(ctx, effects)
 	}
 	for _, effect := range effects {
 		if effect.Kind == CheckpointAfterEffectKind {
@@ -47,12 +269,24 @@ func (e *Engine) Start(ctx context.Context) error {
 			continue
 		}
 		if effect.Status == "working" {
+			if e.DetachedRuns && e.ObserveControl != nil && (effect.Kind == "steer" || effect.Kind == "respond") {
+				continue
+			}
 			if effect.Kind == "steer" || effect.Kind == "restart" {
 				if err = e.finishSteer(ctx, effect, false); err != nil {
 					return err
 				}
 			} else if effect.Kind == "run" {
-				if err = e.finishRun(ctx, Text(effect.Payload["threadId"]), Text(effect.Payload["runId"]), "interrupted", errors.New("provider process was lost when the host stopped")); err != nil {
+				threadID := Text(effect.Payload["threadId"])
+				runID := Text(effect.Payload["runId"])
+				attached, attachErr := e.attachExistingRun(ctx, threadID, runID)
+				if attachErr != nil {
+					return attachErr
+				}
+				if attached {
+					continue
+				}
+				if err = e.finishRun(ctx, threadID, runID, "interrupted", errors.New("provider process was lost when the host stopped")); err != nil {
 					return err
 				}
 			} else {
@@ -63,7 +297,13 @@ func (e *Engine) Start(ctx context.Context) error {
 			}
 		}
 	}
+	e.wg.Add(1)
+	go func() {
+		defer e.wg.Done()
+		e.backfillThreadShells(ctx)
+	}()
 	wake, unsubscribe := e.Store.Subscribe()
+	e.scanBarrier = make(chan chan struct{})
 	e.wg.Add(1)
 	go func() {
 		defer e.wg.Done()
@@ -74,8 +314,13 @@ func (e *Engine) Start(ctx context.Context) error {
 				timer.Stop()
 			}
 		}()
+		var scanned chan struct{}
 		for {
 			next := e.drainEffects(ctx)
+			if scanned != nil {
+				close(scanned)
+				scanned = nil
+			}
 			var due <-chan time.Time
 			if timer != nil {
 				timer.Stop()
@@ -88,7 +333,20 @@ func (e *Engine) Start(ctx context.Context) error {
 				}
 				due = timer.C
 			}
+		wait:
 			select {
+			case done := <-e.scanBarrier:
+				// The select can choose the barrier ahead of a queued store notification.
+				select {
+				case _, ok := <-wake:
+					if !ok {
+						return
+					}
+					scanned = done
+				default:
+					close(done)
+					goto wait
+				}
 			case <-due:
 			case <-e.steerReady:
 			case <-ctx.Done():
@@ -107,6 +365,24 @@ func (e *Engine) Start(ctx context.Context) error {
 	}()
 	return nil
 }
+
+// WaitForEffectScan waits for the started worker to process prior store notifications.
+// It does not wait for running effects or prevent future writes.
+func (e *Engine) WaitForEffectScan(ctx context.Context) error {
+	done := make(chan struct{})
+	select {
+	case e.scanBarrier <- done:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 func (e *Engine) Wait() { e.wg.Wait() }
 
 // A force-stopped run can be terminal on disk while its provider is still
@@ -115,19 +391,90 @@ func (e *Engine) TryDrain(ctx context.Context) (func(), error) {
 	if !e.mu.TryLock() {
 		return nil, errors.New("orchestration is busy")
 	}
-	defer e.mu.Unlock()
 	steering := false
 	e.steering.Range(func(_, _ any) bool {
 		steering = true
 		return false
 	})
-	if len(e.running) != 0 || len(e.attempts) != 0 || steering {
-		return nil, errors.New("provider work is still active")
+	if !e.DetachedRuns {
+		defer e.mu.Unlock()
+		if len(e.running) != 0 || len(e.attempts) != 0 || steering {
+			return nil, errors.New("provider work is still active")
+		}
+		return e.Store.TryDrain(ctx)
 	}
-	return e.Store.TryDrain(ctx)
+	// Do not turn a user cancellation that has not reached the runner into
+	// a detach. Restart and child-stop claims are fenced by the store.
+	for _, runCtx := range e.runningCtx {
+		if runCtx.Err() != nil {
+			e.mu.Unlock()
+			return nil, errors.New("provider stop is still in flight")
+		}
+	}
+	if e.handoffDraining {
+		e.mu.Unlock()
+		return nil, errors.New("orchestration is busy")
+	}
+	resumeStore, err := e.Store.TryDrainForHandoff(ctx)
+	if err != nil {
+		e.mu.Unlock()
+		return nil, err
+	}
+	e.handoffDraining = true
+	if e.DetachRunnersForUpgrade != nil {
+		e.DetachRunnersForUpgrade()
+	}
+	waits := make([]chan struct{}, 0, len(e.runningDone))
+	for _, done := range e.runningDone {
+		waits = append(waits, done)
+	}
+	for _, cancel := range e.running {
+		cancel()
+	}
+	engineCtx := e.engineCtx
+	e.mu.Unlock()
+
+	waitCtx, stopWait := context.WithTimeout(ctx, 2*time.Second)
+	defer stopWait()
+	for _, done := range waits {
+		select {
+		case <-done:
+		case <-waitCtx.Done():
+			e.mu.Lock()
+			e.handoffDraining = false
+			if e.ResumeRunnersFromUpgrade != nil {
+				e.ResumeRunnersFromUpgrade()
+			}
+			e.mu.Unlock()
+			resumeStore()
+			return nil, errors.New("timed out detaching active turn runners")
+		}
+	}
+
+	return sync.OnceFunc(func() {
+		e.mu.Lock()
+		e.handoffDraining = false
+		if e.ResumeRunnersFromUpgrade != nil {
+			e.ResumeRunnersFromUpgrade()
+		}
+		e.mu.Unlock()
+		resumeStore()
+		if engineCtx != nil && engineCtx.Err() == nil {
+			if effects, effErr := e.Store.Effects(engineCtx); effErr == nil {
+				for _, effect := range effects {
+					if effect.Status == "working" && effect.Kind == "run" {
+						_, _ = e.attachExistingRun(engineCtx, Text(effect.Payload["threadId"]), Text(effect.Payload["runId"]))
+					}
+				}
+			}
+		}
+	}), nil
 }
 
 func (e *Engine) drainEffects(ctx context.Context) (nextWake time.Time) {
+	if e.isHandoffDraining() {
+		return
+	}
 	effects, err := e.Store.Effects(ctx)
 	if err != nil {
 		return
@@ -172,33 +519,20 @@ func (e *Engine) drainEffects(ctx context.Context) (nextWake time.Time) {
 			if claimErr != nil || !claimed {
 				continue
 			}
-			var responseErr error
-			if e.Responder == nil {
-				responseErr = errors.New("provider response service is unavailable")
-			} else {
-				responseErr = e.Responder(Text(effect.Payload["runId"]), Text(effect.Payload["requestId"]), Obj(effect.Payload["result"]))
+			rid, requestID, result := Text(effect.Payload["runId"]), Text(effect.Payload["requestId"]), Obj(effect.Payload["result"])
+			if e.RespondEffect != nil {
+				e.wg.Add(1)
+				go func() {
+					defer e.wg.Done()
+					e.settleControl(ctx, effect, e.RespondEffect(ctx, rid, effect.ID, requestID, result))
+				}()
+				continue
 			}
-			_, _ = e.Store.Update(ctx, "", nil, func(tx *store.Tx) (any, error) {
-				if responseErr != nil {
-					p, err := tx.Get("thread", threadID)
-					if err != nil {
-						return nil, err
-					}
-					r := find(p, "runs", Text(effect.Payload["runId"]))
-					if r != nil {
-						item := newItem(p, "item:"+ID(), threadID, Text(r["id"]), Text(r["rootNodeId"]), "system_notice")
-						item["message"] = "The provider could not accept this response: " + responseErr.Error()
-						item["completedAt"] = Now()
-						if err = putItem(tx, p, item); err != nil {
-							return nil, err
-						}
-						if err = persist(tx, p); err != nil {
-							return nil, err
-						}
-					}
-				}
-				return nil, tx.CompleteEffect(effect.ID)
-			})
+			responseErr := errors.New("provider response service is unavailable")
+			if e.Responder != nil {
+				responseErr = e.Responder(rid, requestID, result)
+			}
+			_ = e.finishResponse(ctx, effect, responseErr)
 			continue
 		}
 		if effect.Kind == "detach" || effect.Kind == "interrupt" {
@@ -229,6 +563,10 @@ func (e *Engine) drainEffects(ctx context.Context) (nextWake time.Time) {
 		}
 		runID := Text(effect.Payload["runId"])
 		e.mu.Lock()
+		if e.handoffDraining {
+			e.mu.Unlock()
+			return
+		}
 		if _, exists := e.running[threadID]; exists {
 			e.mu.Unlock()
 			continue
@@ -252,12 +590,14 @@ func (e *Engine) drainEffects(ctx context.Context) (nextWake time.Time) {
 		runCtx, cancel := context.WithCancel(ctx)
 		done := make(chan struct{})
 		e.running[threadID] = cancel
+		e.runningCtx[threadID] = runCtx
 		e.runningDone[threadID] = done
 		e.runningRun[threadID] = runID
 		claimed, err := e.Store.ClaimEffect(ctx, effect.ID)
 		if err != nil || !claimed {
 			cancel()
 			delete(e.running, threadID)
+			delete(e.runningCtx, threadID)
 			delete(e.runningDone, threadID)
 			delete(e.runningRun, threadID)
 			close(done)
@@ -268,6 +608,7 @@ func (e *Engine) drainEffects(ctx context.Context) (nextWake time.Time) {
 		if prepareErr == nil && !started {
 			cancel()
 			delete(e.running, threadID)
+			delete(e.runningCtx, threadID)
 			delete(e.runningDone, threadID)
 			delete(e.runningRun, threadID)
 			close(done)
@@ -282,6 +623,7 @@ func (e *Engine) drainEffects(ctx context.Context) (nextWake time.Time) {
 			defer func() {
 				e.mu.Lock()
 				delete(e.running, threadID)
+				delete(e.runningCtx, threadID)
 				delete(e.runningDone, threadID)
 				delete(e.runningRun, threadID)
 				close(done)
@@ -404,14 +746,40 @@ func (e *Engine) prepareRun(ctx context.Context, threadID, runID string) (RunReq
 		if err = e.syncDelegatedChildStart(tx, p, r); err != nil {
 			return nil, err
 		}
+		if e.DetachedRuns {
+			if err = tx.Put("runner_state", runID, Object{
+				"runId":    runID,
+				"threadId": threadID,
+				"seq":      int64(0),
+				"req": Object{
+					"cwd":                req.Cwd,
+					"providerInstanceId": req.ProviderInstanceID,
+					"model":              req.Model,
+					"runtimeMode":        req.RuntimeMode,
+					"interactionMode":    req.InteractionMode,
+					"options":            req.Options,
+					"instance":           req.Instance,
+				},
+				"childNodes":   Object{},
+				"childTargets": Object{},
+			}); err != nil {
+				return nil, err
+			}
+		}
 		return nil, persist(tx, p)
 	})
 	return req, started, err
 }
 func (e *Engine) executePrepared(ctx context.Context, threadID, runID string, req RunRequest, err error) {
+	if e.isHandoffDraining() {
+		return
+	}
 	for err == nil && ctx.Err() == nil {
 		var replacement *store.Effect
 		replacement, err = e.runAttempt(ctx, req)
+		if errors.Is(err, ErrDetachedForUpgrade) || (e.isHandoffDraining() && (err != nil || ctx.Err() != nil)) {
+			return
+		}
 		if replacement == nil {
 			break
 		}
@@ -422,6 +790,9 @@ func (e *Engine) executePrepared(ctx context.Context, threadID, runID string, re
 		if doneErr := e.finishSteer(context.WithoutCancel(ctx), *replacement, err == nil); doneErr != nil && err == nil {
 			err = doneErr
 		}
+	}
+	if e.isHandoffDraining() {
+		return
 	}
 	status := "completed"
 	if err != nil {
@@ -438,6 +809,12 @@ func (e *Engine) recordRunEvent(ctx context.Context, threadID, runID string, eve
 	return e.recordAttemptEvent(ctx, threadID, runID, event, nil)
 }
 func (e *Engine) recordAttemptEvent(ctx context.Context, threadID, runID string, event RunEvent, attempt *liveAttempt) error {
+	return e.recordAttemptEvents(ctx, threadID, runID, []RunEvent{event}, attempt)
+}
+func (e *Engine) recordAttemptEvents(ctx context.Context, threadID, runID string, events []RunEvent, attempt *liveAttempt) error {
+	if len(events) == 0 {
+		return nil
+	}
 	_, err := e.Store.Update(ctx, "", nil, func(tx *store.Tx) (any, error) {
 		p, err := tx.Get("thread", threadID)
 		if err != nil {
@@ -450,198 +827,240 @@ func (e *Engine) recordAttemptEvent(ctx context.Context, threadID, runID string,
 		if r["forceStopped"] == true {
 			return nil, context.Canceled
 		}
-		data := event.Data
-		if data == nil {
-			data = Object{}
+		var runnerState Object
+		if e.DetachedRuns {
+			if rs, rsErr := tx.Get("runner_state", runID); rsErr == nil {
+				runnerState = rs
+			}
 		}
-		switch event.Type {
-		case "subagent.started", "subagent.progress", "subagent.completed":
-			if attempt == nil {
-				return nil, errors.New("subagent has no provider attempt")
-			}
-			if err = recordNativeChild(tx, p, r, event, attempt.childNode(event), e.StopSubagent != nil); err != nil {
-				return nil, err
-			}
-		case "provider.notification", "provider.warning", "provider.child_event":
-			// These adapter extension envelopes are nonterminal. In particular,
-			// do not persist their raw params or mark the run completed.
-			return nil, validateProviderExtension(p, event)
-		case "native_thread", "thread.started", "session", "session.started":
-			if native := Text(data["resumeId"]); native != "" {
-				p["nativeResumeId"] = native
-			}
-			if native := Text(data["nativeThreadId"]); native != "" {
-				p["nativeResumeId"] = native
-			}
-			if native := Text(data["sessionId"]); native != "" {
-				p["nativeResumeId"] = native
-			}
-			if err = e.recordSession(tx, p, r, data); err != nil {
-				return nil, err
-			}
-			p["nativeResumeInstance"] = r["providerInstanceId"]
-			delete(p, "workspaceChanged")
-		case "text_delta", "assistant_delta", "delta", "text", "text.started", "text.delta", "text.completed":
-			messageID := Text(data["messageId"])
-			nativeID := Text(data["itemId"])
-			if messageID == "" {
-				messageID = "message:assistant:" + attemptKey(r)
-				if nativeID != "" {
-					messageID += ":" + nativeID
+		projectionDirty := false
+		runnerStateDirty := false
+		subagentStateDirty := false
+		for _, event := range events {
+			if runnerState != nil && event.Seq > 0 {
+				if event.Seq <= int64Value(runnerState["seq"]) {
+					continue
 				}
+				runnerState["seq"] = event.Seq
+				runnerStateDirty = true
 			}
-			done := event.Type == "text.completed"
-			m := find(p, "messages", messageID)
-			if m != nil && (m["runId"] != runID || m["role"] != "assistant" || m["streaming"] == false) {
-				return nil, nil
+			data := event.Data
+			if data == nil {
+				data = Object{}
 			}
-			if m == nil {
-				m = Object{"createdBy": "agent", "creationSource": "provider", "id": messageID, "threadId": threadID, "runId": runID, "nodeId": "node:" + messageID, "role": "assistant", "text": "", "attachments": []any{}, "streaming": true, "createdAt": Now(), "updatedAt": Now()}
-				node := newNode(Text(m["nodeId"]), threadID, runID, Text(r["rootNodeId"]), "assistant_message")
-				node["parentNodeId"] = r["rootNodeId"]
-				bindProviderItem(p, r, node, nativeID)
-				upsert(p, "nodes", node)
-				if !done {
-					if err = emit(tx, threadID, "node.updated", node); err != nil {
-						return nil, err
-					}
+			switch event.Type {
+			case "subagent.started", "subagent.progress", "subagent.completed":
+				if attempt == nil {
+					return nil, errors.New("subagent has no provider attempt")
 				}
-			}
-			if done {
-				if node := find(p, "nodes", Text(m["nodeId"])); node != nil {
-					node["status"], node["completedAt"] = "completed", Now()
-					if err = emit(tx, threadID, "node.updated", node); err != nil {
-						return nil, err
-					}
-				}
-			}
-			m["streaming"] = !done
-			delta := Text(data["text"])
-			if delta == "" {
-				delta = Text(data["delta"])
-			}
-			if data["replace"] == true || done && data["text"] != nil {
-				m["text"] = delta
-			} else {
-				m["text"] = Text(m["text"]) + delta
-			}
-			m["updatedAt"] = Now()
-			upsert(p, "messages", m)
-			if err = emit(tx, threadID, "message.updated", m); err != nil {
-				return nil, err
-			}
-			item := find(p, "turnItems", "item:"+messageID)
-			if item == nil {
-				item = newItem(p, "item:"+messageID, threadID, runID, Text(m["nodeId"]), "assistant_message")
-				item["phase"] = "final_answer"
-				bindProviderItem(p, r, item, nativeID)
-			}
-			item["messageId"] = messageID
-			item["text"] = m["text"]
-			item["streaming"] = !done
-			item["status"] = "running"
-			if done {
-				item["status"], item["completedAt"] = "completed", Now()
-			}
-			switch phase := Text(data["phase"]); phase {
-			case "commentary", "partial_answer", "final_answer":
-				item["phase"] = phase
-			}
-			item["updatedAt"] = Now()
-			if err = putItem(tx, p, item); err != nil {
-				return nil, err
-			}
-		case "reasoning_delta", "reasoning.delta":
-			id := "item:reasoning:" + attemptKey(r)
-			item := find(p, "turnItems", id)
-			if item == nil {
-				item = newItem(p, id, threadID, runID, Text(r["rootNodeId"]), "reasoning")
-				item["text"] = ""
-			}
-			delta := Text(data["text"])
-			if delta == "" {
-				delta = Text(data["delta"])
-			}
-			item["text"] = Text(item["text"]) + delta
-			item["streaming"] = true
-			item["status"] = "running"
-			if err = putItem(tx, p, item); err != nil {
-				return nil, err
-			}
-		case "notice", "system_notice":
-			item := newItem(p, "item:"+ID(), threadID, runID, Text(r["rootNodeId"]), "system_notice")
-			item["message"] = data["message"]
-			item["title"] = data["title"]
-			item["completedAt"] = Now()
-			if err = putItem(tx, p, item); err != nil {
-				return nil, err
-			}
-		case "tool.started", "tool.completed", "tool.delta":
-			itemID := Text(data["itemId"])
-			if itemID == "" {
-				itemID = Text(data["id"])
-			}
-			if itemID == "" {
-				return nil, errors.New("provider tool event has no item id")
-			}
-			id := "item:tool:" + attemptKey(r) + ":" + itemID
-			item := find(p, "turnItems", id)
-			if item == nil {
-				item = newItem(p, id, threadID, runID, Text(r["rootNodeId"]), "dynamic_tool")
-				bindProviderItem(p, r, item, itemID)
-				item["toolName"] = nil
-				item["input"] = data
-				item["output"] = ""
-			} else if item["completedAt"] != nil {
-				return nil, nil
-			}
-			updateToolItem(item, event)
-			if err = putItem(tx, p, item); err != nil {
-				return nil, err
-			}
-		case "turn.interrupted":
-			r["status"] = "interrupted"
-		case "turn.started":
-			if err = e.recordTurnStart(tx, p, r, data); err != nil {
-				return nil, err
-			}
-			if err = e.resolveParkedSteers(tx, p, r, true); err != nil {
-				return nil, err
-			}
-		case "approval.requested", "question.requested":
-			if err = e.recordRequest(tx, p, r, data, event.Type); err != nil {
-				return nil, err
-			}
-		case "request.closed":
-			id := "request:" + attemptKey(r) + ":" + Text(data["requestId"])
-			if request := find(p, "runtimeRequests", id); request != nil && request["status"] == "pending" {
-				request["status"] = "cancelled"
-				request["resolvedAt"] = Now()
-				if err = emit(tx, threadID, "runtime-request.updated", request); err != nil {
+				if err = recordNativeChild(tx, p, r, event, attempt.childNode(event), e.StopSubagent != nil); err != nil {
 					return nil, err
 				}
+				if event.Type == "subagent.started" || event.Type == "subagent.completed" {
+					subagentStateDirty = true
+				}
+			case "provider.notification", "provider.warning", "provider.child_event":
+				// These adapter extension envelopes are nonterminal. In particular,
+				// do not persist their raw params or mark the run completed.
+				if err = validateProviderExtension(p, event); err != nil {
+					return nil, err
+				}
+				continue
+			case "native_thread", "thread.started", "session", "session.started":
+				if native := Text(data["resumeId"]); native != "" {
+					p["nativeResumeId"] = native
+				}
+				if native := Text(data["nativeThreadId"]); native != "" {
+					p["nativeResumeId"] = native
+				}
+				if native := Text(data["sessionId"]); native != "" {
+					p["nativeResumeId"] = native
+				}
+				if err = e.recordSession(tx, p, r, data); err != nil {
+					return nil, err
+				}
+				p["nativeResumeInstance"] = r["providerInstanceId"]
+				delete(p, "workspaceChanged")
+			case "text_delta", "assistant_delta", "delta", "text", "text.started", "text.delta", "text.completed":
+				messageID := Text(data["messageId"])
+				nativeID := Text(data["itemId"])
+				if messageID == "" {
+					messageID = "message:assistant:" + attemptKey(r)
+					if nativeID != "" {
+						messageID += ":" + nativeID
+					}
+				}
+				done := event.Type == "text.completed"
+				m := find(p, "messages", messageID)
+				if m != nil && (m["runId"] != runID || m["role"] != "assistant" || m["streaming"] == false) {
+					continue
+				}
+				if m == nil {
+					m = Object{"createdBy": "agent", "creationSource": "provider", "id": messageID, "threadId": threadID, "runId": runID, "nodeId": "node:" + messageID, "role": "assistant", "text": "", "attachments": []any{}, "streaming": true, "createdAt": Now(), "updatedAt": Now()}
+					node := newNode(Text(m["nodeId"]), threadID, runID, Text(r["rootNodeId"]), "assistant_message")
+					node["parentNodeId"] = r["rootNodeId"]
+					bindProviderItem(p, r, node, nativeID)
+					upsert(p, "nodes", node)
+					if !done {
+						if err = emit(tx, threadID, "node.updated", node); err != nil {
+							return nil, err
+						}
+					}
+				}
+				if done {
+					if node := find(p, "nodes", Text(m["nodeId"])); node != nil {
+						node["status"], node["completedAt"] = "completed", Now()
+						if err = emit(tx, threadID, "node.updated", node); err != nil {
+							return nil, err
+						}
+					}
+				}
+				m["streaming"] = !done
+				delta := Text(data["text"])
+				if delta == "" {
+					delta = Text(data["delta"])
+				}
+				if data["replace"] == true || done && data["text"] != nil {
+					m["text"] = delta
+				} else {
+					m["text"] = Text(m["text"]) + delta
+				}
+				m["updatedAt"] = Now()
+				upsert(p, "messages", m)
+				if err = emit(tx, threadID, "message.updated", m); err != nil {
+					return nil, err
+				}
+				item := find(p, "turnItems", "item:"+messageID)
+				if item == nil {
+					item = newItem(p, "item:"+messageID, threadID, runID, Text(m["nodeId"]), "assistant_message")
+					item["phase"] = "final_answer"
+					bindProviderItem(p, r, item, nativeID)
+				}
+				item["messageId"] = messageID
+				item["text"] = m["text"]
+				item["streaming"] = !done
+				item["status"] = "running"
+				if done {
+					item["status"], item["completedAt"] = "completed", Now()
+				}
+				switch phase := Text(data["phase"]); phase {
+				case "commentary", "partial_answer", "final_answer":
+					item["phase"] = phase
+				}
+				item["updatedAt"] = Now()
+				if err = putItem(tx, p, item); err != nil {
+					return nil, err
+				}
+			case "reasoning_delta", "reasoning.delta":
+				id := "item:reasoning:" + attemptKey(r)
+				item := find(p, "turnItems", id)
+				if item == nil {
+					item = newItem(p, id, threadID, runID, Text(r["rootNodeId"]), "reasoning")
+					item["text"] = ""
+				}
+				delta := Text(data["text"])
+				if delta == "" {
+					delta = Text(data["delta"])
+				}
+				item["text"] = Text(item["text"]) + delta
+				item["streaming"] = true
+				item["status"] = "running"
+				if err = putItem(tx, p, item); err != nil {
+					return nil, err
+				}
+			case "notice", "system_notice":
+				item := newItem(p, "item:"+ID(), threadID, runID, Text(r["rootNodeId"]), "system_notice")
+				item["message"] = data["message"]
+				item["title"] = data["title"]
+				item["completedAt"] = Now()
+				if err = putItem(tx, p, item); err != nil {
+					return nil, err
+				}
+			case "tool.started", "tool.completed", "tool.delta":
+				itemID := Text(data["itemId"])
+				if itemID == "" {
+					itemID = Text(data["id"])
+				}
+				if itemID == "" {
+					return nil, errors.New("provider tool event has no item id")
+				}
+				id := "item:tool:" + attemptKey(r) + ":" + itemID
+				item := find(p, "turnItems", id)
+				if item == nil {
+					item = newItem(p, id, threadID, runID, Text(r["rootNodeId"]), "dynamic_tool")
+					bindProviderItem(p, r, item, itemID)
+					item["toolName"] = nil
+					item["input"] = data
+					item["output"] = ""
+				} else if item["completedAt"] != nil {
+					continue
+				}
+				updateToolItem(item, event)
+				if err = putItem(tx, p, item); err != nil {
+					return nil, err
+				}
+			case "turn.interrupted":
+				r["status"] = "interrupted"
+			case "turn.started":
+				if err = e.recordTurnStart(tx, p, r, data); err != nil {
+					return nil, err
+				}
+				if err = e.resolveParkedSteers(tx, p, r, true); err != nil {
+					return nil, err
+				}
+			case "approval.requested", "question.requested":
+				if err = e.recordRequest(tx, p, r, data, event.Type); err != nil {
+					return nil, err
+				}
+			case "request.closed":
+				id := "request:" + attemptKey(r) + ":" + Text(data["requestId"])
+				if request := find(p, "runtimeRequests", id); request != nil && request["status"] == "pending" {
+					request["status"] = "cancelled"
+					request["resolvedAt"] = Now()
+					if err = emit(tx, threadID, "runtime-request.updated", request); err != nil {
+						return nil, err
+					}
+				}
+			case "prompt.suggestion", "prompt_suggestion":
+				p["promptSuggestion"] = nil
+				if text, ok := data["text"].(string); ok {
+					p["promptSuggestion"] = Object{"runId": runID, "text": text}
+				}
+			case "error":
+				return nil, newRunFailure(data)
+			case "plan.started", "plan.delta", "plan.completed", "plan.updated":
+				if err = recordPlan(tx, p, r, event); err != nil {
+					return nil, err
+				}
+			case "usage":
+				if err = recordUsage(tx, p, r, data); err != nil {
+					return nil, err
+				}
+			case "complete", "completed", "turn.completed":
+			default:
+				return nil, fmt.Errorf("unmapped provider event %q", event.Type)
 			}
-		case "prompt.suggestion", "prompt_suggestion":
-			p["promptSuggestion"] = nil
-			if text, ok := data["text"].(string); ok {
-				p["promptSuggestion"] = Object{"runId": runID, "text": text}
-			}
-		case "error":
-			return nil, newRunFailure(data)
-		case "plan.started", "plan.delta", "plan.completed", "plan.updated":
-			if err = recordPlan(tx, p, r, event); err != nil {
-				return nil, err
-			}
-		case "usage":
-			if err = recordUsage(tx, p, r, data); err != nil {
-				return nil, err
-			}
-		case "complete", "completed", "turn.completed":
-		default:
-			return nil, fmt.Errorf("unmapped provider event %q", event.Type)
+			projectionDirty = true
 		}
-		return nil, persist(tx, p)
+		if runnerState != nil && (runnerStateDirty || subagentStateDirty) {
+			if subagentStateDirty && attempt != nil {
+				runnerState["childNodes"] = syncMapToObject(&attempt.childNodes)
+				runnerState["childTargets"] = syncMapToObject(&attempt.childTargets)
+			}
+			if err = tx.Put("runner_state", runID, runnerState); err != nil {
+				return nil, err
+			}
+		}
+		if projectionDirty {
+			return nil, persist(tx, p)
+		}
+		return nil, nil
 	})
+	// The store freezes under e.mu just before the manager switches to detach.
+	// Do not let a rejected batch trigger a provider interrupt in that gap.
+	if err != nil && e.DetachedRuns && e.isHandoffDraining() {
+		return ErrDetachedForUpgrade
+	}
 	return err
 }
 func (e *Engine) finishRun(ctx context.Context, threadID, runID, status string, runErr error) error {
@@ -673,9 +1092,13 @@ func (e *Engine) finishAttempt(ctx context.Context, threadID, runID, status stri
 			if err = e.resolveParkedSteers(tx, p, r, false); err != nil {
 				return nil, err
 			}
+			now := Now()
 			r["status"] = status
-			r["completedAt"] = Now()
+			r["completedAt"] = now
 			r["queuePosition"] = nil
+			if t := Obj(p["thread"]); t != nil && parseTime(now).After(parseTime(t["updatedAt"])) {
+				t["updatedAt"] = now
+			}
 			if err = emit(tx, threadID, "run.updated", r); err != nil {
 				return nil, err
 			}
@@ -751,6 +1174,16 @@ func (e *Engine) finishAttempt(ctx context.Context, threadID, runID, status stri
 			if err = emit(tx, threadID, "run.updated", r); err != nil {
 				return nil, err
 			}
+			if e.DetachedRuns {
+				if rs, rsErr := tx.Get("runner_state", runID); rsErr == nil {
+					rs["seq"] = int64(0)
+					rs["childNodes"] = Object{}
+					rs["childTargets"] = Object{}
+					if err = tx.Put("runner_state", runID, rs); err != nil {
+						return nil, err
+					}
+				}
+			}
 			return nil, persist(tx, p)
 		}
 		if !restarting {
@@ -758,10 +1191,42 @@ func (e *Engine) finishAttempt(ctx context.Context, threadID, runID, status stri
 				return nil, err
 			}
 		}
+		if e.DetachedRuns {
+			_ = tx.Delete("runner_state", runID)
+		}
 		if err = persist(tx, p); err != nil {
 			return nil, err
 		}
 		return nil, tx.CompleteEffect(runID)
+	})
+	if err == nil && e.AckDone != nil {
+		e.AckDone(runID)
+	}
+	return err
+}
+
+func (e *Engine) finishResponse(ctx context.Context, effect store.Effect, responseErr error) error {
+	threadID := Text(effect.Payload["threadId"])
+	_, err := e.Store.Update(ctx, "", nil, func(tx *store.Tx) (any, error) {
+		if responseErr != nil {
+			p, err := tx.Get("thread", threadID)
+			if err != nil {
+				return nil, err
+			}
+			r := find(p, "runs", Text(effect.Payload["runId"]))
+			if r != nil {
+				item := newItem(p, "item:response-error:"+effect.ID, threadID, Text(r["id"]), Text(r["rootNodeId"]), "system_notice")
+				item["message"] = "The provider could not accept this response: " + responseErr.Error()
+				item["completedAt"] = Now()
+				if err = putItem(tx, p, item); err != nil {
+					return nil, err
+				}
+				if err = persist(tx, p); err != nil {
+					return nil, err
+				}
+			}
+		}
+		return nil, tx.CompleteEffect(effect.ID)
 	})
 	return err
 }

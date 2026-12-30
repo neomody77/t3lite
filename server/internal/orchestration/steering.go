@@ -3,13 +3,19 @@ package orchestration
 import (
 	"context"
 	"errors"
+	"fmt"
+	"log"
 	"maps"
 	"regexp"
 	"strings"
 	"sync"
+	"time"
 
 	"t3lite.local/server/internal/store"
 )
+
+// ErrSteerNotDelivered means zero bytes were written to the provider CLI, so an auto follow-up may safely queue a new turn.
+var ErrSteerNotDelivered = errors.New("provider steering not delivered")
 
 func turnCapabilities(p, run Object) Object {
 	pt := find(p, "providerThreads", Text(run["providerThreadId"]))
@@ -106,7 +112,11 @@ func checkSteerMessage(p, run, message Object) error {
 	if message["freshContext"] == true || message["outputSchema"] != nil || message["sourcePlanRef"] != nil || message["notification"] != nil || message["scheduledTaskId"] != nil {
 		return errors.New("message requires a separate turn")
 	}
-	if sel := Obj(message["modelSelection"]); len(sel) > 0 && !sameSteerSelection(sel, Obj(run["modelSelection"])) {
+	sel := Obj(message["modelSelection"])
+	if len(sel) == 0 {
+		sel = Obj(Obj(p["thread"])["modelSelection"])
+	}
+	if len(sel) > 0 && !sameSteerSelection(sel, Obj(run["modelSelection"])) {
 		return errors.New("message requires a separate turn")
 	}
 	return nil
@@ -163,10 +173,10 @@ func (e *Engine) routeFollowUp(tx *store.Tx, p, cmd Object) (handled bool, park 
 	}
 	m := Object{"id": cmd["messageId"], "role": "user", "text": cmd["text"], "attachments": Arr(cmd["attachments"]), "createdAt": Now(), "createdBy": "user", "creationSource": "web", "streaming": false}
 	copyFields(m, cmd, "createdBy", "creationSource", "context", "senderThreadId")
-	return true, "", appendSteer(tx, p, run, m, "steer", restart)
+	return true, "", appendSteer(tx, p, run, m, "steer", restart, !strict)
 }
 
-func appendSteer(tx *store.Tx, p, run, msg Object, intent string, restart bool) error {
+func appendSteer(tx *store.Tx, p, run, msg Object, intent string, restart, fallbackToQueue bool) error {
 	tid, rid, mid := Text(run["threadId"]), Text(run["id"]), Text(msg["id"])
 	if pendingSteers(p, run) > 0 {
 		replacing, err := tx.RestartPending(rid)
@@ -194,7 +204,11 @@ func appendSteer(tx *store.Tx, p, run, msg Object, intent string, restart bool) 
 	if restart {
 		kind = "restart"
 	}
-	return tx.Enqueue(ID(), kind, Object{"threadId": tid, "runId": rid, "messageId": mid, "turnId": item["providerTurnId"]})
+	payload := Object{"threadId": tid, "runId": rid, "messageId": mid, "turnId": item["providerTurnId"]}
+	if fallbackToQueue && !restart {
+		payload["fallbackToQueue"] = true
+	}
+	return tx.Enqueue(ID(), kind, payload)
 }
 
 func (e *Engine) promoteSteer(tx *store.Tx, p, cmd Object) error {
@@ -239,7 +253,7 @@ func (e *Engine) promoteSteer(tx *store.Tx, p, cmd Object) error {
 	if err = tx.CompleteEffect(Text(queued["id"])); err != nil {
 		return err
 	}
-	return appendSteer(tx, p, run, msg, "promoted_queued_to_steer", false)
+	return appendSteer(tx, p, run, msg, "promoted_queued_to_steer", false, false)
 }
 
 // Parked messages are bound to this run. Only an explicit queue action may
@@ -301,23 +315,177 @@ func (e *Engine) dispatchSteer(ctx context.Context, effect store.Effect) {
 		msg := find(p, "messages", mid)
 		// Release FIFO admission after ordered submission, not after the provider's
 		// potentially turn-ending acknowledgement. Legacy adapters release on return.
-		submitted := sync.OnceFunc(func() {
-			e.steering.Delete(rid)
-			select {
-			case e.steerReady <- struct{}{}:
-			default:
-			}
-		})
-		delivered := false
-		if err == nil && e.Steer != nil && run != nil && run["id"] == rid && msg["runId"] == rid && currentTurn(p, run)["id"] == effect.Payload["turnId"] {
-			delivered = e.Steer(ctx, RunRequest{OnSteerSubmitted: submitted, ThreadID: tid, RunID: rid, ProviderInstanceID: Text(run["providerInstanceId"]), Prompt: Text(msg["text"]), Context: msg["context"], Attachments: Arr(msg["attachments"])}) == nil
+		submitted := e.releaseSubmission(rid)
+		var steerErr error
+		if err != nil {
+			steerErr = err
+		} else if e.Steer == nil {
+			steerErr = errors.New("provider steering unavailable")
+		} else if run == nil || run["id"] != rid || msg["runId"] != rid || currentTurn(p, run)["id"] != effect.Payload["turnId"] {
+			steerErr = ErrSteerNotDelivered
+		} else {
+			steerErr = e.Steer(ctx, RunRequest{EffectID: effect.ID, OnSteerSubmitted: submitted, ThreadID: tid, RunID: rid, ProviderInstanceID: Text(run["providerInstanceId"]), Prompt: Text(msg["text"]), Context: msg["context"], Attachments: Arr(msg["attachments"])})
 		}
-		_ = e.finishSteer(context.WithoutCancel(ctx), effect, delivered)
+		e.settleControl(ctx, effect, steerErr)
 		submitted()
 	}()
 }
 
+// Only the last claimed steer for each run can still be awaiting submission:
+// earlier submissions released the FIFO before the next claim was made.
+func (e *Engine) recoverControls(ctx context.Context, effects []store.Effect) {
+	last := make(map[string]string)
+	for _, effect := range effects {
+		if effect.Status == "working" && effect.Kind == "steer" {
+			last[Text(effect.Payload["runId"])] = effect.ID
+		}
+	}
+	for _, effect := range effects {
+		if effect.Status != "working" || (effect.Kind != "steer" && effect.Kind != "respond") {
+			continue
+		}
+		rid := Text(effect.Payload["runId"])
+		submitted := func() {}
+		if last[rid] == effect.ID {
+			e.steering.Store(rid, true)
+			submitted = e.releaseSubmission(rid)
+		}
+		e.wg.Add(1)
+		go func() {
+			defer e.wg.Done()
+			observeCtx := ctx
+			if effect.Kind == "respond" {
+				var cancel context.CancelFunc
+				observeCtx, cancel = context.WithTimeout(ctx, 5*time.Second)
+				defer cancel()
+			}
+			err := e.ObserveControl(observeCtx, rid, effect.ID, submitted)
+			e.settleControl(ctx, effect, err)
+			submitted()
+		}()
+	}
+}
+
+func (e *Engine) settleControl(ctx context.Context, effect store.Effect, outcome error) {
+	rid := Text(effect.Payload["runId"])
+	commitCtx := context.WithoutCancel(ctx)
+	err := e.Store.SettleControl(ctx, func() error {
+		if effect.Kind == "respond" {
+			return e.finishResponse(commitCtx, effect, outcome)
+		}
+		if outcome == nil {
+			return e.finishSteer(commitCtx, effect, true)
+		}
+		if effect.Payload["fallbackToQueue"] == true && errors.Is(outcome, ErrSteerNotDelivered) {
+			if fellBack, err := e.fallbackSteerToRun(commitCtx, effect); err != nil || fellBack {
+				return err
+			}
+		}
+		return e.finishSteerWithMessage(commitCtx, effect, false, steerFailureMessage(outcome))
+	})
+	if err != nil {
+		if ctx.Err() == nil {
+			log.Printf("orchestration: settle control %s: %v", effect.ID, err)
+		}
+		return
+	}
+	if e.AckControl != nil {
+		e.AckControl(rid, effect.ID)
+	}
+}
+
+func (e *Engine) fallbackSteerToRun(ctx context.Context, effect store.Effect) (bool, error) {
+	tid, mid := Text(effect.Payload["threadId"]), Text(effect.Payload["messageId"])
+	fellBack := false
+	_, err := e.Store.Update(ctx, "", nil, func(tx *store.Tx) (any, error) {
+		p, err := tx.Get("thread", tid)
+		if err != nil {
+			return nil, err
+		}
+		t := Obj(p["thread"])
+		if t["deletedAt"] != nil || t["archivedAt"] != nil {
+			return nil, nil
+		}
+		prev := find(p, "runs", Text(effect.Payload["runId"]))
+		if prev != nil && prev["forceStopped"] == true {
+			return nil, nil
+		}
+		msg := find(p, "messages", mid)
+		if msg == nil {
+			fellBack = true
+			return nil, tx.CompleteEffect(effect.ID)
+		}
+		ordinal := len(Arr(p["runs"])) + 1
+		runID := fmt.Sprintf("run:thread:%s:ordinal:%d", tid, ordinal)
+		nodeID := "node:" + runID + ":root"
+		selection := Obj(t["modelSelection"])
+		now := Now()
+		run := Object{
+			"id": runID, "threadId": tid, "ordinal": ordinal,
+			"providerInstanceId": selection["instanceId"], "modelSelection": selection,
+			"providerThreadId": nil, "userMessageId": mid, "rootNodeId": nodeID,
+			"activeAttemptId": nil, "status": "queued", "queuePosition": ordinal,
+			"requestedAt": now, "startedAt": nil, "completedAt": nil,
+			"checkpointId": nil, "contextHandoffId": nil,
+		}
+		msg["runId"] = runID
+		msg["nodeId"] = nodeID
+		msg["updatedAt"] = now
+		msg["followsThreadSelection"] = true
+		node := newNode(nodeID, tid, runID, nodeID, "root_turn")
+		node["status"] = "pending"
+		upsert(p, "runs", run)
+		upsert(p, "messages", msg)
+		upsert(p, "nodes", node)
+		if err := emit(tx, tid, "run.created", run); err != nil {
+			return nil, err
+		}
+		if err := emit(tx, tid, "node.updated", node); err != nil {
+			return nil, err
+		}
+		if err := emit(tx, tid, "message.updated", msg); err != nil {
+			return nil, err
+		}
+		if item := find(p, "turnItems", "item:"+mid); item != nil {
+			item["runId"] = runID
+			item["nodeId"] = nodeID
+			item["providerThreadId"] = nil
+			item["providerTurnId"] = nil
+			item["inputIntent"] = "queued_turn"
+			item["status"] = "pending"
+			item["completedAt"] = nil
+			item["updatedAt"] = now
+			if err := putItem(tx, p, item); err != nil {
+				return nil, err
+			}
+		}
+		if err := persist(tx, p); err != nil {
+			return nil, err
+		}
+		if err := tx.Enqueue(runID, "run", Object{"threadId": tid, "runId": runID}); err != nil {
+			return nil, err
+		}
+		fellBack = true
+		return nil, tx.CompleteEffect(effect.ID)
+	})
+	return fellBack, err
+}
+
+func steerFailureMessage(err error) string {
+	if errors.Is(err, ErrSteerNotDelivered) {
+		return "Steer was not delivered because the active turn is no longer accepting input. Send it again as a new message."
+	}
+	return "Steer delivery could not be confirmed. The message was not retried."
+}
+
 func (e *Engine) finishSteer(ctx context.Context, effect store.Effect, delivered bool) error {
+	return e.finishSteerWithMessage(ctx, effect, delivered, "")
+}
+
+func (e *Engine) finishSteerWithMessage(ctx context.Context, effect store.Effect, delivered bool, failureMsg string) error {
+	if failureMsg == "" {
+		failureMsg = "Steer delivery could not be confirmed. The message was not retried."
+	}
 	tid, mid := Text(effect.Payload["threadId"]), Text(effect.Payload["messageId"])
 	_, err := e.Store.Update(ctx, "", nil, func(tx *store.Tx) (any, error) {
 		p, err := tx.Get("thread", tid)
@@ -335,7 +503,7 @@ func (e *Engine) finishSteer(ctx context.Context, effect store.Effect, delivered
 			}
 			if !delivered {
 				notice := newItem(p, "item:steer-error:"+mid, tid, Text(item["runId"]), Text(item["nodeId"]), "system_notice")
-				notice["message"] = "Steer delivery could not be confirmed. The message was not retried."
+				notice["message"] = failureMsg
 				notice["completedAt"] = Now()
 				if err = putItem(tx, p, notice); err != nil {
 					return nil, err
@@ -348,4 +516,14 @@ func (e *Engine) finishSteer(ctx context.Context, effect store.Effect, delivered
 		return nil, tx.CompleteEffect(effect.ID)
 	})
 	return err
+}
+
+func (e *Engine) releaseSubmission(rid string) func() {
+	return sync.OnceFunc(func() {
+		e.steering.Delete(rid)
+		select {
+		case e.steerReady <- struct{}{}:
+		default:
+		}
+	})
 }

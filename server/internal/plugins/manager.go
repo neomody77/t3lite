@@ -61,6 +61,7 @@ type Service struct {
 	hostEndpoint       string
 	hostToken          string
 	auditEndpoint      string
+	internalSocket     string
 	hostTokenForPlugin func(string) string
 	mcpProxyBinary     string
 	resolveActor       func(context.Context) AuditActor
@@ -121,6 +122,7 @@ func New(cfg Config) (*Service, error) {
 		hostEndpoint:       cfg.HostEndpoint,
 		hostToken:          cfg.HostToken,
 		auditEndpoint:      auditEndpoint,
+		internalSocket:     strings.TrimSpace(cfg.InternalSocket),
 		hostTokenForPlugin: cfg.HostTokenForPlugin,
 		mcpProxyBinary:     strings.TrimSpace(cfg.MCPProxyBinary),
 		resolveActor:       cfg.ResolveActor,
@@ -598,6 +600,15 @@ func validManifest(m *Manifest, dir string) bool {
 		pages = append(pages, page)
 	}
 	m.Contributes.SidebarPages = pages
+	if m.Skill != nil {
+		m.Skill.File = strings.TrimSpace(m.Skill.File)
+		m.Skill.Summary = strings.TrimSpace(m.Skill.Summary)
+		if m.Skill.File == "" {
+			m.Skill = nil
+		} else if _, ok := safeContainedFile(dir, m.Skill.File); !ok {
+			m.Skill = nil
+		}
+	}
 	fields := make([]SettingField, 0, len(m.SettingsSchema))
 	for _, f := range m.SettingsSchema {
 		f.Key = strings.TrimSpace(f.Key)
@@ -646,6 +657,8 @@ func (s *Service) summaryOf(rec *pluginRecord) Summary {
 	enabled, cfg := s.effectiveState(rec.manifest)
 	hasRuntime := rec.manifest.Runtime != nil && rec.manifest.Runtime.Kind == "stdio" && len(rec.manifest.Runtime.Command) > 0
 	hasMCP := rec.manifest.MCP != nil && len(rec.manifest.MCP.Command) > 0
+	hasSkill := rec.manifest.Skill != nil && strings.TrimSpace(rec.manifest.Skill.File) != ""
+	agentMode := effectiveAgentMode(rec.manifest, cfg)
 	status := "stopped"
 	if !enabled {
 		status = "disabled"
@@ -680,6 +693,8 @@ func (s *Service) summaryOf(rec *pluginRecord) Summary {
 		Error:          rec.lastErr,
 		HasRuntime:     hasRuntime,
 		HasMCP:         hasMCP,
+		HasSkill:       hasSkill,
+		AgentMode:      agentMode,
 		MCPServerName:  mcpName,
 		Capabilities:   caps,
 		SidebarPages:   pages,

@@ -14,7 +14,7 @@ func (e *UnsupportedRPCError) Error() string {
 }
 
 func settingsErrorOperation(method string) string {
-	if method == "server.updateSettings" || method == "server.runStorageCleanup" {
+	if method == "server.updateSettings" || method == "server.renameThreadLabel" || method == "server.runStorageCleanup" {
 		return "write-file"
 	}
 	return "read-file"

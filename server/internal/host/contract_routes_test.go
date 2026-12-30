@@ -17,6 +17,7 @@ import (
 	"t3lite.local/server/internal/plugins"
 	"t3lite.local/server/internal/requests"
 	"t3lite.local/server/internal/sharing"
+	"t3lite.local/server/internal/skills"
 	"t3lite.local/server/internal/system"
 	"t3lite.local/server/internal/terminal"
 	"t3lite.local/server/internal/workbench"
@@ -93,7 +94,7 @@ func TestRPCContractRoutes(t *testing.T) {
 		if _, ok := scopes[method]; !ok || len(schemas[method]) == 0 {
 			t.Errorf("missing scope or schema: %s", method)
 		}
-		if slices.Contains(disabled.Methods(), method) || slices.Contains(system.Methods(), method) || slices.Contains(workbench.Methods(), method) || slices.Contains(plugins.Methods(), method) || slices.Contains(peer.Methods, method) {
+		if slices.Contains(disabled.Methods(), method) || slices.Contains(system.Methods(), method) || slices.Contains(workbench.Methods(), method) || slices.Contains(plugins.Methods(), method) || slices.Contains(skills.Methods(), method) || slices.Contains(peer.Methods, method) {
 			continue
 		}
 		if info.Stream {

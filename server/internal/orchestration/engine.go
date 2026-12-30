@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"t3lite.local/server/internal/store"
 )
@@ -87,6 +89,7 @@ type NativeFork struct {
 }
 
 type RunRequest struct {
+	EffectID                                                                                        string `json:"-"`
 	OnSteerSubmitted                                                                                func() `json:"-"`
 	Fork                                                                                            *NativeFork
 	FreshContext                                                                                    bool
@@ -98,35 +101,145 @@ type RunRequest struct {
 	Attachments                                                                                     []any
 }
 type RunEvent struct {
+	Seq  int64
 	Type string
 	Data Object
 }
 type Runner func(context.Context, RunRequest, func(RunEvent) error) error
 
+var ErrDetachedForUpgrade = errors.New("provider runner detached for upgrade")
+
 type Engine struct {
-	StopSubagent            func(context.Context, string, string) error
-	OnThreadRetired         func(string)
-	AttachmentPath          func(string) (string, error)
-	ClaimAttachment         func(threadID, id string) (string, func() error, error)
-	ReleaseGuestAttachments func([]string)
-	attempts                map[string]*liveAttempt
-	Steer                   func(context.Context, RunRequest) error
-	steering                sync.Map
-	steerReady              chan struct{}
-	OnThreadSettled         func(threadID string)
-	Store                   *store.Store
-	Runner                  Runner
-	Responder               func(runID, requestID string, result map[string]any) error
-	Settings                func() Object
-	mu                      sync.Mutex
-	running                 map[string]context.CancelFunc
-	runningDone             map[string]chan struct{}
-	runningRun              map[string]string
-	wg                      sync.WaitGroup
+	StopSubagent             func(context.Context, string, string) error
+	OnThreadRetired          func(string)
+	AttachmentPath           func(string) (string, error)
+	ClaimAttachment          func(threadID, id string) (string, func() error, error)
+	ReleaseGuestAttachments  func([]string)
+	attempts                 map[string]*liveAttempt
+	Steer                    func(context.Context, RunRequest) error
+	steering                 sync.Map
+	steerReady               chan struct{}
+	scanBarrier              chan chan struct{}
+	OnThreadSettled          func(threadID string)
+	Store                    *store.Store
+	Runner                   Runner
+	RunnerBatch              func(context.Context, RunRequest, func([]RunEvent) error) error
+	DetachedRuns             bool
+	ObserveControl           func(context.Context, string, string, func()) error
+	RespondEffect            func(context.Context, string, string, string, map[string]any) error
+	AckControl               func(string, string)
+	AckDone                  func(string)
+	runningCtx               map[string]context.Context
+	ReattachRunner           func(context.Context, RunRequest, int64, func(RunEvent) error) error
+	ReattachRunnerBatch      func(context.Context, RunRequest, int64, func([]RunEvent) error) error
+	ProbeRunner              func(string) bool
+	DetachRunnersForUpgrade  func()
+	ResumeRunnersFromUpgrade func()
+	Responder                func(runID, requestID string, result map[string]any) error
+	Settings                 func() Object
+	mu                       sync.Mutex
+	handoffDraining          bool
+	engineCtx                context.Context
+	running                  map[string]context.CancelFunc
+	runningDone              map[string]chan struct{}
+	runningRun               map[string]string
+	wg                       sync.WaitGroup
+	boundedCacheMu           sync.Mutex
+	boundedCache             []boundedSnapshotCacheEntry
 }
 
+func threadShellRecord(p Object) Object {
+	t := Obj(p["thread"])
+	return Object{
+		"deletedAt":  t["deletedAt"],
+		"archivedAt": t["archivedAt"],
+		"shell":      ShellThread(p),
+	}
+}
+
+func (e *Engine) backfillThreadShells(ctx context.Context) {
+	consecutiveErrors := 0
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		var missing []string
+		err := e.Store.View(ctx, func(tx *store.Tx) error {
+			threadIDs, err := tx.ListIDs("thread")
+			if err != nil {
+				return err
+			}
+			shellIDs, err := tx.ListIDs("thread_shell")
+			if err != nil {
+				return err
+			}
+			have := make(map[string]struct{}, len(shellIDs))
+			for _, id := range shellIDs {
+				have[id] = struct{}{}
+			}
+			for _, id := range threadIDs {
+				if _, ok := have[id]; !ok {
+					missing = append(missing, id)
+				}
+			}
+			return nil
+		})
+		if err != nil || len(missing) == 0 {
+			return
+		}
+		if len(missing) > 10 {
+			missing = missing[:10]
+		}
+		_, err = e.Store.Update(ctx, "", nil, func(tx *store.Tx) (any, error) {
+			for _, id := range missing {
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				p, gErr := tx.Get("thread", id)
+				if errors.Is(gErr, store.ErrNotFound) {
+					continue
+				}
+				if gErr != nil {
+					return nil, gErr
+				}
+				if pErr := tx.Put("thread_shell", id, threadShellRecord(p)); pErr != nil {
+					return nil, pErr
+				}
+			}
+			return nil, nil
+		})
+		if err != nil {
+			if ctx.Err() != nil || strings.Contains(err.Error(), "draining") {
+				return
+			}
+			consecutiveErrors++
+			if consecutiveErrors >= 3 {
+				return
+			}
+		} else {
+			consecutiveErrors = 0
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+}
+
+// A cold detail subscription decodes the entire stored projection, not just its first page.
+const maxPrefetchProjectionBytes = 1 << 20
+
 func New(s *store.Store) *Engine {
-	return &Engine{Store: s, steerReady: make(chan struct{}, 1), attempts: map[string]*liveAttempt{}, running: map[string]context.CancelFunc{}, runningDone: map[string]chan struct{}{}, runningRun: map[string]string{}, Settings: func() Object { return Object{} }}
+	s.SetThreadShellWriter(func(tx *store.Tx, id string, value any, size int) error {
+		if p, ok := value.(Object); ok {
+			record := threadShellRecord(p)
+			Obj(record["shell"])["allowDetailPrefetch"] = size <= maxPrefetchProjectionBytes
+			return tx.Put("thread_shell", id, record)
+		}
+		return nil
+	})
+	return &Engine{Store: s, steerReady: make(chan struct{}, 1), attempts: map[string]*liveAttempt{}, running: map[string]context.CancelFunc{}, runningCtx: map[string]context.Context{}, runningDone: map[string]chan struct{}{}, runningRun: map[string]string{}, Settings: func() Object { return Object{} }}
 }
 func (e *Engine) GetThread(ctx context.Context, id string) (Object, error) {
 	var out Object
@@ -181,7 +294,11 @@ func (e *Engine) shell(ctx context.Context, after *int64, maxEvents int) (Object
 				return nil
 			}
 		}
-		threads, err := tx.List("thread")
+		ids, err := tx.ListIDs("thread")
+		if err != nil {
+			return err
+		}
+		shells, err := tx.ListMap("thread_shell")
 		if err != nil {
 			return err
 		}
@@ -190,7 +307,26 @@ func (e *Engine) shell(ctx context.Context, after *int64, maxEvents int) (Object
 			return err
 		}
 		active, archived := []Object{}, []Object{}
-		for _, p := range threads {
+		for _, id := range ids {
+			if rec, ok := shells[id]; ok {
+				if rec["deletedAt"] != nil {
+					continue
+				}
+				row := Obj(rec["shell"])
+				if rec["archivedAt"] == nil {
+					active = append(active, row)
+				} else {
+					archived = append(archived, row)
+				}
+				continue
+			}
+			p, err := tx.Get("thread", id)
+			if err != nil {
+				if errors.Is(err, store.ErrNotFound) {
+					continue
+				}
+				return err
+			}
 			t := Obj(p["thread"])
 			if t["deletedAt"] != nil {
 				continue
@@ -201,6 +337,17 @@ func (e *Engine) shell(ctx context.Context, after *int64, maxEvents int) (Object
 				archived = append(archived, ShellThread(p))
 			}
 		}
+		sortShell := func(rows []Object) {
+			sort.Slice(rows, func(i, j int) bool {
+				ti, tj := Text(rows[i]["updatedAt"]), Text(rows[j]["updatedAt"])
+				if ti != tj {
+					return ti > tj
+				}
+				return Text(rows[i]["id"]) < Text(rows[j]["id"])
+			})
+		}
+		sortShell(active)
+		sortShell(archived)
 		pp := []Object{}
 		for _, p := range projects {
 			if p["deletedAt"] == nil {
@@ -213,11 +360,71 @@ func (e *Engine) shell(ctx context.Context, after *int64, maxEvents int) (Object
 	return out, err
 }
 func (e *Engine) ThreadShell(ctx context.Context, id string) (Object, error) {
-	detail, err := e.GetThread(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	return ShellThread(Obj(detail["projection"])), nil
+	var out Object
+	err := e.Store.View(ctx, func(tx *store.Tx) error {
+		rec, err := tx.Get("thread_shell", id)
+		if err == nil {
+			row := shallowCloneObject(Obj(rec["shell"]))
+			if _, ok := rec["deletedAt"]; ok {
+				row["deletedAt"] = rec["deletedAt"]
+			}
+			if _, ok := rec["archivedAt"]; ok {
+				row["archivedAt"] = rec["archivedAt"]
+			}
+			out = row
+			return nil
+		}
+		if !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+		p, err := tx.Get("thread", id)
+		if err != nil {
+			return err
+		}
+		out = ShellThread(store.NormalizeThreadProjection(p))
+		return nil
+	})
+	return out, err
+}
+
+func (e *Engine) ThreadExists(ctx context.Context, id string) (bool, error) {
+	var exists bool
+	err := e.Store.View(ctx, func(tx *store.Tx) error {
+		var err error
+		exists, err = tx.Has("thread", id)
+		return err
+	})
+	return exists, err
+}
+
+func (e *Engine) ThreadTitles(ctx context.Context, ids []any) (Object, error) {
+	out := Object{}
+	err := e.Store.View(ctx, func(tx *store.Tx) error {
+		for _, rawID := range ids {
+			id := Text(rawID)
+			if id == "" {
+				continue
+			}
+			rec, err := tx.Get("thread_shell", id)
+			if err == nil {
+				out[id] = Obj(rec["shell"])["title"]
+				continue
+			}
+			if !errors.Is(err, store.ErrNotFound) {
+				return err
+			}
+			p, err := tx.Get("thread", id)
+			if err != nil {
+				if errors.Is(err, store.ErrNotFound) {
+					continue
+				}
+				return err
+			}
+			out[id] = Obj(p["thread"])["title"]
+		}
+		return nil
+	})
+	return out, err
 }
 
 func ShellThread(p Object) Object {
@@ -284,6 +491,9 @@ func ShellThread(p Object) Object {
 	if latest != nil {
 		s["latestRunId"], s["status"] = latest["id"], latest["status"]
 		s["latestRunRequestedAt"], s["latestRunStartedAt"], s["latestRunCompletedAt"] = latest["requestedAt"], latest["startedAt"], latest["completedAt"]
+		if parseTime(latest["completedAt"]).After(parseTime(s["updatedAt"])) {
+			s["updatedAt"] = latest["completedAt"]
+		}
 	}
 	s["activeRunId"] = active["id"]
 	s["activityRunStatus"], s["activityRunStartedAt"] = activity["status"], activity["startedAt"]
@@ -1173,4 +1383,103 @@ func (e *Engine) Search(ctx context.Context, query string) ([]Object, error) {
 	}
 	sort.Slice(matches, func(i, j int) bool { return Text(matches[i]["updatedAt"]) > Text(matches[j]["updatedAt"]) })
 	return matches, nil
+}
+
+func ValidateThreadTag(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", errors.New("label must not be empty")
+	}
+	if utf8.RuneCountInString(trimmed) > 64 {
+		return "", errors.New("label must be at most 64 characters")
+	}
+	for _, r := range trimmed {
+		if unicode.IsControl(r) {
+			return "", errors.New("label must be a single line of text")
+		}
+	}
+	return trimmed, nil
+}
+
+func (e *Engine) RenameThreadLabel(ctx context.Context, rawOldTag, rawNewTag string, settingsHasOld bool) (int, error) {
+	oldTag, err := ValidateThreadTag(rawOldTag)
+	if err != nil {
+		return 0, fmt.Errorf("invalid old label: %w", err)
+	}
+	newTag, err := ValidateThreadTag(rawNewTag)
+	if err != nil {
+		return 0, fmt.Errorf("invalid new label: %w", err)
+	}
+	if oldTag == newTag {
+		return 0, errors.New("new label must differ from old label")
+	}
+	renamed := 0
+	_, err = e.Store.Update(ctx, "", nil, func(tx *store.Tx) (any, error) {
+		records, listErr := tx.List("thread")
+		if listErr != nil {
+			return nil, listErr
+		}
+		foundInThreads := false
+		var toUpdate []Object
+		for _, p := range records {
+			t := Obj(p["thread"])
+			if t["deletedAt"] != nil || Text(t["id"]) == "" {
+				continue
+			}
+			hasOld := false
+			for _, rawTag := range Arr(t["tags"]) {
+				tag := strings.TrimSpace(Text(rawTag))
+				if tag == newTag {
+					return nil, fmt.Errorf("label %q already exists", newTag)
+				}
+				if tag == oldTag {
+					hasOld = true
+					foundInThreads = true
+				}
+			}
+			if hasOld {
+				toUpdate = append(toUpdate, p)
+			}
+		}
+		if !foundInThreads && !settingsHasOld {
+			return nil, fmt.Errorf("label %q does not exist", oldTag)
+		}
+		for _, p := range toUpdate {
+			t := Obj(p["thread"])
+			threadID := Text(t["id"])
+			out := make([]any, 0, len(Arr(t["tags"])))
+			seen := map[string]bool{}
+			for _, rawTag := range Arr(t["tags"]) {
+				orig := Text(rawTag)
+				tag := strings.TrimSpace(orig)
+				if tag == oldTag {
+					if !seen[newTag] {
+						seen[newTag] = true
+						out = append(out, newTag)
+					}
+					continue
+				}
+				if tag != "" {
+					if seen[tag] {
+						continue
+					}
+					seen[tag] = true
+				}
+				out = append(out, orig)
+			}
+			t["tags"] = out
+			if emitErr := emit(tx, threadID, "thread.tags-updated", t); emitErr != nil {
+				return nil, emitErr
+			}
+			if putErr := tx.Put("thread", threadID, p); putErr != nil {
+				return nil, putErr
+			}
+			renamed++
+		}
+		return Object{"renamedThreadCount": renamed}, nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	return renamed, nil
 }

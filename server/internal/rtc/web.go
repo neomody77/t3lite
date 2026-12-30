@@ -221,9 +221,11 @@ func (h *webHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	reply["bulkProbeVersion"] = 1
 	if h.snapshots != nil {
 		reply["snapshotVersion"] = 1
+		reply["snapshotCompression"] = []string{"gzip"}
 	}
 	if srv.rpc != nil {
 		reply["rpcVersion"] = 1
+		reply["rpcCompression"] = []string{"gzip"}
 	}
 	body, err := json.Marshal(reply)
 	if err != nil {

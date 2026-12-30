@@ -45,6 +45,40 @@ func TestBuildHostInstructions(t *testing.T) {
 	}
 }
 
+func TestBuildHostInstructionsActiveSkillsAndHash(t *testing.T) {
+	base := BuildHostInstructions(HostInstructionsInput{
+		HostLabel: "studio",
+		Driver:    "codex",
+		Cwd:       "/tmp/workspace",
+	})
+	withSkill := BuildHostInstructions(HostInstructionsInput{
+		HostLabel: "studio",
+		Driver:    "codex",
+		Cwd:       "/tmp/workspace",
+		ActiveSkills: []SkillInstruction{
+			{
+				ID:       "release-helper",
+				Name:     "Release Helper",
+				FilePath: "/tmp/base/skills/release-helper/SKILL.md",
+				Content:  "Always verify checksums before publishing.",
+			},
+		},
+	})
+	for _, want := range []string{
+		"## Active skills",
+		"### Release Helper (`release-helper`)",
+		"Managed file: `/tmp/base/skills/release-helper/SKILL.md`",
+		"Always verify checksums before publishing.",
+	} {
+		if !strings.Contains(withSkill, want) {
+			t.Fatalf("expected active skills section to contain %q, got:\n%s", want, withSkill)
+		}
+	}
+	if instructionsHash(base) == instructionsHash(withSkill) {
+		t.Fatalf("expected instructionsHash to change when active skills change")
+	}
+}
+
 func TestWrapACPInstructionsPreservesSlashCommands(t *testing.T) {
 	if got := wrapACPInstructions("/compact keep decisions", "hello"); got != "/compact keep decisions" {
 		t.Fatalf("expected slash command untouched, got %q", got)
@@ -97,5 +131,46 @@ func TestACPInstructionsDedupAndReinject(t *testing.T) {
 	}
 	if !strings.Contains(prompts[3], "<t3lite_instructions>\ninst-v2\n</t3lite_instructions>") {
 		t.Fatalf("expected fresh fourth turn re-wrapped, got %q", prompts[3])
+	}
+}
+
+func TestBuildHostInstructionsAvailableSkillsLeanMode(t *testing.T) {
+	text := BuildHostInstructions(HostInstructionsInput{
+		HostLabel: "studio",
+		Driver:    "antigravity",
+		Cwd:       "/tmp/workspace",
+		AvailableSkills: []AvailableSkillEntry{
+			{
+				ID:       "wiki",
+				Name:     "Workspace",
+				Summary:  "Read/write Markdown pages and live SQLite widgets.",
+				FilePath: "/tmp/plugins/wiki/SKILL.md",
+			},
+			{
+				ID:       "t3lite-tasks",
+				Name:     "Subagent tasks",
+				Summary:  "Delegate async child threads via t3lite task CLI.",
+				FilePath: "/tmp/runtime/skills/t3lite-tasks/SKILL.md",
+			},
+		},
+	})
+	for _, want := range []string{
+		"## Available T3Lite skills",
+		"on demand",
+		"**Workspace** (`wiki`)",
+		"`/tmp/plugins/wiki/SKILL.md`",
+		"**Subagent tasks** (`t3lite-tasks`)",
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("expected %q in:\n%s", want, text)
+		}
+	}
+	for _, forbidden := range []string{
+		"## Enabled plugins and MCP servers",
+		"## Subagent delegation",
+	} {
+		if strings.Contains(text, forbidden) {
+			t.Fatalf("did not expect %q in lean skill-only mode:\n%s", forbidden, text)
+		}
 	}
 }

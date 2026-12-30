@@ -142,3 +142,101 @@ func TestConnectionPathFollowsOnlyItsOwnGeneration(t *testing.T) {
 		t.Fatal("stale lease")
 	}
 }
+
+func TestWebRPCGzipCompression(t *testing.T) {
+	f := setup(t)
+	_, session := browser(t, f)
+	lease, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	gate := &directGate{parent: lease, pacer: newBulkPacer()}
+	gate.change(true)
+	h := &webHandler{Service: f.s, rpc: func(ctx context.Context, got *auth.Session, c RPCStream) {
+		if err := c.Ready(); err != nil {
+			return
+		}
+		for {
+			data, err := c.ReadMessage(ctx)
+			if err != nil {
+				return
+			}
+			if c.WriteMessage(ctx, data) != nil {
+				return
+			}
+		}
+	}}
+	dial := func(hello string) net.Conn {
+		t.Helper()
+		a, b := net.Pipe()
+		t.Cleanup(func() { b.Close() })
+		must(t, b.SetDeadline(time.Now().Add(3*time.Second)))
+		go h.runRPC(gate.snapshot(), session, a, "secret", gate)
+		must(t, writeFrame(b, []byte(hello), true))
+		return b
+	}
+
+	const gzipHello = `{"type":"auth","version":1,"environmentId":"test","role":"rpc","token":"secret","orchestrationProtocol":2,"compression":"gzip"}`
+	c := dial(gzipHello)
+	ready := recvJSON(t, c, "ready")
+	if ready["compression"] != "gzip" {
+		t.Fatalf("expected ready compression=gzip, got %#v", ready)
+	}
+
+	large := []byte(`{"_tag":"Echo","payload":"` + strings.Repeat("hello-gzip-world-", 300) + `"}`)
+	must(t, writeRPCFrame(c, large, true, MaxRPCMessage+1))
+	var header [5]byte
+	_, err := io.ReadFull(c, header[:])
+	must(t, err)
+	if header[4] != rpcGzipFrameType {
+		t.Fatalf("expected gzip frame type %d, got %d", rpcGzipFrameType, header[4])
+	}
+	wireLen := int(binary.BigEndian.Uint32(header[:4])) - 1
+	if wireLen >= len(large) {
+		t.Fatalf("expected compressed len < %d, got %d", len(large), wireLen)
+	}
+	body := make([]byte, wireLen)
+	_, err = io.ReadFull(c, body)
+	must(t, err)
+	got, err := readRPCFrame(bytes.NewReader(append(header[:], body...)), true, MaxRPCMessage+1)
+	must(t, err)
+	if !bytes.Equal(got, large) {
+		t.Fatal("round-tripped gzip payload mismatch")
+	}
+
+	small := []byte(`{"_tag":"Ping"}`)
+	must(t, writeRPCFrame(c, small, true, MaxRPCMessage+1))
+	_, err = io.ReadFull(c, header[:])
+	must(t, err)
+	if header[4] != 1 {
+		t.Fatalf("expected uncompressed frame type 1 for small payload, got %d", header[4])
+	}
+	smallBody := make([]byte, int(binary.BigEndian.Uint32(header[:4]))-1)
+	_, err = io.ReadFull(c, smallBody)
+	must(t, err)
+	if !bytes.Equal(smallBody, small) {
+		t.Fatal("small payload mismatch")
+	}
+
+	corrupt := []byte{0, 0, 0, 4, rpcGzipFrameType, 0x1f, 0x8b, 0x00}
+	_, err = c.Write(corrupt)
+	must(t, err)
+	if _, err := c.Read(make([]byte, 1)); err != io.EOF {
+		t.Fatalf("expected EOF on corrupt gzip, got %v", err)
+	}
+
+	const plainHello = `{"type":"auth","version":1,"environmentId":"test","role":"rpc","token":"secret","orchestrationProtocol":2}`
+	plain := dial(plainHello)
+	plainReady := recvJSON(t, plain, "ready")
+	if _, has := plainReady["compression"]; has {
+		t.Fatalf("unexpected compression on plain ready: %#v", plainReady)
+	}
+	must(t, writeRPCFrame(plain, large, true, MaxRPCMessage+1))
+	if _, err := plain.Read(make([]byte, 1)); err != io.EOF {
+		t.Fatalf("expected EOF when sending gzip to unnegotiated peer, got %v", err)
+	}
+
+	const badHello = `{"type":"auth","version":1,"environmentId":"test","role":"rpc","token":"secret","orchestrationProtocol":2,"compression":"brotli"}`
+	bad := dial(badHello)
+	if _, err := bad.Read(make([]byte, 1)); err != io.EOF {
+		t.Fatalf("expected EOF for invalid compression value, got %v", err)
+	}
+}

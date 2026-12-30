@@ -57,4 +57,27 @@ func TestSnapshotChannelScope(t *testing.T) {
 	if _, ok := p.newStream(req); ok {
 		t.Fatal("accepted mutation")
 	}
+
+	req.Method = "GET"
+	req.Path = "/api/orchestration/shell"
+	req.Headers = map[string]string{protocol: "2", "accept-encoding": "gzip"}
+	st, ok := p.newStream(req)
+	if !ok {
+		t.Fatal("rejected valid accept-encoding: gzip on snapshot")
+	}
+	defer st.cancel()
+	if st.req.Header.Get("Accept-Encoding") != "gzip" {
+		t.Fatalf("expected Accept-Encoding gzip forwarded, got %q", st.req.Header.Get("Accept-Encoding"))
+	}
+	for _, bad := range []map[string]string{
+		{protocol: "2", "accept-encoding": "br"},
+		{protocol: "2", "accept-encoding": "gzip, br"},
+		{protocol: "2", "content-encoding": "gzip"},
+		{"accept-encoding": "gzip"},
+	} {
+		req.Headers = bad
+		if _, ok := p.newStream(req); ok {
+			t.Fatalf("accepted invalid snapshot headers %v", bad)
+		}
+	}
 }

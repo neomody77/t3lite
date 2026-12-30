@@ -1848,6 +1848,26 @@
     ],
     "type": "object"
   },
+  "filesystem.watchDirectory": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": true,
+    "properties": {
+      "path": {
+        "minLength": 1,
+        "type": "string"
+      },
+      "subdirectories": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "path"
+    ],
+    "type": "object"
+  },
   "git.preparePullRequestThread": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "additionalProperties": true,
@@ -10351,6 +10371,14 @@
       "acceptCompactIds": {
         "type": "boolean"
       },
+      "initialMaxUserTurns": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "initialMaxBytes": {
+        "type": "integer",
+        "minimum": 0
+      },
       "acceptCompactTurnItems": {
         "type": "boolean"
       },
@@ -17571,6 +17599,27 @@
     ],
     "type": "object"
   },
+  "server.renameThreadLabel": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": true,
+    "properties": {
+      "newTag": {
+        "maxLength": 64,
+        "minLength": 1,
+        "type": "string"
+      },
+      "oldTag": {
+        "maxLength": 64,
+        "minLength": 1,
+        "type": "string"
+      }
+    },
+    "required": [
+      "oldTag",
+      "newTag"
+    ],
+    "type": "object"
+  },
   "server.reportClientActivity": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "additionalProperties": true,
@@ -21080,6 +21129,185 @@
     ],
     "type": "object"
   },
+  "skills.get": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": true,
+    "properties": {
+      "skillId": {
+        "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+        "type": "string"
+      }
+    },
+    "required": [
+      "skillId"
+    ],
+    "type": "object"
+  },
+  "skills.getThread": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": true,
+    "properties": {
+      "threadId": {
+        "minLength": 1,
+        "type": "string"
+      }
+    },
+    "required": [
+      "threadId"
+    ],
+    "type": "object"
+  },
+  "skills.install": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": true,
+    "properties": {
+      "content": {
+        "type": "string"
+      },
+      "defaultEnabled": {
+        "type": "boolean"
+      },
+      "description": {
+        "type": "string"
+      },
+      "id": {
+        "type": "string"
+      },
+      "localPath": {
+        "type": "string"
+      },
+      "name": {
+        "type": "string"
+      },
+      "overwrite": {
+        "type": "boolean"
+      },
+      "ref": {
+        "type": "string"
+      },
+      "sourceKind": {
+        "enum": [
+          "git",
+          "local",
+          "manual"
+        ],
+        "type": "string"
+      },
+      "subpath": {
+        "type": "string"
+      },
+      "url": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "sourceKind"
+    ],
+    "type": "object"
+  },
+  "skills.list": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "not": {
+      "type": "null"
+    }
+  },
+  "skills.refresh": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": true,
+    "properties": {
+      "skillId": {
+        "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+        "type": "string"
+      }
+    },
+    "required": [
+      "skillId"
+    ],
+    "type": "object"
+  },
+  "skills.remove": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": true,
+    "properties": {
+      "skillId": {
+        "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+        "type": "string"
+      }
+    },
+    "required": [
+      "skillId"
+    ],
+    "type": "object"
+  },
+  "skills.scanLocal": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": true,
+    "properties": {
+      "roots": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "type": "object"
+  },
+  "skills.setDefaultEnabled": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": true,
+    "properties": {
+      "defaultEnabled": {
+        "type": "boolean"
+      },
+      "skillId": {
+        "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+        "type": "string"
+      }
+    },
+    "required": [
+      "skillId",
+      "defaultEnabled"
+    ],
+    "type": "object"
+  },
+  "skills.setThread": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": true,
+    "properties": {
+      "overrides": {
+        "type": "object"
+      },
+      "reset": {
+        "type": "boolean"
+      },
+      "threadId": {
+        "minLength": 1,
+        "type": "string"
+      }
+    },
+    "required": [
+      "threadId"
+    ],
+    "type": "object"
+  },
+  "skills.updateContent": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": true,
+    "properties": {
+      "content": {
+        "type": "string"
+      },
+      "skillId": {
+        "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+        "type": "string"
+      }
+    },
+    "required": [
+      "skillId",
+      "content"
+    ],
+    "type": "object"
+  },
   "sourceControl.appAccess": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "additionalProperties": true,
@@ -21371,6 +21599,16 @@
     "not": {
       "type": "null"
     }
+  },
+  "subscribePanelEvents": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "additionalProperties": true,
+    "properties": {
+      "afterSequence": {
+        "type": "number"
+      }
+    },
+    "type": "object"
   },
   "subscribeProjectClones": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",

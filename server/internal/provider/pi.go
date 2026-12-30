@@ -679,10 +679,10 @@ func piExtractNumber(m map[string]any, keys ...string) (int, bool) {
 	return 0, false
 }
 
-func emitPiUsage(emit eventSink, raw any, contextWindow int) {
+func piUsageEvent(raw any, contextWindow int) (map[string]any, string, bool) {
 	usage := obj(raw)
 	if len(usage) == 0 {
-		return
+		return nil, "", false
 	}
 	input, hasInput := piExtractNumber(usage, "input", "inputTokens")
 	output, hasOutput := piExtractNumber(usage, "output", "outputTokens")
@@ -691,7 +691,7 @@ func emitPiUsage(emit eventSink, raw any, contextWindow int) {
 	reasoning, _ := piExtractNumber(usage, "reasoning", "reasoningOutputTokens")
 	total, hasTotal := piExtractNumber(usage, "totalTokens", "total")
 	if !hasInput && !hasOutput && !hasTotal {
-		return
+		return nil, "", false
 	}
 	totalInput := input + cacheRead + cacheWrite
 	used := total
@@ -708,7 +708,14 @@ func emitPiUsage(emit eventSink, raw any, contextWindow int) {
 	if contextWindow > 0 {
 		payload["maxTokens"] = contextWindow
 	}
-	emit("usage", payload)
+	key := fmt.Sprintf("%d:%d:%d:%d:%d:%d", used, totalInput, cacheRead, output, reasoning, contextWindow)
+	return payload, key, true
+}
+
+func emitPiUsage(emit eventSink, raw any, contextWindow int) {
+	if payload, _, ok := piUsageEvent(raw, contextWindow); ok {
+		emit("usage", payload)
+	}
 }
 
 func piWithEnv(cfg instanceConfig, extra map[string]string) instanceConfig {
@@ -924,6 +931,20 @@ func (m *Manager) runPi(ctx context.Context, req Request, cfg instanceConfig, ru
 	settled := false
 	nativeAborted := false
 	var turnErr error
+	var lastUsageKey string
+	var lastUsageAt time.Time
+	emitUsage := func(raw any, force bool) {
+		payload, key, ok := piUsageEvent(raw, contextWindow)
+		if !ok || key == lastUsageKey {
+			return
+		}
+		if !force && !lastUsageAt.IsZero() && time.Since(lastUsageAt) < time.Second {
+			return
+		}
+		lastUsageKey = key
+		lastUsageAt = time.Now()
+		emit("usage", payload)
+	}
 	settleProbeSeq := 0
 	settleProbeID := ""
 	var settleTimer *time.Timer
@@ -1123,7 +1144,7 @@ func (m *Manager) runPi(ctx context.Context, req Request, cfg instanceConfig, ru
 			case "message_update":
 				sawActivity = true
 				stopSettleTimer()
-				emitPiUsage(emit, msg["usage"], contextWindow)
+				emitUsage(msg["usage"], false)
 				deltaEv := obj(msg["assistantMessageEvent"])
 				deltaType := str(deltaEv["type"])
 				contentIdx, _ := asInt(deltaEv["contentIndex"])
@@ -1173,7 +1194,7 @@ func (m *Manager) runPi(ctx context.Context, req Request, cfg instanceConfig, ru
 				}
 				finalText := piContentText(message["content"])
 				closeOpenStreams(finalText)
-				emitPiUsage(emit, message["usage"], contextWindow)
+				emitUsage(message["usage"], true)
 				switch str(message["stopReason"]) {
 				case "error":
 					if turnErr == nil {

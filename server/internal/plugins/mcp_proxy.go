@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -15,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"t3lite.local/server/internal/runtimeipc"
 )
 
 const InternalMCPProxyFlag = "--internal-plugin-mcp-proxy"
@@ -23,6 +26,7 @@ const (
 	EnvAuditEndpoint      = "T3LITE_AUDIT_ENDPOINT"
 	EnvAuditToken         = "T3LITE_AUDIT_TOKEN"
 	EnvAuditFallbackFile  = "T3LITE_AUDIT_FALLBACK_FILE"
+	EnvInternalSocket     = "T3LITE_INTERNAL_SOCKET"
 	EnvPluginName         = "T3LITE_PLUGIN_NAME"
 	EnvMCPServerName      = "T3LITE_MCP_SERVER_NAME"
 	EnvRunID              = "T3LITE_RUN_ID"
@@ -175,15 +179,12 @@ func extractMCPResultOutcome(respErr *struct {
 	return "ok", nil, ""
 }
 
-func emitProxyAudit(client *http.Client, endpoint, token, fallbackFile string, rec AuditRecord) {
-	if endpoint != "" && token != "" {
+func emitProxyAudit(client *http.Client, internalSocket, endpoint, token, fallbackFile string, rec AuditRecord) {
+	if token != "" && (internalSocket != "" || endpoint != "") {
 		if encoded, err := json.Marshal(rec); err == nil {
-			reqCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			req, reqErr := http.NewRequestWithContext(reqCtx, http.MethodPost, endpoint, bytes.NewReader(encoded))
-			if reqErr == nil {
-				req.Header.Set("Content-Type", "application/json")
-				req.Header.Set("Authorization", "Bearer "+token)
-				resp, doErr := client.Do(req)
+			if internalSocket != "" {
+				reqCtx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+				resp, doErr := runtimeipc.PostUnixWithRetry(reqCtx, internalSocket, "/internal/plugin/v1/audit", token, nil, encoded, 6*time.Second)
 				if doErr == nil {
 					_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 					_ = resp.Body.Close()
@@ -195,11 +196,66 @@ func emitProxyAudit(client *http.Client, endpoint, token, fallbackFile string, r
 					cancel()
 				}
 			} else {
-				cancel()
+				reqCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				req, reqErr := http.NewRequestWithContext(reqCtx, http.MethodPost, endpoint, bytes.NewReader(encoded))
+				if reqErr == nil {
+					req.Header.Set("Content-Type", "application/json")
+					req.Header.Set("Authorization", "Bearer "+token)
+					resp, doErr := client.Do(req)
+					if doErr == nil {
+						_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+						_ = resp.Body.Close()
+						cancel()
+						if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+							return
+						}
+					} else {
+						cancel()
+					}
+				} else {
+					cancel()
+				}
 			}
 		}
 	}
 	AppendAuditFallbackFile(fallbackFile, rec)
+}
+
+func startLocalHostProxy(internalSocket string) (net.Listener, *http.Server, error) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, nil, err
+	}
+	mux := http.NewServeMux()
+	forward := func(w http.ResponseWriter, r *http.Request) {
+		body, readErr := io.ReadAll(io.LimitReader(r.Body, 4<<20))
+		if readErr != nil {
+			http.Error(w, "invalid request body", http.StatusBadRequest)
+			return
+		}
+		headers := map[string]string{
+			"Authorization":       r.Header.Get("Authorization"),
+			"X-T3Lite-Plugin-Id":  r.Header.Get("X-T3Lite-Plugin-Id"),
+		}
+		resp, err := runtimeipc.PostUnixWithRetry(r.Context(), internalSocket, r.URL.Path, "", headers, body, 6*time.Second)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		defer resp.Body.Close()
+		if ct := resp.Header.Get("Content-Type"); ct != "" {
+			w.Header().Set("Content-Type", ct)
+		}
+		w.WriteHeader(resp.StatusCode)
+		_, _ = io.Copy(w, io.LimitReader(resp.Body, 8<<20))
+	}
+	mux.HandleFunc("POST /internal/plugin/v1/call", forward)
+	mux.HandleFunc("POST /internal/plugin/v1/audit", forward)
+	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	go func() {
+		_ = srv.Serve(ln)
+	}()
+	return ln, srv, nil
 }
 
 func stripEnvKeys(environ []string, keys ...string) []string {
@@ -232,6 +288,7 @@ func RunMCPProxy(ctx context.Context, args []string, in io.Reader, out io.Writer
 	auditEndpoint := strings.TrimSpace(os.Getenv(EnvAuditEndpoint))
 	auditToken := strings.TrimSpace(os.Getenv(EnvAuditToken))
 	fallbackFile := strings.TrimSpace(os.Getenv(EnvAuditFallbackFile))
+	internalSocket := strings.TrimSpace(os.Getenv(EnvInternalSocket))
 	pluginID := strings.TrimSpace(os.Getenv("T3LITE_PLUGIN_ID"))
 	pluginName := strings.TrimSpace(os.Getenv(EnvPluginName))
 	mcpServerName := strings.TrimSpace(os.Getenv(EnvMCPServerName))
@@ -244,7 +301,27 @@ func RunMCPProxy(ctx context.Context, args []string, in io.Reader, out io.Writer
 	if dir := strings.TrimSpace(os.Getenv("T3LITE_PLUGIN_DIR")); dir != "" {
 		cmd.Dir = dir
 	}
-	cmd.Env = stripEnvKeys(os.Environ(), EnvAuditEndpoint, EnvAuditToken, EnvAuditFallbackFile)
+	var proxyLn net.Listener
+	var proxySrv *http.Server
+	if internalSocket != "" {
+		ln, srv, proxyErr := startLocalHostProxy(internalSocket)
+		if proxyErr == nil {
+			proxyLn = ln
+			proxySrv = srv
+			defer func() {
+				_ = proxySrv.Close()
+				_ = proxyLn.Close()
+			}()
+		}
+	}
+	stripKeys := []string{EnvAuditEndpoint, EnvAuditToken, EnvAuditFallbackFile, EnvInternalSocket}
+	if proxyLn != nil {
+		stripKeys = append(stripKeys, "T3LITE_HOST_ENDPOINT")
+	}
+	cmd.Env = stripEnvKeys(os.Environ(), stripKeys...)
+	if proxyLn != nil {
+		cmd.Env = append(cmd.Env, "T3LITE_HOST_ENDPOINT=http://"+proxyLn.Addr().String()+"/internal/plugin/v1/call")
+	}
 	cmd.Stderr = errOut
 	configureIsolatedProcess(cmd)
 
@@ -273,7 +350,7 @@ func RunMCPProxy(ctx context.Context, args []string, in io.Reader, out io.Writer
 		auditWG.Add(1)
 		go func() {
 			defer auditWG.Done()
-			emitProxyAudit(httpClient, auditEndpoint, auditToken, fallbackFile, rec)
+			emitProxyAudit(httpClient, internalSocket, auditEndpoint, auditToken, fallbackFile, rec)
 		}()
 	}
 

@@ -15,7 +15,23 @@ type Manifest struct {
 	Contributes       Contributes    `json:"contributes,omitempty"`
 	Runtime           *RuntimeSpec   `json:"runtime,omitempty"`
 	MCP               *MCPSpec       `json:"mcp,omitempty"`
+	Skill             *SkillSpec     `json:"skill,omitempty"`
 	SettingsSchema    []SettingField `json:"settingsSchema,omitempty"`
+}
+
+type SkillSpec struct {
+	File    string `json:"file"`
+	Summary string `json:"summary,omitempty"`
+}
+
+type SkillEntry struct {
+	ID            string
+	Name          string
+	Summary       string
+	SkillFilePath string
+	PluginDir     string
+	ContextFile   string
+	Env           map[string]string
 }
 
 type Contributes struct {
@@ -85,6 +101,8 @@ type Summary struct {
 	Error          string         `json:"error,omitempty"`
 	HasRuntime     bool           `json:"hasRuntime"`
 	HasMCP         bool           `json:"hasMcp"`
+	HasSkill       bool           `json:"hasSkill"`
+	AgentMode      string         `json:"agentMode,omitempty"`
 	MCPServerName  string         `json:"mcpServerName,omitempty"`
 	Capabilities   []string       `json:"capabilities,omitempty"`
 	SidebarPages   []SidebarPage  `json:"sidebarPages"`
@@ -113,6 +131,7 @@ type Config struct {
 	HostEndpoint       string
 	HostToken          string
 	AuditEndpoint      string
+	InternalSocket     string
 	HostTokenForPlugin func(pluginID string) string
 	MCPProxyBinary     string
 	ResolveActor       func(context.Context) AuditActor

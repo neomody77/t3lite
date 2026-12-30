@@ -33,6 +33,8 @@ func pluginMethodCapability(method string) string {
 	case "core.workspace.listProjects", "core.workspace.listProviders", "core.workspace.getEnvironment",
 		"host.listProjects", "host.listProviders", "host.getProviderLimits":
 		return "workspace.read"
+	case "core.workspace.addProject", "host.addProject":
+		return "workspace.write"
 	case "core.threads.list", "core.threads.get", "host.getThreadStatus":
 		return "threads.read"
 	case "core.threads.create", "core.threads.sendMessage", "core.threads.stop", "host.launchAgent":
@@ -209,6 +211,8 @@ func (s *Server) callInternalPluginMethod(ctx context.Context, pluginID, method 
 	// Host API v1 (core.*)
 	case "core.workspace.listProjects":
 		return s.pluginHostListProjects(ctx)
+	case "core.workspace.addProject", "host.addProject":
+		return s.pluginCoreAddProject(ctx, args)
 	case "core.workspace.listProviders":
 		return s.pluginCoreListProviders(ctx, args)
 	case "core.workspace.getEnvironment":
@@ -258,6 +262,73 @@ func (s *Server) callInternalPluginMethod(ctx context.Context, pluginID, method 
 	default:
 		return nil, errors.New("unknown plugin host method: " + method)
 	}
+}
+
+func (s *Server) pluginCoreAddProject(ctx context.Context, args Object) (Object, error) {
+	rawRoot := strings.TrimSpace(orchestration.Text(args["workspaceRoot"]))
+	if rawRoot == "" {
+		return nil, errors.New("workspaceRoot is required")
+	}
+	if rawRoot == "~" || strings.HasPrefix(rawRoot, "~/") {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			if rawRoot == "~" {
+				rawRoot = home
+			} else {
+				rawRoot = filepath.Join(home, strings.TrimPrefix(rawRoot, "~/"))
+			}
+		}
+	}
+	root := filepath.Clean(rawRoot)
+	if !filepath.IsAbs(root) {
+		return nil, errors.New("workspaceRoot must be absolute")
+	}
+	info, err := os.Stat(root)
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		return nil, errors.New("workspaceRoot is not a directory")
+	}
+	canonRoot := root
+	if eval, e := filepath.EvalSymlinks(root); e == nil {
+		canonRoot = eval
+	}
+	snap, err := s.Engine.Projects(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range asObjectSlice(snap["projects"]) {
+		if p == nil || p["deletedAt"] != nil {
+			continue
+		}
+		existingRaw := strings.TrimSpace(orchestration.Text(p["workspaceRoot"]))
+		if existingRaw == "" {
+			continue
+		}
+		existingClean := filepath.Clean(existingRaw)
+		existingCanon := existingClean
+		if eval, e := filepath.EvalSymlinks(existingClean); e == nil {
+			existingCanon = eval
+		}
+		if existingClean == root || existingCanon == canonRoot {
+			return Object{"project": p, "created": false}, nil
+		}
+	}
+	title := strings.TrimSpace(orchestration.Text(args["title"]))
+	if title == "" {
+		title = filepath.Base(root)
+	}
+	created, err := s.Engine.MutateProject(ctx, Object{
+		"type":          "project.create",
+		"commandId":     orchestration.ID(),
+		"projectId":     orchestration.ID(),
+		"title":         title,
+		"workspaceRoot": root,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return Object{"project": created, "created": true}, nil
 }
 
 func (s *Server) pluginCoreListProviders(ctx context.Context, args Object) (Object, error) {
@@ -359,13 +430,18 @@ func (s *Server) pluginCoreListThreads(ctx context.Context, args Object) (Object
 			continue
 		}
 		items = append(items, Object{
-			"id":         orchestration.Text(t["id"]),
-			"projectId":  pid,
-			"title":      orchestration.Text(t["title"]),
-			"status":     orchestration.Text(t["status"]),
-			"createdAt":  t["createdAt"],
-			"updatedAt":  t["updatedAt"],
-			"archivedAt": t["archivedAt"],
+			"id":                 orchestration.Text(t["id"]),
+			"projectId":          pid,
+			"title":              orchestration.Text(t["title"]),
+			"status":             orchestration.Text(t["status"]),
+			"activeRunId":        t["activeRunId"],
+			"activityRunStatus":  t["activityRunStatus"],
+			"hasPendingApproval": t["pendingRuntimeRequest"] != nil,
+			"model":              orchestration.Obj(t["modelSelection"])["model"],
+			"branch":             orchestration.Text(t["branch"]),
+			"createdAt":          t["createdAt"],
+			"updatedAt":          t["updatedAt"],
+			"archivedAt":         t["archivedAt"],
 		})
 		if len(items) >= limit {
 			break

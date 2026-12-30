@@ -89,7 +89,10 @@ type acpSession struct {
 	sessionID       string
 	turnID          string
 	messageID       string
+	sourceMessageID string
+	toolSinceText   bool
 	inHistoryReplay bool
+	resumed         bool
 	requests        map[string]acpPendingRequest
 	tools           map[string]map[string]any
 	toolOutputs     map[string]*acpBoundedText
@@ -145,7 +148,7 @@ func (m *Manager) runACP(ctx context.Context, req Request, cfg instanceConfig, r
 	if inst != "" && !strings.HasPrefix(strings.TrimSpace(req.Prompt), "/") {
 		instHash = instructionsHash(inst)
 		m.mu.Lock()
-		alreadySent := m.sentInstructions[instKey] == instHash
+		alreadySent := m.sentInstructions[instKey] == instHash || (req.LastInstructionsHash != "" && req.LastInstructionsHash == instHash)
 		m.mu.Unlock()
 		if !alreadySent {
 			req.Prompt = wrapACPInstructions(req.Prompt, inst)
@@ -484,6 +487,8 @@ func (s *acpSession) openSession(cwd, resumeID string) error {
 			return err
 		}
 		sessionID = str(res["sessionId"])
+	} else {
+		s.resumed = true
 	}
 	if sessionID == "" {
 		return fmt.Errorf("%s did not return an ACP sessionId", s.flavor.displayName)
@@ -515,7 +520,7 @@ func (s *acpSession) configureSession(req Request, mode string) error {
 	if s.flavor.configureSession != nil {
 		return s.flavor.configureSession(s, req, mode)
 	}
-	if model := modelID(req.Model); model != "" && model != s.setup.CurrentModelID {
+	if model := modelID(req.Model); model != "" && (s.resumed || model != s.setup.CurrentModelID) {
 		if err := s.setModel(model); err != nil {
 			return err
 		}
@@ -529,6 +534,16 @@ func (s *acpSession) configureSession(req Request, mode string) error {
 				return err
 			}
 			s.setup.CurrentModeID = targetMode
+		}
+	}
+	if effort := firstNonEmpty(strings.TrimSpace(str(req.Options["effort"])), strings.TrimSpace(str(req.Options["reasoningEffort"]))); effort != "" {
+		if opt, ok := s.findConfigOption("effort", "reasoningEffort", "thought_level", "effortLevel"); ok {
+			vals := s.configOptionValues(opt)
+			if (len(vals) == 0 || hasString(vals, effort)) && str(opt["currentValue"]) != effort {
+				if err := s.setConfigOption(str(opt["id"]), effort); err != nil {
+					return err
+				}
+			}
 		}
 	}
 	return nil
@@ -742,6 +757,24 @@ func (s *acpSession) call(method string, params map[string]any) (map[string]any,
 				steer.finish(key, nil)
 				continue
 			}
+			hasNewerOutstanding := latest > seq
+			if !hasNewerOutstanding {
+				for _, outSeq := range outstanding {
+					if outSeq > seq {
+						hasNewerOutstanding = true
+						break
+					}
+				}
+			}
+			if method == "session/prompt" && obj(msg["error"]) == nil && str(obj(msg["result"])["stopReason"]) == "cancelled" && hasNewerOutstanding && s.ctx.Err() == nil {
+				if usage := obj(obj(msg["result"])["usage"]); usage != nil && s.emit != nil {
+					s.emit("usage", usage)
+				}
+				if seq != id {
+					steer.finish(key, nil)
+				}
+				continue
+			}
 			res, err := s.callResult(method, msg, seq != id)
 			if seq != id {
 				steer.finish(key, err)
@@ -934,7 +967,7 @@ func (s *acpSession) handleSessionUpdate(params map[string]any) error {
 	case "agent_message_chunk":
 		if text := acpContentText(update["content"]); text != "" {
 			s.emit("text.delta", map[string]any{
-				"messageId": s.currentMessageID(),
+				"messageId": s.currentMessageID(str(update["messageId"])),
 				"delta":     text,
 			})
 		}
@@ -969,7 +1002,15 @@ func (s *acpSession) handleSessionUpdate(params map[string]any) error {
 	return nil
 }
 
-func (s *acpSession) currentMessageID() string {
+func (s *acpSession) currentMessageID(sourceID string) string {
+	// Across a tool, only an explicit matching ACP message ID proves continuity.
+	if s.sourceMessageID != "" && sourceID != s.sourceMessageID && (sourceID != "" || s.toolSinceText) {
+		s.finishMessage()
+	}
+	s.toolSinceText = false
+	if sourceID != "" {
+		s.sourceMessageID = sourceID
+	}
 	if s.messageID == "" {
 		s.messageID = "msg:acp:" + uuid.NewString()
 	}
@@ -982,6 +1023,8 @@ func (s *acpSession) finishMessage() {
 	}
 	id := s.messageID
 	s.messageID = ""
+	s.sourceMessageID = ""
+	s.toolSinceText = false
 	if s.emit != nil {
 		s.emit("text.completed", map[string]any{"messageId": id})
 	}
@@ -998,7 +1041,11 @@ func (s *acpSession) handleToolUpdate(kind string, update map[string]any) {
 	}
 	item, existing := s.tools[id]
 	if !existing {
-		s.finishMessage()
+		if s.sourceMessageID == "" {
+			s.finishMessage()
+		} else {
+			s.toolSinceText = true
+		}
 		toolName := str(update["title"])
 		if toolName == "" {
 			toolName = str(update["kind"])

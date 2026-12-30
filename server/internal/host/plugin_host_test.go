@@ -218,6 +218,7 @@ func TestPluginHostCoreV1AndCapabilities(t *testing.T) {
 	}
 	writeManifest("viewer", []string{"ui.contribute"})
 	writeManifest("worker", []string{"workspace.read", "threads.read", "threads.write", "telemetry.read", "storage.kv"})
+	writeManifest("manager", []string{"workspace.read", "workspace.write"})
 
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
@@ -264,6 +265,7 @@ func TestPluginHostCoreV1AndCapabilities(t *testing.T) {
 
 	viewerTok := app.pluginTokenFor("viewer")
 	workerTok := app.pluginTokenFor("worker")
+	managerTok := app.pluginTokenFor("manager")
 
 	// Restricted plugin gets 403 and emits a denied audit record.
 	if code, body := post(viewerTok, "core.threads.create", Object{"prompt": "nope"}); code != http.StatusForbidden || body["requiredCapability"] != "threads.write" {
@@ -272,9 +274,27 @@ func TestPluginHostCoreV1AndCapabilities(t *testing.T) {
 	if code, _ := post(viewerTok, "core.telemetry.queryUsageRecords", Object{}); code != http.StatusForbidden {
 		t.Fatalf("expected 403 telemetry.read denial, got %d", code)
 	}
+	if code, body := post(workerTok, "core.workspace.addProject", Object{"workspaceRoot": base}); code != http.StatusForbidden || body["requiredCapability"] != "workspace.write" {
+		t.Fatalf("expected 403 workspace.write denial, got %d body=%#v", code, body)
+	}
 	deniedAudit := app.Plugins.QueryAudit(plugins.AuditQuery{PluginID: "viewer", Channel: "host", Status: "denied", Limit: 10})
 	if len(deniedAudit.Records) != 2 {
 		t.Fatalf("expected 2 denied audit records, got %d: %+v", len(deniedAudit.Records), deniedAudit.Records)
+	}
+
+	// Authorized manager creates a project idempotently via core.workspace.addProject.
+	newRepoDir := filepath.Join(base, "added-repo")
+	if err := os.MkdirAll(newRepoDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	code, added := post(managerTok, "core.workspace.addProject", Object{"workspaceRoot": newRepoDir, "title": "Added Repo"})
+	if code != http.StatusOK || added["created"] != true || orchestration.Text(orchestration.Obj(added["project"])["id"]) == "" {
+		t.Fatalf("unexpected addProject create: %d %#v", code, added)
+	}
+	addedID := orchestration.Text(orchestration.Obj(added["project"])["id"])
+	code, addedAgain := post(managerTok, "core.workspace.addProject", Object{"workspaceRoot": newRepoDir})
+	if code != http.StatusOK || addedAgain["created"] != false || orchestration.Text(orchestration.Obj(addedAgain["project"])["id"]) != addedID {
+		t.Fatalf("unexpected addProject idempotent repeat: %d %#v", code, addedAgain)
 	}
 
 	// Authorized plugin calls all core.* namespaces cleanly.

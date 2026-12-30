@@ -61,8 +61,23 @@ func (p *peer) newStreamContext(parent context.Context, in request) (*stream, bo
 	path := &url.URL{Path: u.Path}
 	snapshot := snapshotPath.MatchString(u.Path)
 	if snapshot {
-		if p.service == nil || p.service.snapshots == nil || in.Method != "GET" || size != 0 || len(in.Path) > 4096 || u.EscapedPath() != u.Path || len(in.Headers) != 1 || in.Headers["x-t3-orchestration-protocol"] != "2" {
+		if p.service == nil || p.service.snapshots == nil || in.Method != "GET" || size != 0 || len(in.Path) > 4096 || u.EscapedPath() != u.Path || len(in.Headers) < 1 || len(in.Headers) > 2 || in.Headers["x-t3-orchestration-protocol"] != "2" {
 			return nil, false
+		}
+		for k, v := range in.Headers {
+			switch k {
+			case "x-t3-orchestration-protocol":
+				if v != "2" {
+					return nil, false
+				}
+			case "accept-encoding":
+				if v != "gzip" {
+					return nil, false
+				}
+				h.Set("Accept-Encoding", "gzip")
+			default:
+				return nil, false
+			}
 		}
 		path.RawQuery = u.RawQuery
 		h.Set("X-T3-Orchestration-Protocol", "2")
@@ -245,7 +260,7 @@ func (s *stream) WriteHeader(status int) {
 	}
 	s.responded = true
 	headers := map[string]string{}
-	for _, k := range []string{"content-type", "content-length", "content-range", "accept-ranges", "content-disposition", "content-security-policy", "x-content-type-options", "cache-control", "last-modified", "x-t3lite-revision"} {
+	for _, k := range []string{"content-type", "content-encoding", "content-length", "content-range", "accept-ranges", "content-disposition", "content-security-policy", "x-content-type-options", "cache-control", "last-modified", "x-t3lite-revision"} {
 		if v := s.header.Get(k); v != "" {
 			headers[k] = v
 		}

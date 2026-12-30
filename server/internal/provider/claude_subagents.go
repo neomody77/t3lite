@@ -46,6 +46,17 @@ func (a *claudeAgents) bind(c *subagent, task string) {
 	a.send(c, "progress", map[string]any{"canStop": true})
 }
 
+// A tool_use only requests background execution. Wait for a native task
+// binding before letting it extend the lifetime of the parent process.
+func (a *claudeAgents) runningBackground() bool {
+	for _, c := range a.tasks {
+		if c.background && !c.done {
+			return true
+		}
+	}
+	return false
+}
+
 func (a *claudeAgents) complete(c *subagent, status, result string) {
 	if c.done {
 		return
@@ -132,9 +143,10 @@ func (a *claudeAgents) task(msg map[string]any) bool {
 		patch := obj(msg["patch"])
 		if patch["is_backgrounded"] == true {
 			a.start(c.id, map[string]any{"background": true})
+			a.bind(c, task)
 		}
 		switch patch["status"] {
-		case "killed":
+		case "killed", "stopped":
 			a.complete(c, "cancelled", "")
 		case "failed":
 			a.complete(c, "failed", "")
@@ -254,9 +266,12 @@ func (a *claudeAgents) receipt(id string, block, result map[string]any) bool {
 	switch {
 	case block["is_error"] == true || result["status"] == "failed":
 		a.complete(c, "failed", "")
+	case result["status"] == "stopped" || result["status"] == "killed":
+		a.complete(c, "cancelled", "")
 	case result["status"] == "async_launched" || result["isAsync"] == true:
 		a.start(c.id, map[string]any{"background": true})
-	case c.background:
+		a.bind(c, str(result["agentId"]))
+	case c.background && result["status"] != "completed":
 		return true
 	default:
 		content := result["content"]

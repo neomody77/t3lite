@@ -125,14 +125,39 @@ func (e *Engine) requestDelegatedTaskTx(tx *store.Tx, cmd Object) (any, error) {
 	parentSelection := Obj(parent["modelSelection"])
 	selection := shallowCloneObject(parentSelection)
 	if override := Obj(cmd["modelSelection"]); len(override) > 0 {
-		if Text(override["instanceId"]) != "" {
-			selection["instanceId"] = override["instanceId"]
+		overrideInstance := Text(override["instanceId"])
+		if overrideInstance != "" && overrideInstance != Text(parentSelection["instanceId"]) {
+			delete(selection, "options")
+		}
+		if overrideInstance != "" {
+			selection["instanceId"] = overrideInstance
 		}
 		if Text(override["model"]) != "" {
 			selection["model"] = override["model"]
 		}
 		if opts, ok := override["options"]; ok {
-			selection["options"] = opts
+			if opts == nil {
+				delete(selection, "options")
+			} else {
+				selection["options"] = opts
+			}
+		}
+	}
+	if instID := Text(selection["instanceId"]); instID != "" {
+		instances := Obj(Obj(e.Settings())["providerInstances"])
+		if Obj(instances[instID]) == nil {
+			alias := ""
+			switch strings.ToLower(strings.NewReplacer("-", "", "_", "", " ", "").Replace(strings.TrimSpace(instID))) {
+			case "claude", "claudecode", "claudeagent", "anthropic":
+				alias = "claudeAgent"
+			case "codex", "codexcli", "openai":
+				alias = "codex"
+			case "antigravity", "agy", "gemini":
+				alias = "antigravity"
+			}
+			if alias != "" {
+				selection["instanceId"] = alias
+			}
 		}
 	}
 	if Text(selection["instanceId"]) == "" || Text(selection["model"]) == "" {

@@ -659,6 +659,86 @@ func TestThreadBoundedHTTPWSAndOracle(t *testing.T) {
 	}
 }
 
+func TestNewestTurnOpenAndOversizedResume(t *testing.T) {
+	s, ctx, token := boundedFixtureServer(t)
+	const id = "latest-first"
+	seedBoundedHostThread(t, s, ctx, id, 13)
+	status, opened := doOrchestrationGET(t, s, token, "/api/orchestration/threads/"+id+"/bounded?maxUserTurns=1&maxBytes=65536&deferWork=1")
+	if status != 200 {
+		t.Fatalf("open status %d", status)
+	}
+	seq := int64(opened["snapshotSequence"].(float64))
+	if _, err := s.Store.Update(ctx, "", Object{}, func(tx *store.Tx) (any, error) {
+		p, err := tx.Get("thread", id)
+		if err != nil {
+			return nil, err
+		}
+		older := map[string]string{}
+		for _, v := range orchestration.Arr(p["messages"])[:8] {
+			msg := orchestration.Obj(v)
+			text := strings.Repeat("older content", 900)
+			msg["text"] = text
+			older[orchestration.Text(msg["id"])] = text
+			if _, err := tx.Emit(id, "domain", Object{"threadId": id, "runId": msg["runId"], "type": "message.updated", "payload": msg}); err != nil {
+				return nil, err
+			}
+		}
+		for _, v := range orchestration.Arr(p["turnItems"]) {
+			item := orchestration.Obj(v)
+			if text, ok := older[orchestration.Text(item["messageId"])]; ok {
+				item["text"] = text
+			}
+		}
+		for _, v := range orchestration.Arr(p["visibleTurnItems"]) {
+			item := orchestration.Obj(orchestration.Obj(v)["item"])
+			if text, ok := older[orchestration.Text(item["messageId"])]; ok {
+				item["text"] = text
+			}
+		}
+		return nil, tx.Put("thread", id, p)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	opts := orchestration.BoundedThreadOptions{MaxUserTurns: 1, MaxEncodedBytes: 65536, DeferWork: true}
+	legacy, high, err := s.loadThreadInitialBatch(ctx, id, true, seq, false, opts)
+	if err != nil || len(legacy) != 8 {
+		t.Fatalf("legacy resume got %d events: %v", len(legacy), err)
+	}
+	resumed, next, err := s.loadThreadInitialBatch(ctx, id, true, seq, true, opts)
+	if err != nil || next != high || len(resumed) != 1 || resumed[0]["kind"] != "snapshot" {
+		t.Fatalf("bounded resume got %d items at %d, want snapshot at %d: %v", len(resumed), next, high, err)
+	}
+	for _, snapshot := range []Object{opened, resumed[0]} {
+		p := orchestration.Obj(snapshot["projection"])
+		msgs := orchestration.Arr(p["messages"])
+		runs := orchestration.Arr(p["runs"])
+		if len(msgs) != 2 || orchestration.Obj(msgs[0])["id"] != "msg-user-13" || orchestration.Obj(msgs[1])["id"] != "msg-asst-13" || len(runs) != 13 || orchestration.Obj(runs[12])["status"] != "completed" {
+			t.Fatal("missing latest messages or status")
+		}
+		var anchor, cursor string
+		for _, v := range orchestration.Arr(p["visibleTurnItems"]) {
+			row := orchestration.Obj(v)
+			item := orchestration.Obj(row["item"])
+			if item["runId"] != "run-13" || item["output"] != nil {
+				t.Fatalf("unexpected item %v", item["id"])
+			}
+			if dw := orchestration.Obj(item["deferredWork"]); orchestration.Text(dw["cursor"]) != "" {
+				anchor = orchestration.Text(row["sourceItemId"])
+				cursor = orchestration.Text(dw["cursor"])
+			}
+		}
+		work, err := s.Engine.GetThreadHistoryPage(ctx, id, orchestration.ThreadHistoryOptions{View: "work", Cursor: cursor, ThroughEntryID: anchor})
+		if err != nil || len(orchestration.Arr(work["items"])) == 0 {
+			t.Fatalf("expand work: %v", err)
+		}
+		older, err := s.Engine.GetThreadHistoryPage(ctx, id, orchestration.ThreadHistoryOptions{View: "conversation", Cursor: orchestration.Text(snapshot["historyCursor"])})
+		items := orchestration.Arr(older["items"])
+		if err != nil || len(items) == 0 || orchestration.Obj(items[len(items)-1])["sourceItemId"] != "item-msg-asst-12" {
+			t.Fatalf("older page does not end at previous reply: %v", err)
+		}
+	}
+}
+
 func TestThreadBoundedReviewRegressions(t *testing.T) {
 	s, ctx, token := boundedFixtureServer(t)
 	const threadID = "thread-host-review-reg"

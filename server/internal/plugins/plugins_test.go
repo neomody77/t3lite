@@ -342,3 +342,87 @@ func TestManifestCapabilitiesNormalizationAndLookup(t *testing.T) {
 		t.Fatal("expected invalid plugin id rejected")
 	}
 }
+
+func TestPluginBootstrapOpensExternalLinksViaHost(t *testing.T) {
+	script := pluginBootstrapScript("demo", "home")
+	for _, needle := range []string{
+		`openExternal: function(url)`,
+		`action: "openExternal"`,
+		`saveFile: function(payload)`,
+		`action: "saveFile"`,
+		`document.addEventListener("click"`,
+		`closest("a[href]")`,
+		`/^(?:https?|mailto):/i`,
+		`window.t3Plugin.host.openExternal(href)`,
+	} {
+		if !strings.Contains(script, needle) {
+			t.Fatalf("plugin bootstrap script missing %q", needle)
+		}
+	}
+}
+
+func TestPluginAgentModeSkillMCPOff(t *testing.T) {
+	base := t.TempDir()
+	root := t.TempDir()
+	pluginDir := filepath.Join(root, "alpha")
+	writeFile(t, filepath.Join(pluginDir, "SKILL.md"), "# Alpha\nUse cli.mjs\n")
+	writeFile(t, filepath.Join(pluginDir, "mcp.mjs"), "// noop\n")
+	manifest := map[string]any{
+		"id":      "alpha",
+		"name":    "Alpha",
+		"version": "1.0.0",
+		"skill":   map[string]any{"file": "SKILL.md", "summary": "Manage Alpha via CLI."},
+		"mcp":     map[string]any{"serverName": "t3lite_alpha", "command": []string{"node", "mcp.mjs"}},
+		"settingsSchema": []any{
+			map[string]any{"key": "agentMode", "label": "Agent mode", "type": "string", "default": "skill"},
+		},
+	}
+	raw, _ := json.Marshal(manifest)
+	writeFile(t, filepath.Join(pluginDir, "plugin.json"), string(raw))
+
+	settings := &memorySettings{}
+	svc, err := New(Config{
+		BaseDir:            base,
+		Roots:              []string{root},
+		Settings:           settings,
+		HostTokenForPlugin: func(id string) string { return "tok-" + id },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+
+	// Default mode is skill: zero MCP servers, one SkillEntry with token + context env.
+	if got := svc.MCPServers(context.Background(), MCPCallMeta{}); len(got) != 0 {
+		t.Fatalf("expected 0 MCP servers in skill mode, got %+v", got)
+	}
+	skills := svc.SkillEntries(context.Background(), MCPCallMeta{ThreadID: "t1"})
+	if len(skills) != 1 || skills[0].ID != "alpha" || skills[0].Env["T3LITE_PLUGIN_TOKEN_ALPHA"] != "tok-alpha" {
+		t.Fatalf("unexpected skill entries: %+v", skills)
+	}
+	if sum := svc.List()[0]; !sum.HasSkill || sum.AgentMode != "skill" {
+		t.Fatalf("unexpected summary in skill mode: %+v", sum)
+	}
+
+	// Override to mcp: returns MCP server, zero skill entries.
+	if _, _, err := svc.UpdateConfig(context.Background(), "alpha", map[string]any{"agentMode": "mcp"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := svc.SkillEntries(context.Background(), MCPCallMeta{}); len(got) != 0 {
+		t.Fatalf("expected 0 skill entries in mcp mode, got %+v", got)
+	}
+	if got := svc.MCPServers(context.Background(), MCPCallMeta{}); len(got) != 1 || got[0].Name != "t3lite_alpha" {
+		t.Fatalf("expected 1 MCP server in mcp mode, got %+v", got)
+	}
+	if sum := svc.List()[0]; sum.AgentMode != "mcp" {
+		t.Fatalf("expected agentMode=mcp, got %+v", sum)
+	}
+
+	// Override to off: neither MCP nor skill.
+	if _, _, err := svc.UpdateConfig(context.Background(), "alpha", map[string]any{"agentMode": "off"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(svc.SkillEntries(context.Background(), MCPCallMeta{})) != 0 || len(svc.MCPServers(context.Background(), MCPCallMeta{})) != 0 {
+		t.Fatal("expected neither skill nor MCP in off mode")
+	}
+}

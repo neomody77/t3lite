@@ -96,7 +96,7 @@ func grokACPFlavor(cfg instanceConfig) acpFlavor {
 			if effort == "" {
 				effort = strings.TrimSpace(str(req.Options["effort"]))
 			}
-			if model != "" && model != s.setup.CurrentModelID {
+			if model != "" && (s.resumed || model != s.setup.CurrentModelID) {
 				var meta map[string]any
 				if effort != "" && s.setup.ProtocolVersion < 2 {
 					meta = map[string]any{"reasoningEffort": effort}

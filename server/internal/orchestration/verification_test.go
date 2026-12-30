@@ -288,3 +288,60 @@ func TestApprovalResponseReceiptAndProviderRecords(t *testing.T) {
 		}
 	}
 }
+
+func TestShellThreadAndRunCompletionAdvanceUpdatedAtForVisits(t *testing.T) {
+	legacy := Object{
+		"thread": Object{
+			"id":        "legacy",
+			"updatedAt": "2026-01-01T00:00:10.000Z",
+		},
+		"runs": []any{
+			Object{
+				"id":          "run-1",
+				"ordinal":     1,
+				"status":      "completed",
+				"requestedAt": "2026-01-01T00:00:10.000Z",
+				"startedAt":   "2026-01-01T00:00:11.000Z",
+				"completedAt": "2026-01-01T00:00:25.000Z",
+			},
+		},
+	}
+	if got := Text(ShellThread(legacy)["updatedAt"]); got != "2026-01-01T00:00:25.000Z" {
+		t.Fatalf("ShellThread updatedAt=%q, want 2026-01-01T00:00:25.000Z", got)
+	}
+
+	e, ctx := fixtureEngine(t, func(ctx context.Context, req RunRequest, emit func(RunEvent) error) error {
+		return emit(RunEvent{Type: "text.delta", Data: Object{"delta": "done"}})
+	})
+	wake, unsub := e.Store.Subscribe()
+	defer unsub()
+	if _, err := e.Dispatch(ctx, sendCommand("send-complete", "msg-complete")); err != nil {
+		t.Fatal(err)
+	}
+	p := waitProjection(t, ctx, e, wake, func(p Object) bool {
+		runs := Arr(p["runs"])
+		return len(runs) == 1 && Obj(runs[0])["status"] == "completed"
+	})
+	completedAt := Text(Obj(Arr(p["runs"])[0])["completedAt"])
+	threadUpdatedAt := Text(Obj(p["thread"])["updatedAt"])
+	if parseTime(threadUpdatedAt).Before(parseTime(completedAt)) {
+		t.Fatalf("thread.updatedAt=%q lags behind completedAt=%q", threadUpdatedAt, completedAt)
+	}
+	shellUpdatedAt := Text(ShellThread(p)["updatedAt"])
+	if _, err := e.Dispatch(ctx, Object{
+		"type":      "thread.visit",
+		"commandId": "visit-after-complete",
+		"threadId":  "thread",
+		"visitedAt": shellUpdatedAt,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	after, err := e.GetThread(ctx, "thread")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lastVisitedAt := Text(Obj(Obj(after["projection"])["thread"])["lastVisitedAt"])
+	if parseTime(lastVisitedAt).Before(parseTime(completedAt)) {
+		t.Fatalf("lastVisitedAt=%q lags behind completedAt=%q", lastVisitedAt, completedAt)
+	}
+}

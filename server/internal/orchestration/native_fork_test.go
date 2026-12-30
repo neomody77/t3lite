@@ -16,10 +16,10 @@ func TestNativeForkFromCompletedCodexHead(t *testing.T) {
 			requests <- r
 			return nil
 		}
-		if err := emit(RunEvent{"session.started", Object{"driver": "codex", "nativeThreadId": "native-source", "cwd": r.Cwd, "capabilities": provider.Capabilities("codex")}}); err != nil {
+		if err := emit(RunEvent{Type: "session.started", Data: Object{"driver": "codex", "nativeThreadId": "native-source", "cwd": r.Cwd, "capabilities": provider.Capabilities("codex")}}); err != nil {
 			return err
 		}
-		return emit(RunEvent{"turn.started", Object{"nativeTurnId": "native-boundary"}})
+		return emit(RunEvent{Type: "turn.started", Data: Object{"nativeTurnId": "native-boundary"}})
 	})
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()

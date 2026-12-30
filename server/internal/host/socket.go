@@ -36,7 +36,7 @@ type socket struct {
 	ctx         context.Context
 	session     *auth.Session
 	mu          sync.Mutex
-	writes      sync.Mutex
+	writes      socketWrites
 	requests    map[string]*requestState
 	wg          sync.WaitGroup
 }
@@ -150,13 +150,60 @@ func (s *Server) serveSocket(parent context.Context, route rpcRoute, session *au
 	c.mu.Unlock()
 	c.wg.Wait()
 }
+
+// Hand off ownership only at frame boundaries. Keep FIFO order in each queue
+// and never hold mu during transport I/O.
+type socketWrites struct {
+	mu                sync.Mutex
+	busy              bool
+	receipts, regular []chan struct{}
+}
+
+func (w *socketWrites) lock(receipt bool) {
+	w.mu.Lock()
+	if !w.busy {
+		w.busy = true
+		w.mu.Unlock()
+		return
+	}
+	ready := make(chan struct{})
+	if receipt {
+		w.receipts = append(w.receipts, ready)
+	} else {
+		w.regular = append(w.regular, ready)
+	}
+	w.mu.Unlock()
+	<-ready
+}
+
+func (w *socketWrites) unlock() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	queue := &w.receipts
+	if len(*queue) == 0 {
+		queue = &w.regular
+	}
+	if len(*queue) == 0 {
+		w.busy = false
+		return
+	}
+	next := (*queue)[0]
+	(*queue)[0] = nil
+	*queue = (*queue)[1:]
+	close(next)
+}
+
 func (c *socket) write(value any) error {
+	return c.writeFrame(value, false)
+}
+
+func (c *socket) writeFrame(value any, receipt bool) error {
 	raw, err := json.Marshal(value)
 	if err != nil {
 		return err
 	}
-	c.writes.Lock()
-	defer c.writes.Unlock()
+	c.writes.lock(receipt)
+	defer c.writes.unlock()
 	ctx, cancel := context.WithTimeout(c.ctx, 30*time.Second)
 	defer cancel()
 	err = c.conn.WriteMessage(ctx, raw)
@@ -265,6 +312,7 @@ func (c *socket) frame(frame Object) error {
 }
 func (c *socket) handle(ctx context.Context, state *requestState, id any, method string, rawPayload any, discard, notification bool) {
 	p := orchestration.Obj(rawPayload)
+	messageDispatch := method == "orchestration.dispatchCommand" && p["type"] == "message.dispatch"
 	acknowledged := false
 	finish := func(value any, err error) {
 		if notification || (discard && acknowledged) {
@@ -284,7 +332,7 @@ func (c *socket) handle(ctx context.Context, state *requestState, id any, method
 			}
 			_ = c.write(Object{"_tag": "Exit", "requestId": id, "exit": Object{"_tag": "Failure", "cause": []any{Object{"_tag": "Fail", "error": wire}}}})
 		} else {
-			_ = c.write(Object{"_tag": "Exit", "requestId": id, "exit": Object{"_tag": "Success", "value": value}})
+			_ = c.writeFrame(Object{"_tag": "Exit", "requestId": id, "exit": Object{"_tag": "Success", "value": value}}, messageDispatch)
 		}
 	}
 	if ctx.Err() != nil {
@@ -377,7 +425,7 @@ func (c *socket) handle(ctx context.Context, state *requestState, id any, method
 		}
 		return
 	}
-	traceMessage := c.debug != nil && method == "orchestration.dispatchCommand" && p["type"] == "message.dispatch"
+	traceMessage := c.debug != nil && messageDispatch
 	if traceMessage {
 		c.debug.dispatch()
 	}
@@ -429,7 +477,7 @@ func (s *Server) rpcError(method string, p Object, err error) Object {
 		return Object{"_tag": "OrchestrationV2GetShellSnapshotError", "message": err.Error()}
 	case "subscribeAuthAccess":
 		return Object{"_tag": "AuthAccessStreamError", "message": err.Error()}
-	case "server.updateSettings", "server.getSettings", "server.getConfig", "subscribeServerConfig", "server.runStorageCleanup":
+	case "server.updateSettings", "server.renameThreadLabel", "server.getSettings", "server.getConfig", "subscribeServerConfig", "server.runStorageCleanup":
 		return Object{"_tag": "ServerSettingsError", "settingsPath": s.Config.BaseDir + "/userdata/settings.json", "operation": settingsErrorOperation(method), "cause": Object{"name": "Error", "message": err.Error()}}
 	default:
 		return nil
@@ -469,6 +517,12 @@ func (s *Server) stream(ctx context.Context, method string, p Object, session *a
 			pluginWake, unsubscribePlugins = s.Plugins.Subscribe()
 			defer unsubscribePlugins()
 		}
+		var skillWake <-chan struct{}
+		if s.Skills != nil {
+			var unsubscribeSkills func()
+			skillWake, unsubscribeSkills = s.Skills.Subscribe()
+			defer unsubscribeSkills()
+		}
 		config, err := s.serverConfig(ctx)
 		if err != nil {
 			return err
@@ -486,6 +540,19 @@ func (s *Server) stream(ctx context.Context, method string, p Object, session *a
 				}
 				continue
 			case <-pluginWake:
+				if !s.drain.TryRLock() {
+					return errDraining
+				}
+				nextConfig, e := s.serverConfig(ctx)
+				s.drain.RUnlock()
+				if e != nil {
+					return e
+				}
+				if err = send(Object{"version": 1, "type": "snapshot", "config": nextConfig}); err != nil {
+					return err
+				}
+				continue
+			case <-skillWake:
 				if !s.drain.TryRLock() {
 					return errDraining
 				}
@@ -572,6 +639,12 @@ func (s *Server) stream(ctx context.Context, method string, p Object, session *a
 				}
 			}
 		}
+	}
+	if method == "filesystem.watchDirectory" {
+		return s.Workspace.WatchDirectory(ctx, p, send)
+	}
+	if method == "subscribePanelEvents" {
+		return s.subscribePanelEvents(ctx, p, send)
 	}
 	if method == "orchestration.subscribeShell" || method == "orchestration.subscribeThread" {
 		return s.orchestrationStream(ctx, method, p, send)
@@ -668,7 +741,7 @@ func parseNonNegativeSeq(v any) (int64, bool) {
 	return 0, false
 }
 
-func encodedItemsBytes(items []orchestration.Object) (int64, error) {
+func encodedItemsBytes(items []orchestration.Object, limit int64) (int64, error) {
 	var total int64
 	for _, item := range items {
 		raw, err := json.Marshal(item)
@@ -676,7 +749,7 @@ func encodedItemsBytes(items []orchestration.Object) (int64, error) {
 			return 0, err
 		}
 		total += int64(len(raw))
-		if total > maxThreadResumeBytes {
+		if total > limit {
 			return total, nil
 		}
 	}
@@ -696,14 +769,21 @@ func (s *Server) loadThreadInitialBatch(
 		var replayItems []orchestration.Object
 		var nextCursor int64
 		err := s.Store.View(ctx, func(tx *store.Tx) error {
-			p, err := tx.Get("thread", threadID)
-			if err != nil {
-				if errors.Is(err, store.ErrNotFound) {
-					return nil
+			var deleted bool
+			if rec, err := tx.Get("thread_shell", threadID); err == nil {
+				deleted = rec["deletedAt"] != nil
+			} else if errors.Is(err, store.ErrNotFound) {
+				p, tErr := tx.Get("thread", threadID)
+				if tErr != nil {
+					if errors.Is(tErr, store.ErrNotFound) {
+						return nil
+					}
+					return tErr
 				}
+				deleted = orchestration.Obj(p["thread"])["deletedAt"] != nil
+			} else {
 				return err
 			}
-			deleted := orchestration.Obj(p["thread"])["deletedAt"] != nil
 			highWater := tx.Sequence()
 			if cursor > highWater {
 				return nil
@@ -717,6 +797,16 @@ func (s *Server) loadThreadInitialBatch(
 				replayed = true
 				return nil
 			}
+			if deleted {
+				events, err := tx.ThreadDeletion(threadID, cursor)
+				if err != nil || len(events) == 0 {
+					return err
+				}
+				replayItems, _ = orchestration.CoalesceThreadReplayEvents(events)
+				nextCursor = highWater
+				replayed = true
+				return nil
+			}
 			ok, err := tx.ThreadReplayStats(threadID, cursor, maxThreadResumeEvents, maxThreadResumeBytes)
 			if err != nil || !ok {
 				return err
@@ -726,18 +816,19 @@ func (s *Server) loadThreadInitialBatch(
 				return err
 			}
 			coalesced, hasCreate := orchestration.CoalesceThreadReplayEvents(events)
-			if deleted {
-				if len(coalesced) == 0 || orchestration.Text(orchestration.Obj(coalesced[0]["event"])["type"]) != "thread.deleted" {
-					return nil
-				}
-			} else if hasCreate {
+			if hasCreate {
 				return nil
 			}
 			if len(coalesced) > maxThreadResumeEvents {
 				return nil
 			}
-			nBytes, err := encodedItemsBytes(coalesced)
-			if err != nil || nBytes > maxThreadResumeBytes {
+			// Apply the requested window after coalescing; a deleted thread has no fallback snapshot.
+			limit := int64(maxThreadResumeBytes)
+			if acceptBounded {
+				limit = min(limit, int64(opts.PagePolicy().MaxEncodedBytes))
+			}
+			nBytes, err := encodedItemsBytes(coalesced, limit)
+			if err != nil || nBytes > limit {
 				return err
 			}
 			replayItems = coalesced
@@ -788,17 +879,20 @@ func sendCoalescedBatches(items []orchestration.Object, maxBytes int64, sendBatc
 }
 
 func (s *Server) subscribeThreadStream(ctx context.Context, p Object, sendBatch func([]any) error) error {
-	wake, unsubscribe := s.Store.Subscribe()
-	defer unsubscribe()
-
 	threadID := orchestration.Text(p["threadId"])
+	wake, unsubscribe := s.Store.SubscribeThread(threadID)
+	defer unsubscribe()
 	cursor, hasAfter := parseNonNegativeSeq(p["afterSequence"])
 	acceptBounded := p["acceptBoundedSnapshot"] == true
+	initialMaxUserTurns, _ := parseNonNegativeSeq(p["initialMaxUserTurns"])
+	initialMaxBytes, _ := parseNonNegativeSeq(p["initialMaxBytes"])
 	opts := orchestration.BoundedThreadOptions{
 		DeferWork:        p["acceptDeferredWork"] == true,
 		CompactTurnItems: p["acceptCompactTurnItems"] == true,
 		DedupeBodies:     p["acceptDedupedBodies"] == true,
 		CompactIds:       p["acceptCompactIds"] == true,
+		MaxUserTurns:     int(initialMaxUserTurns),
+		MaxEncodedBytes:  int(initialMaxBytes),
 	}
 
 	initialItems, cursor, err := s.loadThreadInitialBatch(ctx, threadID, hasAfter, cursor, acceptBounded, opts)
@@ -820,22 +914,47 @@ func (s *Server) subscribeThreadStream(ctx context.Context, p Object, sendBatch 
 	}
 
 	for {
-		for {
-			events, err := s.Store.Events(ctx, cursor, threadID, 512)
+		// ACK backpressure can outlast retention. Never advance over a pruned gap.
+		var events []store.Event
+		var retained bool
+		var head int64
+		err := s.Store.View(ctx, func(tx *store.Tx) error {
+			head = tx.Sequence()
+			var err error
+			retained, err = tx.RetainsCursor(cursor)
+			if err != nil || !retained || cursor == head {
+				return err
+			}
+			events, err = tx.ThreadEvents(threadID, cursor, 512)
+			return err
+		})
+		if err != nil {
+			return err
+		}
+		if !retained {
+			items, seq, err := s.loadThreadInitialBatch(ctx, threadID, true, cursor, acceptBounded, opts)
 			if err != nil {
 				return err
 			}
-			if len(events) > 0 {
-				cursor = events[len(events)-1].Sequence
-				coalesced, _ := orchestration.CoalesceThreadReplayEvents(events)
-				if err := sendCoalescedBatches(coalesced, maxThreadLiveBatchBytes, sendBatch); err != nil {
+			for _, item := range items {
+				if err := sendBatch([]any{item}); err != nil {
 					return err
 				}
 			}
-			if len(events) < 512 {
-				break
+			cursor = seq
+			continue
+		}
+		if len(events) > 0 {
+			coalesced, _ := orchestration.CoalesceThreadReplayEvents(events)
+			if err := sendCoalescedBatches(coalesced, maxThreadLiveBatchBytes, sendBatch); err != nil {
+				return err
 			}
 		}
+		if len(events) == 512 {
+			cursor = events[len(events)-1].Sequence
+			continue
+		}
+		cursor = head
 		select {
 		case <-ctx.Done():
 			return ctx.Err()

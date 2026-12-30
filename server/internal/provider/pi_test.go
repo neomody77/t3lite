@@ -514,3 +514,42 @@ func mustJSON(v any) string {
 	}
 	return string(b)
 }
+
+func TestPiUsageDeduplicatesAndThrottlesMidStreamUpdates(t *testing.T) {
+	m := newTestPiManager(t)
+	bin := writeFakePi(t, `
+import json, sys
+for line in sys.stdin:
+    req = json.loads(line)
+    rid, t = req.get("id"), req.get("type")
+    if t == "get_state":
+        print(json.dumps({"id": rid, "type": "response", "command": t, "success": True, "data": {"sessionId": "s-usage"}}), flush=True)
+    elif t == "prompt":
+        print(json.dumps({"id": rid, "type": "response", "command": t, "success": True, "data": {}}), flush=True)
+        print(json.dumps({"type": "agent_start"}), flush=True)
+        print(json.dumps({"type": "message_start", "message": {"role": "assistant"}}), flush=True)
+        for i in range(20):
+            print(json.dumps({"type": "message_update", "usage": {"input": 100, "output": i + 1}, "assistantMessageEvent": {"type": "thinking_delta", "delta": "x"}}), flush=True)
+        print(json.dumps({"type": "message_end", "message": {"role": "assistant", "stopReason": "stop", "usage": {"input": 100, "output": 25}}}), flush=True)
+        print(json.dumps({"type": "agent_settled", "aborted": False}), flush=True)
+`)
+	var usages []map[string]any
+	err := m.Run(context.Background(), Request{
+		RunID: "r-usage", ThreadID: "t-usage", Cwd: t.TempDir(), Prompt: "think",
+		ProviderInstanceID: "pi",
+		Instance:           map[string]any{"driver": "pi", "enabled": true, "config": map[string]any{"binaryPath": bin}},
+	}, func(ev Event) {
+		if ev.Type == "usage" {
+			usages = append(usages, ev.Data)
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(usages) != 2 {
+		t.Fatalf("expected 1 mid-stream + 1 final usage, got %d: %#v", len(usages), usages)
+	}
+	if usages[0]["outputTokens"] != 1 || usages[1]["outputTokens"] != 25 {
+		t.Fatalf("unexpected usage payloads: %#v", usages)
+	}
+}

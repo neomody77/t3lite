@@ -343,3 +343,198 @@ func TestParkedSteerNeverStartsAfterTargetEnds(t *testing.T) {
 		}
 	}
 }
+
+func TestAutoSteerFallsBackToQueuedRunWhenNotDelivered(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		explicit bool
+		steerErr error
+		wantRun2 bool
+	}{
+		{name: "auto-not-delivered-queues-run2", explicit: false, steerErr: ErrSteerNotDelivered, wantRun2: true},
+		{name: "explicit-not-delivered-fails", explicit: true, steerErr: ErrSteerNotDelivered, wantRun2: false},
+		{name: "auto-unconfirmed-fails", explicit: false, steerErr: errors.New("unconfirmed"), wantRun2: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, root := coreEngineFixture(t)
+			ctx, cancel := context.WithTimeout(root, 5*time.Second)
+			defer cancel()
+			finishFirst := make(chan struct{})
+			steerCalled := make(chan struct{}, 1)
+			run2Prompt := make(chan string, 1)
+			e.Steer = func(_ context.Context, _ RunRequest) error {
+				select {
+				case steerCalled <- struct{}{}:
+				default:
+				}
+				return tc.steerErr
+			}
+			ready := make(chan struct{})
+			e.Runner = func(ctx context.Context, req RunRequest, emit func(RunEvent) error) error {
+				if req.RunID == coreRunID(2) {
+					run2Prompt <- req.Prompt
+					return emit(RunEvent{Type: "turn.completed", Data: Object{}})
+				}
+				caps := provider.Capabilities("codex")
+				if err := emit(RunEvent{Type: "session.started", Data: Object{"nativeThreadId": "native", "cwd": req.Cwd, "capabilities": caps}}); err != nil {
+					return err
+				}
+				if err := emit(RunEvent{Type: "turn.started", Data: Object{"nativeTurnId": "turn1"}}); err != nil {
+					return err
+				}
+				close(ready)
+				select {
+				case <-finishFirst:
+					return emit(RunEvent{Type: "turn.completed", Data: Object{}})
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}
+			if err := e.Start(ctx); err != nil {
+				t.Fatal(err)
+			}
+			wake, unsub := e.Store.Subscribe()
+			defer unsub()
+			coreSend(t, e, ctx, "a", "first", false)
+			select {
+			case <-ready:
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			cmd := sendCommand("send-b", "b")
+			cmd["text"] = "second message"
+			if tc.explicit {
+				cmd["dispatchMode"] = Object{"type": "steer_active", "targetRunId": coreRunID(1)}
+			} else {
+				cmd["dispatchMode"] = Object{"type": "start_immediately"}
+				cmd["deliveryIntent"] = "auto"
+			}
+			if _, err := e.Dispatch(ctx, cmd); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-steerCalled:
+			case <-ctx.Done():
+				t.Fatal("steer was not attempted")
+			}
+			if tc.wantRun2 {
+				p := waitProjection(t, ctx, e, wake, func(p Object) bool {
+					return find(p, "runs", coreRunID(2)) != nil && find(p, "messages", "b")["runId"] == coreRunID(2)
+				})
+				if find(p, "turnItems", "item:steer-error:b") != nil {
+					t.Fatal("auto fallback emitted steer-error notice")
+				}
+				close(finishFirst)
+				select {
+				case got := <-run2Prompt:
+					if got != "second message" {
+						t.Fatalf("unexpected run 2 prompt %q", got)
+					}
+				case <-ctx.Done():
+					t.Fatal("run 2 did not start after run 1 finished")
+				}
+				p = waitProjection(t, ctx, e, wake, func(p Object) bool {
+					r2 := find(p, "runs", coreRunID(2))
+					item := find(p, "turnItems", "item:b")
+					return r2 != nil && r2["status"] == "completed" && item != nil && item["status"] == "completed" && item["inputIntent"] == "turn_start"
+				})
+				if find(p, "turnItems", "item:steer-error:b") != nil {
+					t.Fatal("auto fallback emitted steer-error notice after run 2 completed")
+				}
+				return
+			}
+			close(finishFirst)
+			p := waitProjection(t, ctx, e, wake, func(p Object) bool {
+				item := find(p, "turnItems", "item:b")
+				return item != nil && item["status"] == "failed" && find(p, "turnItems", "item:steer-error:b") != nil
+			})
+			noticeMsg := Text(find(p, "turnItems", "item:steer-error:b")["message"])
+			if tc.name == "explicit-not-delivered-fails" && !strings.Contains(noticeMsg, "not delivered") {
+				t.Fatalf("expected 'not delivered' notice, got %q", noticeMsg)
+			}
+			if tc.name == "auto-unconfirmed-fails" && !strings.Contains(noticeMsg, "could not be confirmed") {
+				t.Fatalf("expected 'could not be confirmed' notice, got %q", noticeMsg)
+			}
+			if find(p, "runs", coreRunID(2)) != nil {
+				t.Fatal("unexpected fallback run created")
+			}
+		})
+	}
+}
+
+func TestAutoFollowUpQueuesAfterSameProviderModelSwitch(t *testing.T) {
+	e, root := coreEngineFixture(t)
+	ctx, cancel := context.WithTimeout(root, 5*time.Second)
+	defer cancel()
+	steered := false
+	e.Steer = func(context.Context, RunRequest) error {
+		steered = true
+		return nil
+	}
+	started := make(chan struct{})
+	finishFirst := make(chan struct{})
+	run2Model := make(chan string, 1)
+	e.Runner = func(ctx context.Context, req RunRequest, emit func(RunEvent) error) error {
+		if req.RunID == coreRunID(2) {
+			run2Model <- req.Model
+			return nil
+		}
+		caps := provider.Capabilities("codex")
+		Obj(caps["turns"])["supportsActiveSteering"] = true
+		if err := emit(RunEvent{Type: "session.started", Data: Object{"nativeThreadId": "native", "cwd": req.Cwd, "capabilities": caps}}); err != nil {
+			return err
+		}
+		if err := emit(RunEvent{Type: "turn.started", Data: Object{"nativeTurnId": "turn1"}}); err != nil {
+			return err
+		}
+		close(started)
+		select {
+		case <-finishFirst:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	if err := e.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	wake, unsub := e.Store.Subscribe()
+	defer unsub()
+	coreSend(t, e, ctx, "a", "first", false)
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	switchCmd := coreCommand("thread.model-selection.set", "switch-model")
+	switchCmd["modelSelection"] = Object{"instanceId": "codex", "model": "next-model"}
+	if _, err := e.Dispatch(ctx, switchCmd); err != nil {
+		t.Fatal(err)
+	}
+	cmd := sendCommand("send-b", "b")
+	cmd["dispatchMode"] = Object{"type": "start_immediately"}
+	cmd["deliveryIntent"] = "auto"
+	cmd["text"] = "run on next model"
+	delete(cmd, "modelSelection")
+	if _, err := e.Dispatch(ctx, cmd); err != nil {
+		t.Fatal(err)
+	}
+	p := waitProjection(t, ctx, e, wake, func(p Object) bool {
+		return find(p, "runs", coreRunID(2)) != nil
+	})
+	if steered {
+		t.Fatal("auto follow-up steered into active run after model switch")
+	}
+	if got := Text(Obj(find(p, "runs", coreRunID(2))["modelSelection"])["model"]); got != "next-model" {
+		t.Fatalf("queued run 2 model = %q, want next-model", got)
+	}
+	close(finishFirst)
+	select {
+	case got := <-run2Model:
+		if got != "next-model" {
+			t.Fatalf("run 2 executed with model %q, want next-model", got)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+}

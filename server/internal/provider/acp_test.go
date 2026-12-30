@@ -167,6 +167,78 @@ func TestACPTurnStreamingResumeAndBounds(t *testing.T) {
 	}
 }
 
+func TestACPResumeAlwaysAppliesModel(t *testing.T) {
+	m, req, capture := acpFixture(t, "resume-model-stale")
+	req.ResumeID = "acp-sess-1"
+	req.Model = "gemini-3-pro"
+	if err := m.Run(context.Background(), req, func(Event) {}); err != nil {
+		t.Fatal(err)
+	}
+	var sawLoad, sawSetModel bool
+	for _, f := range readCapture(t, capture) {
+		switch str(f["method"]) {
+		case "session/load":
+			sawLoad = true
+		case "session/set_model":
+			if str(obj(f["params"])["modelId"]) == "gemini-3-pro" {
+				sawSetModel = true
+			}
+		}
+	}
+	if !sawLoad || !sawSetModel {
+		t.Fatalf("expected session/load and session/set_model on resume even when currentModelId matches, got load=%v setModel=%v", sawLoad, sawSetModel)
+	}
+}
+
+func TestACPMessageIdentityAcrossTool(t *testing.T) {
+	for _, tc := range []struct {
+		name, nextID string
+		want         []string
+	}{
+		{"same", "a", []string{"prefix", "next"}},
+		{"different", "b", []string{"pre", "fix", "next"}},
+		{"missing", "", []string{"pre", "fixnext"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var completed, tools []string
+			texts := map[string]string{}
+			s := &acpSession{
+				tools:       map[string]map[string]any{},
+				toolOutputs: map[string]*acpBoundedText{},
+				emit: func(kind string, data map[string]any) {
+					id := str(data["messageId"])
+					switch kind {
+					case "text.delta":
+						texts[id] += str(data["delta"])
+					case "text.completed":
+						completed = append(completed, texts[id])
+					case "tool.started", "tool.completed":
+						tools = append(tools, kind+":"+str(data["itemId"]))
+					}
+				},
+			}
+			for _, update := range []map[string]any{
+				{"sessionUpdate": "agent_message_chunk", "messageId": "a", "content": map[string]any{"type": "text", "text": "pre"}},
+				{"sessionUpdate": "tool_call", "toolCallId": "git", "title": "git status"},
+				{"sessionUpdate": "tool_call_update", "toolCallId": "git", "status": "completed"},
+				{"sessionUpdate": "agent_message_chunk", "messageId": tc.nextID, "content": map[string]any{"type": "text", "text": "fix"}},
+				{"sessionUpdate": "agent_message_chunk", "messageId": "c", "content": map[string]any{"type": "text", "text": "next"}},
+			} {
+				if err := s.handleSessionUpdate(map[string]any{"update": update}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			s.finishMessage()
+			if len(texts) != len(tc.want) || !slices.Equal(completed, tc.want) {
+				t.Fatalf("got %q across %d IDs, want %q", completed, len(texts), tc.want)
+			}
+			if strings.Join(tools, ",") != "tool.started:git,tool.completed:git" {
+				t.Fatalf("unexpected tools %v", tools)
+			}
+		})
+	}
+}
+
 func TestACPMessageSegmentationOnToolThoughtAndSteer(t *testing.T) {
 	var events []Event
 	s := &acpSession{
@@ -319,7 +391,7 @@ func TestACPAntigravitySteeringVersion(t *testing.T) {
 }
 
 func TestACPSteer(t *testing.T) {
-	for _, scenario := range []string{"steer-old", "steer-first", "steer-last", "steer-reject", "steer-late-reject", "steer-invalid", "steer-stop"} {
+	for _, scenario := range []string{"steer-old", "steer-first", "steer-last", "steer-supersede-cancel", "steer-reject", "steer-late-reject", "steer-invalid", "steer-stop"} {
 		t.Run(scenario, func(t *testing.T) {
 			m, req, capture := acpFixture(t, scenario)
 			ctx, cancel := context.WithCancel(t.Context())
@@ -397,6 +469,13 @@ func TestACPSteer(t *testing.T) {
 				t.Fatal(runErr)
 			} else if scenario == "steer-old" {
 				return
+			} else if scenario == "steer-supersede-cancel" {
+				if !slices.Equal(events, []string{"steered chunk", "turn.completed"}) {
+					t.Fatalf("unexpected supersede events: %v", events)
+				}
+				if reason != "end_turn" {
+					t.Fatalf("expected end_turn from newer prompt, got %q", reason)
+				}
 			} else if !slices.Equal(events, []string{"still live", "turn.completed"}) {
 				t.Fatalf("unexpected events: %v", events)
 			} else if err == nil && reason != "max_tokens" {
@@ -1047,6 +1126,17 @@ func TestACPHelper(t *testing.T) {
 				"id":      id,
 				"result": map[string]any{
 					"sessionId": str(params["sessionId"]),
+					"models": map[string]any{
+						"currentModelId": func() string {
+							if scenario == "resume-model-stale" {
+								return "gemini-3-pro"
+							}
+							return "gemini-2.5-pro"
+						}(),
+						"availableModels": []any{
+							map[string]any{"modelId": "gemini-3-pro", "name": "Gemini 3 Pro"},
+						},
+					},
 				},
 			})
 		case "session/set_model", "session/set_mode", "authenticate":
@@ -1074,6 +1164,14 @@ func TestACPHelper(t *testing.T) {
 						send(map[string]any{"jsonrpc": "2.0", "id": steers[1], "error": map[string]any{"message": "rejected"}})
 						finish(steers[0], "end_turn")
 					}
+					continue
+				}
+				if scenario == "steer-supersede-cancel" {
+					finish(original, "cancelled")
+					send(map[string]any{"jsonrpc": "2.0", "method": "session/update", "params": map[string]any{
+						"sessionId": "acp-sess-1", "update": map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"type": "text", "text": "steered chunk"}},
+					}})
+					finish(id, "end_turn")
 					continue
 				}
 				if scenario == "steer-first" {

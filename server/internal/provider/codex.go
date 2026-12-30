@@ -9,6 +9,8 @@ import (
 	"strings"
 )
 
+const maxCodexConsecutiveRetries = 5
+
 type eventSink func(string, map[string]any)
 type codexSession struct {
 	agents                   *subagents
@@ -17,6 +19,7 @@ type codexSession struct {
 	run                      *activeRun
 	emit                     eventSink
 	seq                      int
+	retryErrors              int
 	nativeThread, nativeTurn string
 	starting, completed      bool
 	terminalErr              error
@@ -135,6 +138,10 @@ func (m *Manager) runCodexSession(ctx context.Context, req Request, cfg instance
 	}
 	emit("session.started", map[string]any{"resumeId": s.nativeThread, "nativeThreadId": s.nativeThread})
 	turn := deepMerge(policy, map[string]any{"threadId": s.nativeThread, "cwd": req.Cwd, "input": input})
+	effort := strings.TrimSpace(str(req.Options["effort"]))
+	if effort == "" {
+		effort = strings.TrimSpace(str(req.Options["reasoningEffort"]))
+	}
 	if req.InteractionMode != "" {
 		model := modelID(req.Model)
 		if model == "" {
@@ -144,7 +151,11 @@ func (m *Manager) runCodexSession(ctx context.Context, req Request, cfg instance
 			return errors.New("Codex plan mode requires a native model selection")
 		}
 		if model != "" {
-			turn["collaborationMode"] = map[string]any{"mode": req.InteractionMode, "settings": map[string]any{"model": model, "reasoning_effort": req.Options["effort"]}}
+			settings := map[string]any{"model": model}
+			if effort != "" {
+				settings["reasoning_effort"] = effort
+			}
+			turn["collaborationMode"] = map[string]any{"mode": req.InteractionMode, "settings": settings}
 		}
 	}
 	if model := modelID(req.Model); model != "" {
@@ -154,6 +165,9 @@ func (m *Manager) runCodexSession(ctx context.Context, req Request, cfg instance
 		if value, ok := req.Options[key]; ok {
 			turn[key] = value
 		}
+	}
+	if turn["effort"] == nil && effort != "" {
+		turn["effort"] = effort
 	}
 	s.starting = true
 	result, err = s.call("turn/start", turn)
@@ -311,11 +325,14 @@ func (s *codexSession) handle(msg map[string]any) error {
 			s.emit("turn.started", data)
 		}
 	case "item/agentMessage/delta":
+		s.retryErrors = 0
 		s.streamedMessages[str(data["itemId"])] = true
 		s.emit("text.delta", data)
 	case "item/reasoning/textDelta", "item/reasoning/summaryTextDelta":
+		s.retryErrors = 0
 		s.emit("reasoning.delta", data)
 	case "item/started", "item/completed":
+		s.retryErrors = 0
 		item := cloneMap(obj(data["item"]))
 		if s.agents != nil && s.collab(data, item) {
 			return nil
@@ -350,11 +367,14 @@ func (s *codexSession) handle(msg map[string]any) error {
 			s.emit("tool.completed", item)
 		}
 	case "item/commandExecution/outputDelta":
+		s.retryErrors = 0
 		data["type"] = "commandExecution"
 		s.emit("tool.delta", data)
 	case "item/fileChange/outputDelta", "item/mcpToolCall/progress":
+		s.retryErrors = 0
 		s.emit("tool.delta", data)
 	case "item/plan/delta":
+		s.retryErrors = 0
 		s.emit("plan.delta", data)
 	case "turn/plan/updated":
 		s.emit("plan.updated", data)
@@ -383,8 +403,12 @@ func (s *codexSession) handle(msg map[string]any) error {
 		s.completed = true
 	case "error":
 		if retry, ok := data["willRetry"].(bool); ok && retry {
-			s.emit("provider.warning", data)
-			return nil
+			s.retryErrors++
+			if s.retryErrors <= maxCodexConsecutiveRetries {
+				s.emit("provider.warning", data)
+				return nil
+			}
+			return fmt.Errorf("Codex: %s (exceeded %d consecutive retries)", formatProtocolError(obj(data["error"])), maxCodexConsecutiveRetries)
 		}
 		return fmt.Errorf("Codex: %s", formatProtocolError(obj(data["error"])))
 	default:

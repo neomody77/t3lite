@@ -120,7 +120,7 @@ func fxACPFlavor() acpFlavor {
 							return err
 						}
 					}
-				} else if model != s.setup.CurrentModelID {
+				} else if s.resumed || model != s.setup.CurrentModelID {
 					if err := s.setModel(model); err != nil {
 						return err
 					}
