@@ -7,6 +7,9 @@ const HOSTED_PAIRING_HOST_PARAM = "host";
 const HOSTED_PAIRING_LABEL_PARAM = "label";
 const PAIRING_APP_LINK_PARAM = "pairingUrl";
 const APP_LINK_PROTOCOL = /^t3(?:code|lite)(?:-dev|-preview)?:$/;
+const TSHELL_RESERVED_PAIR_HOSTS = new Set(["launcher", "install", "app", "open", "pair"]);
+const TSHELL_APP_ID_HOST = /^[a-z0-9][a-z0-9-]{0,47}$/i;
+const TSHELL_APP_PAIR_PATH = /^\/[a-z0-9][a-z0-9-]{0,47}\/pair\/?$/i;
 const SUPPORTED_REMOTE_BACKEND_PROTOCOLS = new Set(["http:", "https:", "ws:", "wss:"]);
 
 export const readHashParams = (url: URL): URLSearchParams =>
@@ -193,12 +196,22 @@ export const readHostedPairingRequest = (url: URL): HostedPairingRequest | null 
 export const buildPairingAppLink = (pairingUrl: string): string =>
   `t3lite://pair?${new URLSearchParams([[PAIRING_APP_LINK_PARAM, pairingUrl]])}`;
 
-/** Reads the pairing URL from new or legacy app links on any app channel scheme. */
+/** Reads the pairing URL from new, TShell, or legacy app links on any app channel scheme. */
 export const readPairingAppLink = (value: string): string | null => {
   const url = parseUrl(value);
   if (!url) return null;
-  if (!APP_LINK_PROTOCOL.test(url.protocol) || url.host !== "pair") return null;
-  if (url.pathname !== "" && url.pathname !== "/") return null;
+  const isLegacyPair =
+    APP_LINK_PROTOCOL.test(url.protocol) &&
+    url.host === "pair" &&
+    (url.pathname === "" || url.pathname === "/");
+  const isTShellPair =
+    url.protocol === "tshell:" &&
+    ((url.host === "pair" && (url.pathname === "" || url.pathname === "/")) ||
+      ((url.host === "app" || url.host === "open") && TSHELL_APP_PAIR_PATH.test(url.pathname)) ||
+      (TSHELL_APP_ID_HOST.test(url.host) &&
+        !TSHELL_RESERVED_PAIR_HOSTS.has(url.host) &&
+        /^\/pair\/?$/i.test(url.pathname)));
+  if (!isLegacyPair && !isTShellPair) return null;
   return url.searchParams.get(PAIRING_APP_LINK_PARAM)?.trim() || null;
 };
 

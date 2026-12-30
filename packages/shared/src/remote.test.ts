@@ -167,4 +167,21 @@ describe("remote", () => {
       readPairingAppLink(`https://pair?pairingUrl=${encodeURIComponent(pairingUrl)}`),
     ).toBeNull();
   });
+
+  it("reads pairing urls from tshell shorthand and explicit app routes", () => {
+    const pairingUrl = "https://vps.example.com/pair#token=ABC123";
+    const query = new URLSearchParams([["pairingUrl", pairingUrl]]).toString();
+    for (const link of [
+      `tshell://pair?${query}`,
+      `tshell://app/t3lite/pair?${query}`,
+      `tshell://open/t3lite-work/pair?${query}`,
+      `tshell://t3lite/pair?${query}`,
+    ]) {
+      expect(readPairingAppLink(link)).toBe(pairingUrl);
+    }
+    expect(readPairingAppLink(`tshell://launcher?${query}`)).toBeNull();
+    expect(readPairingAppLink(`tshell://launcher/pair?${query}`)).toBeNull();
+    expect(readPairingAppLink(`tshell://app/t3lite/pair/extra?${query}`)).toBeNull();
+    expect(readPairingAppLink(`tshell://app/t3lite/other?${query}`)).toBeNull();
+  });
 });
