@@ -1,6 +1,12 @@
 import { ClientDiagnosticsSection } from "./ClientDiagnosticsSection";
 import * as Dialog from "../../components/ui/Dialog";
-import { uploadSendLogPayload } from "@t3tools/client-runtime/operations/sendLog";
+import {
+  getLiveSendLogEnvironmentId,
+  setLiveSendLogTarget,
+  subscribeLiveSendLog,
+  uploadSendLogPayload,
+} from "@t3tools/client-runtime/operations/sendLog";
+import { useSyncExternalStore } from "react";
 import { clearSendLog, copySendLog, readSendLogText } from "../../persistence/send-log";
 import * as Option from "effect/Option";
 import { useEnvironments } from "../../state/environments";
@@ -109,12 +115,33 @@ function SendLogSection() {
     "idle" | "sending" | "sent" | "copying" | "clearing" | "copied" | "empty" | "failed" | "cleared"
   >("idle");
   const [sentLines, setSentLines] = useState(0);
+  const [errorDetail, setErrorDetail] = useState("");
+  const liveEnvironmentId = useSyncExternalStore(
+    subscribeLiveSendLog,
+    getLiveSendLogEnvironmentId,
+  );
+  const liveEnabled = target !== undefined && liveEnvironmentId === target.environmentId;
+  const toggleLive = (checked: boolean) => {
+    if (!checked || !target || Option.isNone(prepared)) {
+      setLiveSendLogTarget(null);
+      return;
+    }
+    const auth = prepared.value.httpAuthorization;
+    const bearerToken = auth?._tag === "Bearer" ? auth.token : undefined;
+    setLiveSendLogTarget({
+      environmentId: target.environmentId,
+      httpBaseUrl: prepared.value.httpBaseUrl,
+      ...(bearerToken ? { bearerToken } : {}),
+    });
+  };
   const busy = status === "sending" || status === "copying" || status === "clearing";
   const send = async () => {
     if (Option.isNone(prepared)) {
+      setErrorDetail("not connected");
       setStatus("failed");
       return;
     }
+    setErrorDetail("");
     setStatus("sending");
     try {
       const text = await readSendLogText();
@@ -125,13 +152,15 @@ function SendLogSection() {
       const auth = prepared.value.httpAuthorization;
       const bearerToken = auth?._tag === "Bearer" ? auth.token : undefined;
       const res = await uploadSendLogPayload({
+        ...(target ? { environmentId: target.environmentId } : {}),
         httpBaseUrl: prepared.value.httpBaseUrl,
         text,
         ...(bearerToken ? { bearerToken } : {}),
       });
       setSentLines(res.lines);
       setStatus("sent");
-    } catch {
+    } catch (error) {
+      setErrorDetail(error instanceof Error ? error.message : String(error));
       setStatus("failed");
     }
   };
@@ -161,6 +190,13 @@ function SendLogSection() {
   return (
     <View className="gap-3">
       <SettingsSection title={gt("Message delivery")}>
+        <SettingsSwitchRow
+          icon="arrow.up.circle"
+          label={gt("Live upload to server")}
+          value={liveEnabled}
+          disabled={!target || Option.isNone(prepared)}
+          onValueChange={toggleLive}
+        />
         <SettingsActionRow
           icon="arrow.up.circle"
           label={gt("Send to server")}
@@ -197,7 +233,9 @@ function SendLogSection() {
               : status === "cleared"
                 ? gt("Send log cleared")
                 : status === "failed"
-                  ? gt("Could not access send log")
+                  ? errorDetail
+                    ? `${gt("Could not access send log")} · ${errorDetail}`
+                    : gt("Could not access send log")
                   : gt(
                       "This device keeps the last 5,000 send events, including IDs and timestamps. Message content is excluded.",
                     )}

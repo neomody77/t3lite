@@ -122,6 +122,7 @@ export function recordSendEvent(event: Omit<SendLogEntry, "v" | "at" | "connecti
       recordDiagnosticEvent(entry.environmentId, "error", detail);
     }
     if (writer) void writer(entry)?.catch(() => {});
+    enqueueLiveSendLog(entry);
   } catch {
     // Local diagnostics must not break delivery or alter the result of a send.
   }
@@ -175,21 +176,70 @@ export interface SendLogUploadResult {
   readonly savedAt: string;
 }
 
+const MAX_SEND_LOG_UPLOAD_BYTES = 1_800_000;
+
+export function trimSendLogForUpload(text: string, maxBytes = MAX_SEND_LOG_UPLOAD_BYTES): string {
+  if (text.length <= maxBytes) return text;
+  const lines = text.split("\n").filter((line) => line.length > 0);
+  const kept: string[] = [];
+  let total = 0;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i]!;
+    const next = total + line.length + 1;
+    if (kept.length > 0 && next > maxBytes) break;
+    kept.push(line);
+    total = next;
+  }
+  kept.reverse();
+  return kept.join("\n");
+}
+
+type RpcSendLogUploader = (input: {
+  readonly text: string;
+  readonly live?: boolean;
+}) => Promise<SendLogUploadResult>;
+
+const rpcUploaders = new Map<string, RpcSendLogUploader>();
+
+export function bindSendLogUploader(
+  environmentId: string,
+  uploader: RpcSendLogUploader,
+): () => void {
+  rpcUploaders.set(environmentId, uploader);
+  return () => {
+    if (rpcUploaders.get(environmentId) === uploader) {
+      rpcUploaders.delete(environmentId);
+    }
+  };
+}
+
 export async function uploadSendLogPayload(input: {
+  readonly environmentId?: string;
   readonly httpBaseUrl: string;
   readonly text: string;
   readonly bearerToken?: string;
+  readonly live?: boolean;
 }): Promise<SendLogUploadResult> {
-  const url = new URL("/api/diagnostics/send-log", input.httpBaseUrl).toString();
+  const payload = trimSendLogForUpload(input.text);
+  const rpc = input.environmentId ? rpcUploaders.get(input.environmentId) : undefined;
+  if (rpc) {
+    return rpc({
+      text: payload,
+      ...(input.live ? { live: true } : {}),
+    });
+  }
+  const url = new URL("/api/diagnostics/send-log", input.httpBaseUrl);
+  if (input.live) url.searchParams.set("mode", "live");
   const headers: Record<string, string> = {
     "content-type": "application/x-ndjson",
     ...(input.bearerToken ? { authorization: `Bearer ${input.bearerToken}` } : {}),
   };
-  const res = await fetch(url, {
+  // @effect-diagnostics-next-line globalFetch:off - Fallback HTTP upload runs outside Effect runtime when no WS session is bound.
+  const res = await fetch(url.toString(), {
     method: "POST",
     credentials: input.bearerToken ? "omit" : "include",
     headers,
-    body: input.text,
+    body: payload,
   });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const data = (await res.json()) as Partial<SendLogUploadResult>;
@@ -199,4 +249,95 @@ export async function uploadSendLogPayload(input: {
     lines: typeof data.lines === "number" ? data.lines : 0,
     savedAt: typeof data.savedAt === "string" ? data.savedAt : "",
   };
+}
+
+export interface LiveSendLogTarget {
+  readonly environmentId: string;
+  readonly httpBaseUrl: string;
+  readonly bearerToken?: string;
+}
+
+const LIVE_FLUSH_DELAY_MS = 500;
+const LIVE_FLUSH_BATCH_SIZE = 20;
+const LIVE_QUEUE_LIMIT = 200;
+
+let liveTarget: LiveSendLogTarget | null = null;
+let liveQueue: SendLogEntry[] = [];
+let liveTimer: ReturnType<typeof setTimeout> | undefined;
+let liveInFlight = false;
+const liveListeners = new Set<() => void>();
+
+function notifyLiveListeners() {
+  for (const listener of liveListeners) listener();
+}
+
+export function subscribeLiveSendLog(listener: () => void): () => void {
+  liveListeners.add(listener);
+  return () => {
+    liveListeners.delete(listener);
+  };
+}
+
+export function getLiveSendLogEnvironmentId(): string | null {
+  return liveTarget?.environmentId ?? null;
+}
+
+export function setLiveSendLogTarget(next: LiveSendLogTarget | null): void {
+  if (liveTarget?.environmentId === next?.environmentId && liveTarget?.httpBaseUrl === next?.httpBaseUrl) {
+    liveTarget = next;
+    return;
+  }
+  if (liveTimer !== undefined) {
+    clearTimeout(liveTimer);
+    liveTimer = undefined;
+  }
+  liveTarget = next;
+  liveQueue = [];
+  notifyLiveListeners();
+}
+
+function flushLiveQueue(): void {
+  if (liveTimer !== undefined) {
+    clearTimeout(liveTimer);
+    liveTimer = undefined;
+  }
+  if (!liveTarget || liveInFlight || liveQueue.length === 0) return;
+  const target = liveTarget;
+  const batch = liveQueue.splice(0, LIVE_QUEUE_LIMIT);
+  const text = formatSendLog(batch);
+  if (!text) return;
+  liveInFlight = true;
+  void uploadSendLogPayload({
+    environmentId: target.environmentId,
+    httpBaseUrl: target.httpBaseUrl,
+    text,
+    ...(target.bearerToken ? { bearerToken: target.bearerToken } : {}),
+    live: true,
+  })
+    .catch(() => {
+      // Never block or spam retries on transient network errors.
+    })
+    .finally(() => {
+      liveInFlight = false;
+      if (liveTarget && liveQueue.length > 0 && liveTimer === undefined) {
+        // @effect-diagnostics-next-line globalTimers:off - Live async batch flush runs outside Effect runtime.
+        liveTimer = setTimeout(flushLiveQueue, LIVE_FLUSH_DELAY_MS);
+      }
+    });
+}
+
+function enqueueLiveSendLog(entry: SendLogEntry): void {
+  if (!liveTarget || entry.environmentId !== liveTarget.environmentId) return;
+  if (liveQueue.length >= LIVE_QUEUE_LIMIT) {
+    liveQueue.shift();
+  }
+  liveQueue.push(entry);
+  if (liveQueue.length >= LIVE_FLUSH_BATCH_SIZE) {
+    flushLiveQueue();
+    return;
+  }
+  if (liveTimer === undefined) {
+    // @effect-diagnostics-next-line globalTimers:off - Live async batch flush runs outside Effect runtime.
+    liveTimer = setTimeout(flushLiveQueue, LIVE_FLUSH_DELAY_MS);
+  }
 }

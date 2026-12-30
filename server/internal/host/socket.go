@@ -379,6 +379,26 @@ func (c *socket) handle(ctx context.Context, state *requestState, id any, method
 		}
 		return
 	}
+	if method == "diagnostics.uploadSendLog" {
+		c.server.drain.RUnlock()
+		if discard || notification {
+			finish(Object{"ok": false}, nil)
+			return
+		}
+		raw, _ := p["text"].(string)
+		if len(raw) > maxSendLogUploadBytes {
+			finish(nil, errors.New("send log exceeds 2 MB limit"))
+			return
+		}
+		live, _ := p["live"].(bool)
+		res, status, _, msg := c.server.saveSendLogPayload([]byte(raw), live)
+		if status != http.StatusOK {
+			finish(nil, errors.New(msg))
+			return
+		}
+		finish(res, nil)
+		return
+	}
 	var releaseSetup func()
 	switch {
 	case !c.server.Config.RPCStreams[method], method == "git.runStackedAction", method == "server.updateServerWithProgress":

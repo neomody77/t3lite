@@ -92,6 +92,8 @@ func settingsScopes(patch Object, mutation bool) []string {
 func (s *Server) requiredScopes(method string, p Object) []string {
 	scopes := []string{s.Config.RPCScopes[method]}
 	switch method {
+	case "diagnostics.uploadSendLog":
+		scopes = []string{"orchestration:read"}
 	case "server.retryResourceTelemetry":
 		scopes = []string{"environment:maintain", "diagnostics:read"}
 	case "assets.createUrl":

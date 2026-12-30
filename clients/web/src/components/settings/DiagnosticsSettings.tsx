@@ -1,5 +1,13 @@
 import { ClientDiagnosticsSettings } from "./ClientDiagnosticsSettings";
-import { formatSendLog, uploadSendLogPayload } from "@t3tools/client-runtime/operations/sendLog";
+import {
+  formatSendLog,
+  getLiveSendLogEnvironmentId,
+  setLiveSendLogTarget,
+  subscribeLiveSendLog,
+  uploadSendLogPayload,
+} from "@t3tools/client-runtime/operations/sendLog";
+import { useSyncExternalStore } from "react";
+import { Switch } from "../ui/switch";
 import { useAtomValue } from "@effect/atom-react";
 import { clearSendLog, readSendLog } from "../../sendLogStore";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
@@ -789,6 +797,27 @@ function LocalSendDiagnostics({ environmentId }: { environmentId: string | null 
       : environmentSession.preparedConnectionValueAtom(environmentId),
   );
   const [sending, setSending] = useState(false);
+  const liveEnvironmentId = useSyncExternalStore(
+    subscribeLiveSendLog,
+    getLiveSendLogEnvironmentId,
+  );
+  const liveEnabled = environmentId !== null && liveEnvironmentId === environmentId;
+  const toggleLive = (checked: boolean) => {
+    if (!checked || environmentId === null) {
+      setLiveSendLogTarget(null);
+      return;
+    }
+    const httpBaseUrl = Option.isSome(prepared)
+      ? prepared.value.httpBaseUrl
+      : window.location.origin;
+    const auth = Option.isSome(prepared) ? prepared.value.httpAuthorization : undefined;
+    const bearerToken = auth?._tag === "Bearer" ? auth.token : undefined;
+    setLiveSendLogTarget({
+      environmentId,
+      httpBaseUrl,
+      ...(bearerToken ? { bearerToken } : {}),
+    });
+  };
   const sendLog = async () => {
     setSending(true);
     try {
@@ -803,6 +832,7 @@ function LocalSendDiagnostics({ environmentId }: { environmentId: string | null 
       const auth = Option.isSome(prepared) ? prepared.value.httpAuthorization : undefined;
       const bearerToken = auth?._tag === "Bearer" ? auth.token : undefined;
       const data = await uploadSendLogPayload({
+        ...(environmentId ? { environmentId } : {}),
         httpBaseUrl,
         text,
         ...(bearerToken ? { bearerToken } : {}),
@@ -811,8 +841,13 @@ function LocalSendDiagnostics({ environmentId }: { environmentId: string | null 
         type: "success",
         title: gt("Sent to server ({lines} lines).", { lines: data.lines }),
       });
-    } catch {
-      toastManager.add({ type: "error", title: gt("Could not send the send log.") });
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      toastManager.add({
+        type: "error",
+        title: gt("Could not send the send log."),
+        description: detail,
+      });
     } finally {
       setSending(false);
     }
@@ -855,6 +890,19 @@ function LocalSendDiagnostics({ environmentId }: { environmentId: string | null 
         </div>
       }
     >
+      <div className="flex items-center justify-between gap-3 border-b px-3 py-3 sm:px-4">
+        <div className="min-w-0">
+          <div className="text-sm font-medium">{gt("Live upload to server")}</div>
+          <p className="text-xs text-muted-foreground">
+            {gt("Async stream new send and receive timestamps to the server while enabled.")}
+          </p>
+        </div>
+        <Switch
+          checked={liveEnabled}
+          disabled={environmentId === null}
+          onCheckedChange={toggleLive}
+        />
+      </div>
       <p className="px-3 py-3 text-sm text-muted-foreground sm:px-4">
         {gt(
           "The last 5,000 send events across environments on this device include IDs and timestamps, without message content.",

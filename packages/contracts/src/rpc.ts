@@ -628,6 +628,7 @@ export const WS_METHODS = {
 
   serverProbe: "server.probe",
   serverClientDiagnostics: "server.clientDiagnostics",
+  diagnosticsUploadSendLog: "diagnostics.uploadSendLog",
   serverGetConfig: "server.getConfig",
   serverGetNpmRelease: "server.getNpmRelease",
   serverRefreshProviders: "server.refreshProviders",
@@ -853,6 +854,20 @@ const WsServerClientDiagnosticsRpc = Rpc.make(WS_METHODS.serverClientDiagnostics
     code: Schema.optionalKey(Schema.String),
   }),
   error: EnvironmentAuthorizationError,
+});
+
+const WsDiagnosticsUploadSendLogRpc = Rpc.make(WS_METHODS.diagnosticsUploadSendLog, {
+  payload: Schema.Struct({
+    text: Schema.String,
+    live: Schema.optionalKey(Schema.Boolean),
+  }),
+  success: Schema.Struct({
+    ok: Schema.Boolean,
+    id: Schema.String,
+    lines: Schema.Number,
+    savedAt: Schema.String,
+  }),
+  error: Schema.String,
 });
 
 const WsServerGetConfigRpc = Rpc.make(WS_METHODS.serverGetConfig, {
@@ -2708,6 +2723,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsGuestShareCreateRpc,
   WsServerProbeRpc,
   WsServerClientDiagnosticsRpc,
+  WsDiagnosticsUploadSendLogRpc,
   WsServerGetConfigRpc,
   WsServerRefreshProvidersRpc,
   WsServerUpdateProviderRpc,

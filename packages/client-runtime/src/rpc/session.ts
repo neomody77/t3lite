@@ -1,4 +1,5 @@
 import { bindDiagnostics } from "../diagnostics.ts";
+import { bindSendLogUploader } from "../operations/sendLog.ts";
 import { msg } from "gt-i18n";
 import { translatableDetail } from "../errors/translatable.ts";
 import {
@@ -57,6 +58,16 @@ import { recordServerClock } from "../clock.ts";
 function diagnosticCall(client: WsRpcProtocolClient): Parameters<typeof bindDiagnostics>[2] {
   return (input, signal) =>
     Effect.runPromise(client[WS_METHODS.serverClientDiagnostics](input), { signal });
+}
+
+function sendLogUploadCall(client: WsRpcProtocolClient): Parameters<typeof bindSendLogUploader>[1] {
+  return (input) =>
+    Effect.runPromise(client[WS_METHODS.diagnosticsUploadSendLog](input)).then((res) => ({
+      ok: true as const,
+      id: res.id,
+      lines: res.lines,
+      savedAt: res.savedAt,
+    }));
 }
 
 const SOCKET_OPEN_TIMEOUT = "15 seconds";
@@ -280,9 +291,12 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
     let inboundFrames = 0;
     let adapted = false;
     let reports: ReturnType<typeof bindDiagnostics> | undefined;
+    let closeSendLogUploader: (() => void) | undefined;
     const closeReports = () => {
       reports?.close();
       reports = undefined;
+      closeSendLogUploader?.();
+      closeSendLogUploader = undefined;
     };
     yield* Effect.addFinalizer(() => Effect.sync(closeReports));
     const select = options.selectRpcWebSocket;
@@ -623,6 +637,10 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
                 ? "ws"
                 : "unknown";
         reports = bindDiagnostics(connection.environmentId, route, diagnosticCall(protocolClient));
+        closeSendLogUploader = bindSendLogUploader(
+          connection.environmentId,
+          sendLogUploadCall(protocolClient),
+        );
         return closeReports;
       },
       initialConfig,
