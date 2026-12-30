@@ -1378,6 +1378,36 @@ func (e *Engine) GetBoundedThread(ctx context.Context, id string, opts BoundedTh
 	return out, err
 }
 
+// CanResumeBoundedThread reports whether a client holding a cached thread at `after`
+// can skip downloading a full bounded snapshot and replay deltas over WebSocket instead.
+func (e *Engine) CanResumeBoundedThread(ctx context.Context, id string, after int64) (bool, error) {
+	if after <= 0 {
+		return false, nil
+	}
+	resumable := false
+	err := e.Store.View(ctx, func(tx *store.Tx) error {
+		exists, err := tx.Has("thread", id)
+		if err != nil || !exists {
+			return err
+		}
+		retained, err := tx.RetainsCursor(after)
+		if err != nil || !retained {
+			return err
+		}
+		if after >= tx.Sequence() {
+			resumable = true
+			return nil
+		}
+		replayable, err := tx.ThreadReplayStats(id, after, 256, 2<<20)
+		if err != nil {
+			return err
+		}
+		resumable = replayable
+		return nil
+	})
+	return resumable, err
+}
+
 // GetThreadStreamSnapshot reads the current thread snapshot item and sequence inside one store view.
 func (e *Engine) GetThreadStreamSnapshot(ctx context.Context, id string, acceptBounded bool, opts BoundedThreadOptions) (Object, int64, error) {
 	if acceptBounded {

@@ -755,6 +755,7 @@ export const EnvironmentOrchestrationThreadBoundedSnapshotQuery = Schema.Struct(
   compactIds: Schema.optionalKey(Schema.String),
   maxUserTurns: Schema.optionalKey(Schema.String),
   maxBytes: Schema.optionalKey(Schema.String),
+  resumeFrom: Schema.optionalKey(Schema.String),
 });
 
 export const EnvironmentOrchestrationThreadHistoryQuery = Schema.Struct({

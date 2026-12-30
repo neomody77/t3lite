@@ -1,5 +1,6 @@
 import { ClientDiagnosticsSettings } from "./ClientDiagnosticsSettings";
-import { formatSendLog } from "@t3tools/client-runtime/operations/sendLog";
+import { formatSendLog, uploadSendLogPayload } from "@t3tools/client-runtime/operations/sendLog";
+import { useAtomValue } from "@effect/atom-react";
 import { clearSendLog, readSendLog } from "../../sendLogStore";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { m as resolveMessage } from "~/i18n/messages";
@@ -32,6 +33,7 @@ import type {
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
+import { Atom } from "effect/reactivity";
 
 import { formatBytes } from "../../lib/formatBytes";
 import { cn } from "../../lib/utils";
@@ -777,8 +779,44 @@ function DiagnosticsRefreshButton({
   );
 }
 
-function LocalSendDiagnostics() {
+const UNAVAILABLE_PREPARED_CONNECTION_ATOM = Atom.make(Option.none());
+
+function LocalSendDiagnostics({ environmentId }: { environmentId: string | null }) {
   const gt = useGT();
+  const prepared = useAtomValue(
+    environmentId === null
+      ? UNAVAILABLE_PREPARED_CONNECTION_ATOM
+      : environmentSession.preparedConnectionValueAtom(environmentId),
+  );
+  const [sending, setSending] = useState(false);
+  const sendLog = async () => {
+    setSending(true);
+    try {
+      const text = formatSendLog(await readSendLog());
+      if (!text) {
+        toastManager.add({ type: "info", title: gt("The send log is empty.") });
+        return;
+      }
+      const httpBaseUrl = Option.isSome(prepared)
+        ? prepared.value.httpBaseUrl
+        : window.location.origin;
+      const auth = Option.isSome(prepared) ? prepared.value.httpAuthorization : undefined;
+      const bearerToken = auth?._tag === "Bearer" ? auth.token : undefined;
+      const data = await uploadSendLogPayload({
+        httpBaseUrl,
+        text,
+        ...(bearerToken ? { bearerToken } : {}),
+      });
+      toastManager.add({
+        type: "success",
+        title: gt("Sent to server ({lines} lines).", { lines: data.lines }),
+      });
+    } catch {
+      toastManager.add({ type: "error", title: gt("Could not send the send log.") });
+    } finally {
+      setSending(false);
+    }
+  };
   const copyLog = async () => {
     try {
       const text = formatSendLog(await readSendLog());
@@ -805,6 +843,9 @@ function LocalSendDiagnostics() {
       title={gt("Local send log")}
       headerAction={
         <div className="flex flex-wrap gap-1.5">
+          <Button variant="outline" size="sm" disabled={sending} onClick={sendLog}>
+            {sending ? gt("Sending...") : gt("Send to server")}
+          </Button>
           <Button variant="outline" size="sm" onClick={copyLog}>
             {gt("Copy JSONL")}
           </Button>
@@ -1041,7 +1082,7 @@ function DiagnosticsSettingsBody() {
     return (
       <SettingsPageContainer>
         <ClientDiagnosticsSettings />
-        <LocalSendDiagnostics />
+        <LocalSendDiagnostics environmentId={environmentId} />
         <p className="text-sm text-muted-foreground">
           {environmentId === null
             ? gt("Connect an environment to see server diagnostics.")
@@ -1056,7 +1097,7 @@ function DiagnosticsSettingsBody() {
   return (
     <SettingsPageContainer width="expanded" className="gap-10">
       <ClientDiagnosticsSettings />
-      <LocalSendDiagnostics />
+      <LocalSendDiagnostics environmentId={environmentId} />
       <ResourceTelemetryDiagnostics environmentId={environmentId} />
 
       <SettingsSection

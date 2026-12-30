@@ -546,6 +546,7 @@ func New(ctx context.Context, c Config) (*Server, error) {
 	s.protect(mux, "GET /api/orchestration/shell", "orchestration:read", s.httpShell)
 	s.protect(mux, "GET /api/orchestration/threads/{threadId}", "orchestration:read", s.httpThread)
 	s.protect(mux, "GET /api/orchestration/threads/{threadId}/{view}", "orchestration:read", s.httpThread)
+	s.protect(mux, "POST /api/diagnostics/send-log", "orchestration:read", s.httpUploadSendLog)
 	mux.HandleFunc("GET /rtc/", s.rtcStatic)
 	mux.HandleFunc("GET /", s.static)
 	s.handler = s.cors(s.drainHTTP(mux))
@@ -955,7 +956,7 @@ func (s *Server) protect(mux *http.ServeMux, pattern, scope string, h http.Handl
 
 // Each replay item waits for a client ACK. Bound shell recovery so an old cache
 // cannot turn thousands of historical events into thousands of network round trips.
-const maxShellResumeEvents = 64
+const maxShellResumeEvents = 512
 
 func (s *Server) httpShell(w http.ResponseWriter, r *http.Request) {
 	var v Object
@@ -972,6 +973,12 @@ func (s *Server) httpThread(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	switch view {
 	case "bounded":
+		if after, parseErr := strconv.ParseInt(q.Get("resumeFrom"), 10, 64); parseErr == nil && after > 0 {
+			if resumable, rErr := s.Engine.CanResumeBoundedThread(r.Context(), id, after); rErr == nil && resumable {
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+		}
 		maxUserTurns, _ := strconv.Atoi(q.Get("maxUserTurns"))
 		maxBytes, _ := strconv.Atoi(q.Get("maxBytes"))
 		v, err := s.Engine.GetBoundedThread(r.Context(), id, orchestration.BoundedThreadOptions{

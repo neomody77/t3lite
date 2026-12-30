@@ -167,3 +167,36 @@ export function formatSendLog(entries: readonly SendLogEntry[]): string {
     .map((entry) => JSON.stringify(entry))
     .join("\n");
 }
+
+export interface SendLogUploadResult {
+  readonly ok: true;
+  readonly id: string;
+  readonly lines: number;
+  readonly savedAt: string;
+}
+
+export async function uploadSendLogPayload(input: {
+  readonly httpBaseUrl: string;
+  readonly text: string;
+  readonly bearerToken?: string;
+}): Promise<SendLogUploadResult> {
+  const url = new URL("/api/diagnostics/send-log", input.httpBaseUrl).toString();
+  const headers: Record<string, string> = {
+    "content-type": "application/x-ndjson",
+    ...(input.bearerToken ? { authorization: `Bearer ${input.bearerToken}` } : {}),
+  };
+  const res = await fetch(url, {
+    method: "POST",
+    credentials: input.bearerToken ? "omit" : "include",
+    headers,
+    body: input.text,
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const data = (await res.json()) as Partial<SendLogUploadResult>;
+  return {
+    ok: true,
+    id: typeof data.id === "string" ? data.id : "",
+    lines: typeof data.lines === "number" ? data.lines : 0,
+    savedAt: typeof data.savedAt === "string" ? data.savedAt : "",
+  };
+}

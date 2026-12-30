@@ -16,6 +16,7 @@ export type ThreadSnapshotLoadResult =
       readonly snapshot: OrchestrationV2ThreadDetailSnapshot;
       readonly history?: ThreadSnapshotHistoryMeta;
     }
+  | { readonly _tag: "up_to_date" }
   | { readonly _tag: "missing" }
   | { readonly _tag: "unavailable" };
 
@@ -25,6 +26,7 @@ export class ThreadSnapshotLoader extends Context.Service<
     readonly load: (
       prepared: PreparedConnection,
       threadId: ThreadId,
+      resumeFrom?: number,
     ) => Effect.Effect<ThreadSnapshotLoadResult>;
   }
 >()("@t3tools/client-runtime/state/threadSnapshotHttp/ThreadSnapshotLoader") {}

@@ -1,6 +1,11 @@
 import { ClientDiagnosticsSection } from "./ClientDiagnosticsSection";
 import * as Dialog from "../../components/ui/Dialog";
-import { clearSendLog, copySendLog } from "../../persistence/send-log";
+import { uploadSendLogPayload } from "@t3tools/client-runtime/operations/sendLog";
+import { clearSendLog, copySendLog, readSendLogText } from "../../persistence/send-log";
+import * as Option from "effect/Option";
+import { useEnvironments } from "../../state/environments";
+import { environmentSession } from "../../state/session";
+import { useSettingsEnvironmentFilter } from "../settings/settings-environment-filter";
 import { ErrorText } from "../../components/ui/ErrorText";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
@@ -69,6 +74,7 @@ const crashLogAtom = Atom.make(
 const UNAVAILABLE_CRASH_LOG_ATOM = Atom.make(
   AsyncResult.success<CrashLogState>({ status: "unavailable" }),
 );
+const UNAVAILABLE_PREPARED_ATOM = Atom.make(Option.none());
 
 function useCrashLogState(): CrashLogState {
   const result = useAtomValue(Updates.isEnabled ? crashLogAtom : UNAVAILABLE_CRASH_LOG_ATOM);
@@ -86,10 +92,49 @@ function appIdentity() {
 
 function SendLogSection() {
   const gt = useGT();
+  const { environments } = useEnvironments();
+  const { selectedIds, diagnosticTarget } = useSettingsEnvironmentFilter();
+  const targets = environments.filter(
+    (entry) => selectedIds === null || selectedIds.has(entry.environmentId),
+  );
+  const target =
+    targets.find((entry) => entry.environmentId === diagnosticTarget) ??
+    (diagnosticTarget === null && targets.length === 1 ? targets[0] : undefined);
+  const prepared = useAtomValue(
+    target
+      ? environmentSession.preparedConnectionValueAtom(target.environmentId)
+      : UNAVAILABLE_PREPARED_ATOM,
+  );
   const [status, setStatus] = useState<
-    "idle" | "copying" | "clearing" | "copied" | "empty" | "failed" | "cleared"
+    "idle" | "sending" | "sent" | "copying" | "clearing" | "copied" | "empty" | "failed" | "cleared"
   >("idle");
-  const busy = status === "copying" || status === "clearing";
+  const [sentLines, setSentLines] = useState(0);
+  const busy = status === "sending" || status === "copying" || status === "clearing";
+  const send = async () => {
+    if (Option.isNone(prepared)) {
+      setStatus("failed");
+      return;
+    }
+    setStatus("sending");
+    try {
+      const text = await readSendLogText();
+      if (!text) {
+        setStatus("empty");
+        return;
+      }
+      const auth = prepared.value.httpAuthorization;
+      const bearerToken = auth?._tag === "Bearer" ? auth.token : undefined;
+      const res = await uploadSendLogPayload({
+        httpBaseUrl: prepared.value.httpBaseUrl,
+        text,
+        ...(bearerToken ? { bearerToken } : {}),
+      });
+      setSentLines(res.lines);
+      setStatus("sent");
+    } catch {
+      setStatus("failed");
+    }
+  };
   const copy = async () => {
     setStatus("copying");
     try {
@@ -117,6 +162,13 @@ function SendLogSection() {
     <View className="gap-3">
       <SettingsSection title={gt("Message delivery")}>
         <SettingsActionRow
+          icon="arrow.up.circle"
+          label={gt("Send to server")}
+          disabled={busy || Option.isNone(prepared)}
+          loading={status === "sending"}
+          onPress={() => void send()}
+        />
+        <SettingsActionRow
           icon="doc.on.doc"
           label={gt("Copy send log")}
           disabled={busy}
@@ -136,17 +188,19 @@ function SendLogSection() {
         accessibilityLiveRegion="polite"
         className="px-2 text-sm leading-normal text-foreground-muted"
       >
-        {status === "copied"
-          ? gt("Copied")
-          : status === "empty"
-            ? gt("Send log is empty")
-            : status === "cleared"
-              ? gt("Send log cleared")
-              : status === "failed"
-                ? gt("Could not access send log")
-                : gt(
-                    "This device keeps the last 5,000 send events, including IDs and timestamps. Message content is excluded.",
-                  )}
+        {status === "sent"
+          ? gt("Sent to server ({lines} lines)", { lines: sentLines })
+          : status === "copied"
+            ? gt("Copied")
+            : status === "empty"
+              ? gt("Send log is empty")
+              : status === "cleared"
+                ? gt("Send log cleared")
+                : status === "failed"
+                  ? gt("Could not access send log")
+                  : gt(
+                      "This device keeps the last 5,000 send events, including IDs and timestamps. Message content is excluded.",
+                    )}
       </Text>
     </View>
   );

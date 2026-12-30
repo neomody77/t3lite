@@ -49,7 +49,7 @@ export function installMobileSendLog() {
   );
 }
 
-export function copySendLog(copy: (text: string) => Promise<boolean>) {
+export function readSendLogText() {
   return serialize(async (db) => {
     const rows = await db.getAllAsync<{ entry: string }>("SELECT entry FROM events ORDER BY id");
     const entries: SendLogEntry[] = [];
@@ -60,7 +60,12 @@ export function copySendLog(copy: (text: string) => Promise<boolean>) {
         // A malformed record must not hide the rest of the history.
       }
     }
-    const text = formatSendLog(entries);
+    return formatSendLog(entries);
+  });
+}
+
+export function copySendLog(copy: (text: string) => Promise<boolean>) {
+  return readSendLogText().then(async (text) => {
     if (!text) return "empty" as const;
     return (await copy(text)) ? ("copied" as const) : ("failed" as const);
   });

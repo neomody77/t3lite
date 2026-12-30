@@ -1226,9 +1226,20 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
               }),
             ),
           );
+          const cachedSequence = Option.isSome(current.data)
+            ? yield* SubscriptionRef.get(lastSequence)
+            : 0;
           const httpResult: ThreadSnapshotLoader.ThreadSnapshotLoadResult =
-            yield* snapshotLoader.load(prepared, threadId);
+            yield* snapshotLoader.load(
+              prepared,
+              threadId,
+              cachedSequence > 0 ? cachedSequence : undefined,
+            );
           switch (httpResult._tag) {
+            case "up_to_date": {
+              httpMisses = 0;
+              break;
+            }
             case "present": {
               httpMisses = 0;
               if (canLoadHistory && httpResult.history !== undefined) {
