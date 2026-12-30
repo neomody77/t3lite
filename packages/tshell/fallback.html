@@ -1,0 +1,440 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>TShell</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --bg: #f6f6f7;
+        --card: #ffffff;
+        --fg: #18181b;
+        --muted: #52525b;
+        --border: #e4e4e7;
+        --primary: #18181b;
+        --primary-fg: #fafafa;
+        --danger: #dc2626;
+        --accent: #0f766e;
+        --input-bg: #ffffff;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #0f0f11;
+          --card: #18181b;
+          --fg: #f4f4f5;
+          --muted: #a1a1aa;
+          --border: #27272a;
+          --primary: #f4f4f5;
+          --primary-fg: #18181b;
+          --danger: #f87171;
+          --accent: #2dd4bf;
+          --input-bg: #0f0f11;
+        }
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+        background: var(--bg);
+        color: var(--fg);
+      }
+      body {
+        padding: 42px 24px 24px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+      .card {
+        width: 100%;
+        max-width: 480px;
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: 14px;
+        padding: 24px;
+        box-shadow: 0 8px 30px rgb(0 0 0 / 8%);
+      }
+      .connecting-bar {
+        display: none;
+        height: 4px;
+        border-radius: 999px;
+        background: color-mix(in srgb, var(--accent) 20%, transparent);
+        overflow: hidden;
+        margin-bottom: 16px;
+      }
+      .connecting-bar-fill {
+        width: 45%;
+        height: 100%;
+        background: var(--accent);
+        border-radius: 999px;
+      }
+      .eyebrow {
+        font-size: 11px;
+        font-weight: 600;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+        color: var(--muted);
+        margin-bottom: 6px;
+      }
+      h1 {
+        margin: 0 0 8px;
+        font-size: 18px;
+        font-weight: 600;
+        letter-spacing: -0.01em;
+      }
+      p {
+        margin: 0 0 16px;
+        font-size: 13px;
+        line-height: 1.5;
+        color: var(--muted);
+      }
+      .error-box {
+        display: none;
+        margin: 0 0 16px;
+        padding: 10px 12px;
+        border-radius: 8px;
+        border: 1px solid color-mix(in srgb, var(--danger) 35%, transparent);
+        background: color-mix(in srgb, var(--danger) 8%, transparent);
+        color: var(--danger);
+        font-size: 12px;
+        line-height: 1.4;
+        word-break: break-word;
+      }
+      label {
+        display: block;
+        margin-bottom: 6px;
+        font-size: 12px;
+        font-weight: 500;
+        color: var(--muted);
+      }
+      input[type="url"] {
+        width: 100%;
+        height: 36px;
+        padding: 0 12px;
+        border-radius: 8px;
+        border: 1px solid var(--border);
+        background: var(--input-bg);
+        color: var(--fg);
+        font-size: 13px;
+        outline: none;
+      }
+      input[type="url"]:focus {
+        border-color: var(--fg);
+      }
+      .meta {
+        margin-top: 6px;
+        font-size: 11px;
+        color: var(--muted);
+        word-break: break-all;
+      }
+      .status {
+        min-height: 18px;
+        margin-top: 10px;
+        font-size: 12px;
+        color: var(--danger);
+      }
+      .actions {
+        margin-top: 14px;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+      }
+      button {
+        height: 34px;
+        padding: 0 14px;
+        border-radius: 8px;
+        border: 1px solid var(--border);
+        background: transparent;
+        color: var(--fg);
+        font-size: 13px;
+        font-weight: 500;
+        cursor: pointer;
+      }
+      button.primary {
+        border-color: var(--primary);
+        background: var(--primary);
+        color: var(--primary-fg);
+      }
+      button:disabled {
+        opacity: 0.6;
+        cursor: default;
+      }
+      .hidden {
+        display: none !important;
+      }
+      .secondary-footer {
+        margin-top: 16px;
+        padding-top: 14px;
+        border-top: 1px solid var(--border);
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+      }
+      .secondary-footer span {
+        font-size: 12px;
+        color: var(--muted);
+      }
+    </style>
+  </head>
+  <body>
+    <main class="card">
+      <div id="connecting-bar" class="connecting-bar">
+        <div class="connecting-bar-fill"></div>
+      </div>
+      <div id="eyebrow" class="eyebrow">Mini-App</div>
+      <h1 id="heading">Loading…</h1>
+      <p id="subtitle"></p>
+      <div id="error-box" class="error-box"></div>
+
+      <form id="config-form" class="hidden">
+        <label for="web-url">Web UI URL</label>
+        <input
+          id="web-url"
+          type="url"
+          placeholder="https://example.com"
+          required
+          autocomplete="off"
+          spellcheck="false"
+        />
+        <div id="default-meta" class="meta"></div>
+        <div id="status" class="status" role="alert"></div>
+        <div class="actions">
+          <button id="save-btn" type="submit" class="primary">Save &amp; Connect</button>
+          <button id="retry-btn" type="button">Retry</button>
+          <button id="reset-btn" type="button" class="hidden">Reset to Default</button>
+          <button id="clear-cache-btn" type="button">Clear Cache</button>
+        </div>
+      </form>
+
+      <div id="tailcat-controls" class="hidden">
+        <div id="tailcat-meta" class="meta"></div>
+        <div id="tailcat-status" class="status" role="alert"></div>
+        <div class="actions">
+          <button id="reconnect-btn" type="button" class="primary">Reconnect Tunnel</button>
+          <button id="tc-retry-btn" type="button">Open App</button>
+          <button id="tc-clear-cache-btn" type="button">Clear Cache</button>
+        </div>
+      </div>
+
+      <div class="secondary-footer">
+        <span id="app-id-label"></span>
+        <button id="launcher-btn" type="button">Open Mini-App Launcher</button>
+      </div>
+    </main>
+    <script>
+      (() => {
+        const isSettings =
+          window.location.pathname === "/__shell/settings" ||
+          window.location.pathname === "/__t3lite_mac/settings";
+        const connectingBar = document.getElementById("connecting-bar");
+        const eyebrow = document.getElementById("eyebrow");
+        const heading = document.getElementById("heading");
+        const subtitle = document.getElementById("subtitle");
+        const errorBox = document.getElementById("error-box");
+        const form = document.getElementById("config-form");
+        const input = document.getElementById("web-url");
+        const defaultMeta = document.getElementById("default-meta");
+        const status = document.getElementById("status");
+        const saveBtn = document.getElementById("save-btn");
+        const retryBtn = document.getElementById("retry-btn");
+        const resetBtn = document.getElementById("reset-btn");
+        const clearCacheBtn = document.getElementById("clear-cache-btn");
+        const tcControls = document.getElementById("tailcat-controls");
+        const tcMeta = document.getElementById("tailcat-meta");
+        const tcStatus = document.getElementById("tailcat-status");
+        const reconnectBtn = document.getElementById("reconnect-btn");
+        const tcRetryBtn = document.getElementById("tc-retry-btn");
+        const tcClearCacheBtn = document.getElementById("tc-clear-cache-btn");
+        const appIdLabel = document.getElementById("app-id-label");
+        const launcherBtn = document.getElementById("launcher-btn");
+
+        let pollTimer = null;
+
+        function setBusy(busy) {
+          for (const btn of [
+            saveBtn,
+            retryBtn,
+            resetBtn,
+            clearCacheBtn,
+            reconnectBtn,
+            tcRetryBtn,
+            tcClearCacheBtn,
+          ]) {
+            btn.disabled = busy;
+          }
+        }
+
+        function stopPolling() {
+          if (pollTimer !== null) {
+            clearInterval(pollTimer);
+            pollTimer = null;
+          }
+        }
+
+        function render(cfg) {
+          if (!cfg) return;
+          const appName = cfg.appName || "Mini-App";
+          document.title = appName;
+          eyebrow.textContent = cfg.entryType === "tailcat" ? "Tailcat Direct Mini-App" : "Web Mini-App";
+          appIdLabel.textContent = cfg.appId ? "ID: " + cfg.appId : "";
+
+          if (cfg.connecting && !isSettings) {
+            connectingBar.style.display = "block";
+            heading.textContent = "Connecting to " + appName + "…";
+            subtitle.textContent =
+              cfg.statusMessage || "Opening encrypted Tailcat tunnel to the remote host.";
+            errorBox.style.display = "none";
+            form.classList.add("hidden");
+            tcControls.classList.add("hidden");
+            if (pollTimer === null) {
+              pollTimer = setInterval(async () => {
+                try {
+                  const res = await fetch("/__shell/config", { cache: "no-store" });
+                  const next = await res.json();
+                  if (!next.connecting && next.webUrl && !next.lastError) {
+                    stopPolling();
+                    window.location.replace("/");
+                    return;
+                  }
+                  if (!next.connecting) {
+                    stopPolling();
+                    render(next);
+                  }
+                } catch {}
+              }, 500);
+            }
+            return;
+          }
+
+          stopPolling();
+          connectingBar.style.display = "none";
+
+          if (cfg.lastError && !isSettings) {
+            errorBox.textContent = cfg.lastError;
+            errorBox.style.display = "block";
+          } else {
+            errorBox.style.display = "none";
+          }
+
+          if (cfg.entryType === "tailcat") {
+            form.classList.add("hidden");
+            tcControls.classList.remove("hidden");
+            heading.textContent = isSettings ? appName + " Settings" : "Could not connect to " + appName;
+            subtitle.textContent = isSettings
+              ? "This mini-app connects directly over a private Tailcat tunnel."
+              : "The Tailcat tunnel could not reach the remote service. Check that the host is online and try again.";
+            const addr = cfg.tailcatAddress || "";
+            const preview = addr.length > 34 ? addr.slice(0, 18) + "…" + addr.slice(-12) : addr;
+            tcMeta.textContent = "Target: " + preview + " (port " + (cfg.tailcatRemotePort || 0) + ")";
+          } else {
+            tcControls.classList.add("hidden");
+            form.classList.remove("hidden");
+            heading.textContent = isSettings ? appName + " Settings" : "Could not reach " + appName;
+            subtitle.textContent = isSettings
+              ? "Update the remote Web URL loaded by this mini-app window."
+              : "Check your network connection or update the Web URL below.";
+            retryBtn.textContent = isSettings ? "Open App" : "Retry";
+            if (typeof cfg.webUrl === "string") {
+              input.value = cfg.webUrl;
+            }
+            if (cfg.defaultWebUrl) {
+              defaultMeta.textContent = "Default: " + cfg.defaultWebUrl;
+              resetBtn.classList.remove("hidden");
+            } else {
+              defaultMeta.textContent = "";
+              resetBtn.classList.add("hidden");
+            }
+          }
+        }
+
+        async function loadConfig() {
+          try {
+            const res = await fetch("/__shell/config", { cache: "no-store" });
+            const cfg = await res.json();
+            render(cfg);
+          } catch {}
+        }
+
+        async function postConfig(payload, statusEl) {
+          statusEl.style.color = "";
+          statusEl.textContent = "";
+          setBusy(true);
+          try {
+            const res = await fetch("/__shell/config", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(payload),
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) {
+              statusEl.textContent = data.error || "Request failed.";
+              setBusy(false);
+              return null;
+            }
+            return data;
+          } catch (err) {
+            statusEl.textContent = err instanceof Error ? err.message : "Request failed.";
+            setBusy(false);
+            return null;
+          }
+        }
+
+        retryBtn.addEventListener("click", () => window.location.replace("/"));
+        tcRetryBtn.addEventListener("click", () => window.location.replace("/"));
+
+        form.addEventListener("submit", async (event) => {
+          event.preventDefault();
+          const data = await postConfig({ webUrl: input.value }, status);
+          if (data) window.location.replace("/");
+        });
+
+        resetBtn.addEventListener("click", async () => {
+          const data = await postConfig({ reset: true }, status);
+          if (data) window.location.replace("/");
+        });
+
+        clearCacheBtn.addEventListener("click", async () => {
+          const data = await postConfig({ clearCache: true }, status);
+          if (data) {
+            setBusy(false);
+            status.style.color = "var(--accent)";
+            status.textContent = "Asset cache cleared.";
+          }
+        });
+
+        tcClearCacheBtn.addEventListener("click", async () => {
+          const data = await postConfig({ clearCache: true }, tcStatus);
+          if (data) {
+            setBusy(false);
+            tcStatus.style.color = "var(--accent)";
+            tcStatus.textContent = "Asset cache cleared.";
+          }
+        });
+
+        reconnectBtn.addEventListener("click", async () => {
+          const data = await postConfig({ reconnect: true }, tcStatus);
+          if (data) window.location.replace("/");
+        });
+
+        launcherBtn.addEventListener("click", async () => {
+          if (window.__tshell?.shell?.openLauncher) {
+            window.__tshell.shell.openLauncher();
+            return;
+          }
+          await fetch("/__shell/config", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ openLauncher: true }),
+          }).catch(() => {});
+        });
+
+        loadConfig();
+      })();
+    </script>
+  </body>
+</html>

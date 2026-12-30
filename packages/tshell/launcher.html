@@ -1,0 +1,1258 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>TShell</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --bg: #f5f5f7;
+        --surface: #ffffff;
+        --surface-2: #f0f0f3;
+        --fg: #141417;
+        --muted: #64646e;
+        --border: #e3e3e8;
+        --primary: #141417;
+        --primary-fg: #fafafa;
+        --accent: #0f766e;
+        --ok: #16a34a;
+        --danger: #dc2626;
+        --warn: #d97706;
+        --shadow: 0 2px 10px rgb(0 0 0 / 5%);
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #0e0e11;
+          --surface: #17171b;
+          --surface-2: #202026;
+          --fg: #f4f4f6;
+          --muted: #9898a3;
+          --border: #2a2a31;
+          --primary: #f4f4f6;
+          --primary-fg: #111114;
+          --accent: #2dd4bf;
+          --ok: #4ade80;
+          --danger: #f87171;
+          --warn: #fbbf24;
+          --shadow: 0 6px 24px rgb(0 0 0 / 35%);
+        }
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+        background: var(--bg);
+        color: var(--fg);
+        overflow: hidden;
+      }
+      .shell {
+        display: flex;
+        flex-direction: column;
+        height: 100%;
+      }
+      .titlebar {
+        height: 46px;
+        flex: 0 0 46px;
+        padding: 0 16px 0 82px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        border-bottom: 1px solid var(--border);
+        background: var(--surface);
+        user-select: none;
+        -webkit-user-select: none;
+      }
+      .title-group {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        min-width: 0;
+      }
+      .title {
+        font-size: 13px;
+        font-weight: 600;
+        letter-spacing: -0.01em;
+        white-space: nowrap;
+      }
+      .pill {
+        font-size: 11px;
+        font-weight: 500;
+        padding: 2px 8px;
+        border-radius: 999px;
+        background: var(--surface-2);
+        color: var(--muted);
+        white-space: nowrap;
+      }
+      .pill.ok {
+        color: var(--ok);
+        background: color-mix(in srgb, var(--ok) 12%, transparent);
+      }
+      .pill.warn {
+        color: var(--warn);
+        background: color-mix(in srgb, var(--warn) 14%, transparent);
+      }
+      .toolbar-actions {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      .search {
+        width: 190px;
+        height: 28px;
+        padding: 0 10px;
+        border-radius: 7px;
+        border: 1px solid var(--border);
+        background: var(--bg);
+        color: var(--fg);
+        font-size: 12px;
+        outline: none;
+      }
+      .search:focus {
+        border-color: var(--fg);
+      }
+      button {
+        height: 28px;
+        padding: 0 11px;
+        border-radius: 7px;
+        border: 1px solid var(--border);
+        background: var(--surface);
+        color: var(--fg);
+        font-size: 12px;
+        font-weight: 500;
+        cursor: pointer;
+        white-space: nowrap;
+      }
+      button:hover:not(:disabled) {
+        background: var(--surface-2);
+      }
+      button.primary {
+        border-color: var(--primary);
+        background: var(--primary);
+        color: var(--primary-fg);
+      }
+      button.primary:hover:not(:disabled) {
+        opacity: 0.9;
+        background: var(--primary);
+      }
+      button.danger {
+        color: var(--danger);
+        border-color: color-mix(in srgb, var(--danger) 35%, transparent);
+      }
+      button:disabled {
+        opacity: 0.55;
+        cursor: default;
+      }
+      .content {
+        flex: 1;
+        overflow-y: auto;
+        padding: 20px;
+      }
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 14px;
+        max-width: 960px;
+        margin: 0 auto;
+      }
+      @media (max-width: 680px) {
+        .grid {
+          grid-template-columns: 1fr;
+        }
+      }
+      .card {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 16px;
+        box-shadow: var(--shadow);
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+      .card-head {
+        display: flex;
+        align-items: flex-start;
+        gap: 12px;
+      }
+      .badge {
+        width: 40px;
+        height: 40px;
+        flex: 0 0 40px;
+        border-radius: 10px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        color: #ffffff;
+        font-size: 16px;
+        font-weight: 700;
+        letter-spacing: -0.02em;
+      }
+      .card-meta {
+        flex: 1;
+        min-width: 0;
+      }
+      .card-title-row {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        flex-wrap: wrap;
+      }
+      .card-title {
+        font-size: 14px;
+        font-weight: 600;
+        letter-spacing: -0.01em;
+        margin: 0;
+      }
+      .status-dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 999px;
+        background: var(--ok);
+        display: inline-block;
+      }
+      .card-target {
+        margin-top: 3px;
+        font-size: 11.5px;
+        color: var(--muted);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .card-desc {
+        font-size: 12px;
+        line-height: 1.45;
+        color: var(--muted);
+        margin: 0;
+      }
+      .chips {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 5px;
+      }
+      .chip {
+        font-size: 10.5px;
+        padding: 2px 7px;
+        border-radius: 5px;
+        border: 1px solid var(--border);
+        color: var(--muted);
+        background: var(--bg);
+      }
+      .chip.builtin {
+        color: var(--accent);
+        border-color: color-mix(in srgb, var(--accent) 35%, transparent);
+      }
+      .card-error {
+        font-size: 11.5px;
+        color: var(--danger);
+        background: color-mix(in srgb, var(--danger) 8%, transparent);
+        padding: 6px 9px;
+        border-radius: 7px;
+        word-break: break-word;
+      }
+      .card-actions {
+        margin-top: auto;
+        display: flex;
+        align-items: center;
+        gap: 7px;
+      }
+      .card-actions .spacer {
+        flex: 1;
+      }
+      .empty {
+        max-width: 420px;
+        margin: 80px auto;
+        text-align: center;
+        color: var(--muted);
+        font-size: 13px;
+      }
+      dialog {
+        width: min(520px, calc(100vw - 32px));
+        max-height: calc(100vh - 48px);
+        overflow-y: auto;
+        padding: 0;
+        border: 1px solid var(--border);
+        border-radius: 14px;
+        background: var(--surface);
+        color: var(--fg);
+        box-shadow: 0 20px 60px rgb(0 0 0 / 30%);
+      }
+      dialog::backdrop {
+        background: rgb(0 0 0 / 40%);
+      }
+      .modal-header {
+        padding: 16px 20px 12px;
+        border-bottom: 1px solid var(--border);
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+      }
+      .modal-header h2 {
+        margin: 0;
+        font-size: 15px;
+        font-weight: 600;
+      }
+      .modal-body {
+        padding: 16px 20px;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+      .tabs {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 4px;
+        padding: 3px;
+        background: var(--surface-2);
+        border-radius: 8px;
+      }
+      .tab {
+        height: 28px;
+        border: none;
+        background: transparent;
+        font-size: 12px;
+        font-weight: 500;
+        color: var(--muted);
+        border-radius: 6px;
+      }
+      .tab.active {
+        background: var(--surface);
+        color: var(--fg);
+        box-shadow: 0 1px 3px rgb(0 0 0 / 8%);
+      }
+      .field-row {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 10px;
+      }
+      .field {
+        display: flex;
+        flex-direction: column;
+        gap: 5px;
+      }
+      .field label {
+        font-size: 11.5px;
+        font-weight: 500;
+        color: var(--muted);
+      }
+      .field input,
+      .field textarea {
+        width: 100%;
+        padding: 7px 10px;
+        border-radius: 7px;
+        border: 1px solid var(--border);
+        background: var(--bg);
+        color: var(--fg);
+        font-size: 12.5px;
+        font-family: inherit;
+        outline: none;
+      }
+      .field input:focus,
+      .field textarea:focus {
+        border-color: var(--fg);
+      }
+      .field input:read-only {
+        opacity: 0.65;
+      }
+      .hint {
+        font-size: 11px;
+        color: var(--muted);
+      }
+      .hint.ok {
+        color: var(--accent);
+      }
+      .swatches {
+        display: flex;
+        gap: 7px;
+      }
+      .swatch {
+        width: 22px;
+        height: 22px;
+        padding: 0;
+        border-radius: 999px;
+        border: 2px solid transparent;
+      }
+      .swatch.selected {
+        border-color: var(--fg);
+      }
+      .perm-list {
+        display: flex;
+        flex-direction: column;
+        gap: 7px;
+        padding: 10px;
+        border-radius: 9px;
+        border: 1px solid var(--border);
+        background: var(--bg);
+      }
+      .perm-item {
+        display: flex;
+        align-items: flex-start;
+        gap: 8px;
+        font-size: 12px;
+        cursor: pointer;
+      }
+      .perm-item input {
+        margin-top: 2px;
+        width: auto;
+      }
+      .perm-item strong {
+        display: block;
+        font-size: 12px;
+        font-weight: 500;
+      }
+      .perm-item small {
+        display: block;
+        font-size: 11px;
+        color: var(--muted);
+      }
+      .import-row {
+        display: flex;
+        gap: 8px;
+      }
+      .form-error {
+        min-height: 16px;
+        font-size: 12px;
+        color: var(--danger);
+      }
+      .modal-footer {
+        padding: 12px 20px 16px;
+        border-top: 1px solid var(--border);
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      .modal-footer .spacer {
+        flex: 1;
+      }
+      .link-desc {
+        margin: 0;
+        font-size: 12.5px;
+        line-height: 1.5;
+        color: var(--muted);
+      }
+      .link-candidates {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      .link-candidate {
+        height: auto;
+        width: 100%;
+        padding: 10px 12px;
+        border-radius: 10px;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        text-align: left;
+      }
+      .link-candidate .badge {
+        width: 34px;
+        height: 34px;
+        border-radius: 9px;
+        font-size: 13px;
+      }
+      .link-candidate-info {
+        min-width: 0;
+        flex: 1;
+      }
+      .link-candidate-info strong {
+        display: block;
+        font-size: 13px;
+        font-weight: 600;
+        color: var(--fg);
+      }
+      .link-candidate-meta {
+        display: block;
+        font-size: 11px;
+        color: var(--muted);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .hidden {
+        display: none !important;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="shell">
+      <header class="titlebar">
+        <div class="title-group">
+          <span id="shell-title" class="title">TShell</span>
+          <span id="running-pill" class="pill">0 running</span>
+        </div>
+        <div class="toolbar-actions">
+          <input id="search-input" class="search" type="search" placeholder="Search mini-apps…" />
+          <button id="add-btn" type="button" class="primary">+ Add Mini-App</button>
+        </div>
+      </header>
+
+      <main class="content">
+        <div id="grid" class="grid"></div>
+        <div id="empty" class="empty hidden">No mini-apps match your search.</div>
+      </main>
+    </div>
+
+    <dialog id="app-dialog">
+      <form id="app-form" method="dialog">
+        <div class="modal-header">
+          <h2 id="modal-title">Add Mini-App</h2>
+          <button id="close-modal-btn" type="button">Close</button>
+        </div>
+        <div class="modal-body">
+          <div id="mode-tabs" class="tabs">
+            <button type="button" class="tab active" data-tab="url">Web URL</button>
+            <button type="button" class="tab" data-tab="tailcat">Tailcat Direct</button>
+            <button type="button" class="tab" data-tab="import">Import Manifest</button>
+          </div>
+
+          <div id="import-panel" class="field hidden">
+            <label for="manifest-url">Manifest URL (tshell-app.json)</label>
+            <div class="import-row">
+              <input id="manifest-url" type="url" placeholder="https://example.com/tshell-app.json" />
+              <button id="fetch-manifest-btn" type="button">Fetch</button>
+            </div>
+            <div class="hint">Review all permissions before saving. External manifests cannot auto-install.</div>
+          </div>
+
+          <div id="details-fields" style="display:flex;flex-direction:column;gap:12px;">
+            <div class="field-row">
+              <div class="field">
+                <label for="app-name">Name</label>
+                <input id="app-name" type="text" placeholder="My Tool" required autocomplete="off" />
+              </div>
+              <div class="field">
+                <label for="app-id">ID</label>
+                <input id="app-id" type="text" placeholder="my-tool" required autocomplete="off" spellcheck="false" />
+              </div>
+            </div>
+
+            <div class="field">
+              <label for="app-desc">Description (optional)</label>
+              <input id="app-desc" type="text" placeholder="Short summary shown in Launcher" autocomplete="off" />
+            </div>
+
+            <div id="url-fields" class="field">
+              <label for="app-url">Web UI URL</label>
+              <input id="app-url" type="url" placeholder="https://studio.example.com" autocomplete="off" spellcheck="false" />
+            </div>
+
+            <div id="tailcat-fields" class="hidden" style="display:flex;flex-direction:column;gap:10px;">
+              <div class="field">
+                <label for="tc-address">Tailcat Address</label>
+                <input id="tc-address" type="text" placeholder="tc..." autocomplete="off" spellcheck="false" />
+                <div id="tc-desc" class="hint">Paste a Tailcat host address (tc…).</div>
+              </div>
+              <div class="field-row">
+                <div class="field">
+                  <label for="tc-port">Remote Port</label>
+                  <input id="tc-port" type="number" min="1" max="65535" value="8080" />
+                </div>
+                <div class="field">
+                  <label for="tc-path">Initial Path (optional)</label>
+                  <input id="tc-path" type="text" placeholder="/" autocomplete="off" spellcheck="false" />
+                </div>
+              </div>
+            </div>
+
+            <div class="field-row">
+              <div class="field">
+                <label for="app-schemes">URL Schemes (comma-separated)</label>
+                <input id="app-schemes" type="text" placeholder="mytool" autocomplete="off" spellcheck="false" />
+              </div>
+              <div class="field">
+                <label>Accent</label>
+                <div id="swatches" class="swatches"></div>
+              </div>
+            </div>
+
+            <div class="field">
+              <label>Permissions (enforced per window by Go runtime)</label>
+              <div id="perm-list" class="perm-list"></div>
+            </div>
+          </div>
+
+          <div id="form-error" class="form-error" role="alert"></div>
+        </div>
+        <div class="modal-footer">
+          <button id="delete-btn" type="button" class="danger hidden">Delete</button>
+          <button id="reset-btn" type="button" class="hidden">Reset URL</button>
+          <button id="cache-btn" type="button" class="hidden">Clear Cache</button>
+          <div class="spacer"></div>
+          <button id="cancel-btn" type="button">Cancel</button>
+          <button id="save-btn" type="submit" class="primary">Save</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="link-dialog">
+      <div class="modal-header">
+        <h2 id="link-modal-title">Choose Mini-App</h2>
+        <button id="link-close-btn" type="button">Close</button>
+      </div>
+      <div class="modal-body">
+        <p id="link-desc" class="link-desc"></p>
+        <div id="link-candidates" class="link-candidates"></div>
+        <div id="link-error" class="form-error"></div>
+      </div>
+      <div class="modal-footer">
+        <div class="spacer"></div>
+        <button id="link-cancel-btn" type="button">Cancel</button>
+      </div>
+    </dialog>
+
+    <script>
+      (() => {
+        const PERMISSIONS = [
+          { id: "tailcat", label: "Tailcat tunnels", desc: "Open/close encrypted P2P tunnels owned by this app" },
+          { id: "secrets", label: "Private secrets", desc: "Isolated 0600 key-value storage for this app only" },
+          { id: "shell.openExternal", label: "Open external links", desc: "Hand off http/https/mailto links to the system browser" },
+          { id: "shell.pickFolder", label: "Pick local folder", desc: "Show the native macOS directory chooser" },
+          { id: "shell.openUrl", label: "Deep-link URLs", desc: "Receive custom URL scheme links registered by this app" },
+          { id: "shell.window", label: "Window drag & zoom", desc: "Titlebar drag and double-click maximize" },
+        ];
+        const ACCENTS = ["#0f766e", "#2563eb", "#7c3aed", "#db2777", "#ea580c", "#18181b"];
+        const DEFAULT_PERMS = new Set(["shell.openExternal", "shell.window"]);
+
+        const state = {
+          apps: [],
+          gatewayDomain: "",
+          filter: "",
+          editing: null,
+          mode: "url",
+          accent: ACCENTS[0],
+          idTouched: false,
+          manifestUrl: "",
+          pendingLinkId: "",
+        };
+
+        const shellTitle = document.getElementById("shell-title");
+        const runningPill = document.getElementById("running-pill");
+        const searchInput = document.getElementById("search-input");
+        const addBtn = document.getElementById("add-btn");
+        const grid = document.getElementById("grid");
+        const empty = document.getElementById("empty");
+        const dialog = document.getElementById("app-dialog");
+        const modalTitle = document.getElementById("modal-title");
+        const closeModalBtn = document.getElementById("close-modal-btn");
+        const modeTabs = document.getElementById("mode-tabs");
+        const importPanel = document.getElementById("import-panel");
+        const manifestUrlInput = document.getElementById("manifest-url");
+        const fetchManifestBtn = document.getElementById("fetch-manifest-btn");
+        const detailsFields = document.getElementById("details-fields");
+        const appForm = document.getElementById("app-form");
+        const nameInput = document.getElementById("app-name");
+        const idInput = document.getElementById("app-id");
+        const descInput = document.getElementById("app-desc");
+        const urlFields = document.getElementById("url-fields");
+        const urlInput = document.getElementById("app-url");
+        const tcFields = document.getElementById("tailcat-fields");
+        const tcAddressInput = document.getElementById("tc-address");
+        const tcDesc = document.getElementById("tc-desc");
+        const tcPortInput = document.getElementById("tc-port");
+        const tcPathInput = document.getElementById("tc-path");
+        const schemesInput = document.getElementById("app-schemes");
+        const swatchesEl = document.getElementById("swatches");
+        const permListEl = document.getElementById("perm-list");
+        const formError = document.getElementById("form-error");
+        const deleteBtn = document.getElementById("delete-btn");
+        const resetBtn = document.getElementById("reset-btn");
+        const cacheBtn = document.getElementById("cache-btn");
+        const cancelBtn = document.getElementById("cancel-btn");
+        const saveBtn = document.getElementById("save-btn");
+        const linkDialog = document.getElementById("link-dialog");
+        const linkModalTitle = document.getElementById("link-modal-title");
+        const linkCloseBtn = document.getElementById("link-close-btn");
+        const linkDesc = document.getElementById("link-desc");
+        const linkCandidates = document.getElementById("link-candidates");
+        const linkError = document.getElementById("link-error");
+        const linkCancelBtn = document.getElementById("link-cancel-btn");
+
+        function slugify(value) {
+          return value
+            .toLowerCase()
+            .trim()
+            .replace(/[^a-z0-9]+/g, "-")
+            .replace(/^-+|-+$/g, "")
+            .slice(0, 48);
+        }
+
+        function colorForID(id) {
+          let hash = 0;
+          for (let i = 0; i < id.length; i += 1) {
+            hash = (hash * 31 + id.charCodeAt(i)) >>> 0;
+          }
+          return ACCENTS[hash % ACCENTS.length];
+        }
+
+        function renderSwatches() {
+          swatchesEl.innerHTML = "";
+          for (const color of ACCENTS) {
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = "swatch" + (state.accent === color ? " selected" : "");
+            btn.style.background = color;
+            btn.title = color;
+            btn.addEventListener("click", () => {
+              state.accent = color;
+              renderSwatches();
+            });
+            swatchesEl.appendChild(btn);
+          }
+        }
+
+        function renderPermissions(selected) {
+          permListEl.innerHTML = "";
+          for (const p of PERMISSIONS) {
+            const label = document.createElement("label");
+            label.className = "perm-item";
+            const checkbox = document.createElement("input");
+            checkbox.type = "checkbox";
+            checkbox.name = "perm";
+            checkbox.value = p.id;
+            checkbox.checked = selected.has(p.id);
+            const copy = document.createElement("div");
+            const strong = document.createElement("strong");
+            strong.textContent = p.label + " (" + p.id + ")";
+            const small = document.createElement("small");
+            small.textContent = p.desc;
+            copy.appendChild(strong);
+            copy.appendChild(small);
+            label.appendChild(checkbox);
+            label.appendChild(copy);
+            permListEl.appendChild(label);
+          }
+        }
+
+        function setMode(mode) {
+          state.mode = mode;
+          for (const btn of modeTabs.querySelectorAll(".tab")) {
+            btn.classList.toggle("active", btn.dataset.tab === mode);
+          }
+          importPanel.classList.toggle("hidden", mode !== "import");
+          detailsFields.classList.toggle("hidden", mode === "import");
+          saveBtn.classList.toggle("hidden", mode === "import");
+          const isTC = mode === "tailcat";
+          urlFields.classList.toggle("hidden", isTC);
+          tcFields.classList.toggle("hidden", !isTC);
+        }
+
+        function renderGrid() {
+          const runningCount = state.apps.filter((a) => a.running).length;
+          runningPill.textContent = runningCount + " running";
+          runningPill.className = "pill" + (runningCount > 0 ? " ok" : "");
+
+          const q = state.filter.trim().toLowerCase();
+          const filtered = state.apps.filter((item) => {
+            if (!q) return true;
+            const m = item.manifest;
+            return (
+              m.name.toLowerCase().includes(q) ||
+              m.id.toLowerCase().includes(q) ||
+              (m.description || "").toLowerCase().includes(q) ||
+              (m.url || "").toLowerCase().includes(q)
+            );
+          });
+
+          grid.innerHTML = "";
+          empty.classList.toggle("hidden", filtered.length > 0);
+
+          for (const item of filtered) {
+            const m = item.manifest;
+            const card = document.createElement("article");
+            card.className = "card";
+
+            const head = document.createElement("div");
+            head.className = "card-head";
+
+            const badge = document.createElement("div");
+            badge.className = "badge";
+            badge.style.background = m.accent || colorForID(m.id);
+            badge.textContent = m.icon || m.name.slice(0, 2).toUpperCase();
+
+            const meta = document.createElement("div");
+            meta.className = "card-meta";
+
+            const titleRow = document.createElement("div");
+            titleRow.className = "card-title-row";
+            const h3 = document.createElement("h3");
+            h3.className = "card-title";
+            h3.textContent = m.name;
+            titleRow.appendChild(h3);
+
+            if (item.running) {
+              const dot = document.createElement("span");
+              dot.className = "status-dot";
+              dot.title = "Running";
+              titleRow.appendChild(dot);
+            }
+            if (item.connecting) {
+              const p = document.createElement("span");
+              p.className = "pill warn";
+              p.textContent = "Connecting…";
+              titleRow.appendChild(p);
+            } else if (item.tunnelCount > 0) {
+              const p = document.createElement("span");
+              p.className = "pill ok";
+              p.textContent = item.tunnelCount + (item.tunnelCount === 1 ? " tunnel" : " tunnels");
+              titleRow.appendChild(p);
+            }
+
+            const target = document.createElement("div");
+            target.className = "card-target";
+            const hostLabel = state.gatewayDomain ? m.id + "." + state.gatewayDomain : "loopback :" + m.port;
+            const linkLabel = "tshell://app/" + m.id;
+            if (m.entryType === "tailcat" && m.tailcat) {
+              target.textContent = "Tailcat · :" + m.tailcat.remotePort + "  ·  " + hostLabel + "  ·  " + linkLabel;
+            } else {
+              target.textContent = (m.url || "") + "  ·  " + hostLabel + "  ·  " + linkLabel;
+            }
+
+            meta.appendChild(titleRow);
+            meta.appendChild(target);
+            head.appendChild(badge);
+            head.appendChild(meta);
+            card.appendChild(head);
+
+            if (m.description) {
+              const desc = document.createElement("p");
+              desc.className = "card-desc";
+              desc.textContent = m.description;
+              card.appendChild(desc);
+            }
+
+            const chips = document.createElement("div");
+            chips.className = "chips";
+            if (m.builtin) {
+              const c = document.createElement("span");
+              c.className = "chip builtin";
+              c.textContent = "Built-in";
+              chips.appendChild(c);
+            }
+            for (const perm of m.permissions || []) {
+              const c = document.createElement("span");
+              c.className = "chip";
+              c.textContent = perm;
+              chips.appendChild(c);
+            }
+            card.appendChild(chips);
+
+            if (item.lastError) {
+              const err = document.createElement("div");
+              err.className = "card-error";
+              err.textContent = item.lastError;
+              card.appendChild(err);
+            }
+
+            const actions = document.createElement("div");
+            actions.className = "card-actions";
+
+            const openBtn = document.createElement("button");
+            openBtn.type = "button";
+            openBtn.className = "primary";
+            openBtn.textContent = item.running ? "Focus" : "Open";
+            openBtn.addEventListener("click", async () => {
+              openBtn.disabled = true;
+              await fetch("/__launcher/api/apps/" + encodeURIComponent(m.id) + "/launch", {
+                method: "POST",
+              }).catch(() => {});
+              setTimeout(loadState, 200);
+            });
+            actions.appendChild(openBtn);
+
+            if (item.running) {
+              const stopBtn = document.createElement("button");
+              stopBtn.type = "button";
+              stopBtn.textContent = "Stop";
+              stopBtn.addEventListener("click", async () => {
+                stopBtn.disabled = true;
+                await fetch("/__launcher/api/apps/" + encodeURIComponent(m.id) + "/close", {
+                  method: "POST",
+                }).catch(() => {});
+                setTimeout(loadState, 200);
+              });
+              actions.appendChild(stopBtn);
+            }
+
+            const spacer = document.createElement("div");
+            spacer.className = "spacer";
+            actions.appendChild(spacer);
+
+            const editBtn = document.createElement("button");
+            editBtn.type = "button";
+            editBtn.textContent = "Edit";
+            editBtn.addEventListener("click", () => openEditModal(m));
+            actions.appendChild(editBtn);
+
+            card.appendChild(actions);
+            grid.appendChild(card);
+          }
+        }
+
+        function renderPendingLink(pending) {
+          if (!pending || !pending.id) {
+            state.pendingLinkId = "";
+            if (linkDialog.open) linkDialog.close();
+            return;
+          }
+          state.pendingLinkId = pending.id;
+          linkError.textContent = "";
+          linkCandidates.innerHTML = "";
+          if (pending.kind === "ambiguous") {
+            linkModalTitle.textContent = "Choose Mini-App";
+            linkDesc.textContent =
+              "Multiple mini-apps can handle tshell://" +
+              (pending.action || "") +
+              ". Choose which app should receive this link:";
+            linkCancelBtn.textContent = "Cancel";
+            for (const c of pending.candidates || []) {
+              const btn = document.createElement("button");
+              btn.type = "button";
+              btn.className = "link-candidate";
+              const badge = document.createElement("div");
+              badge.className = "badge";
+              badge.style.background = c.accent || colorForID(c.id);
+              badge.textContent = c.icon || c.name.slice(0, 2).toUpperCase();
+              const info = document.createElement("div");
+              info.className = "link-candidate-info";
+              const strong = document.createElement("strong");
+              strong.textContent = c.name;
+              const meta = document.createElement("span");
+              meta.className = "link-candidate-meta";
+              meta.textContent = "tshell://app/" + c.id + (c.target ? "  ·  " + c.target : "");
+              info.appendChild(strong);
+              info.appendChild(meta);
+              btn.appendChild(badge);
+              btn.appendChild(info);
+              btn.addEventListener("click", async () => {
+                linkError.textContent = "";
+                for (const b of linkCandidates.querySelectorAll("button")) b.disabled = true;
+                try {
+                  const res = await fetch("/__launcher/api/pending-link/choose", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ id: pending.id, appId: c.id }),
+                  });
+                  const data = await res.json().catch(() => ({}));
+                  if (!res.ok) {
+                    linkError.textContent = data.error || "Could not open link in selected mini-app.";
+                    for (const b of linkCandidates.querySelectorAll("button")) b.disabled = false;
+                    return;
+                  }
+                  await loadState();
+                } catch (err) {
+                  linkError.textContent =
+                    err instanceof Error ? err.message : "Could not open link in selected mini-app.";
+                  for (const b of linkCandidates.querySelectorAll("button")) b.disabled = false;
+                }
+              });
+              linkCandidates.appendChild(btn);
+            }
+          } else {
+            linkModalTitle.textContent = "Cannot Open Link";
+            linkDesc.textContent = pending.error || "No installed mini-app can handle this link.";
+            linkCancelBtn.textContent = "Dismiss";
+          }
+          if (!linkDialog.open) linkDialog.showModal();
+        }
+
+        async function dismissPendingLink() {
+          const id = state.pendingLinkId;
+          state.pendingLinkId = "";
+          if (linkDialog.open) linkDialog.close();
+          if (!id) return;
+          await fetch("/__launcher/api/pending-link/dismiss", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ id }),
+          }).catch(() => {});
+          await loadState();
+        }
+
+        async function loadState() {
+          try {
+            const res = await fetch("/__launcher/api/state", { cache: "no-store" });
+            if (!res.ok) return;
+            const data = await res.json();
+            if (data.shellName) {
+              shellTitle.textContent = data.shellName;
+              document.title = data.shellName;
+            }
+            state.gatewayDomain = typeof data.gatewayDomain === "string" ? data.gatewayDomain : "";
+            state.apps = Array.isArray(data.apps) ? data.apps : [];
+            renderGrid();
+            renderPendingLink(data.pendingLink || null);
+          } catch {}
+        }
+
+        function openAddModal(initialMode = "url", draft = null) {
+          state.editing = null;
+          state.idTouched = Boolean(draft?.id);
+          state.manifestUrl = draft?.manifestUrl || "";
+          formError.style.color = "";
+          formError.textContent = "";
+          modalTitle.textContent = draft ? "Review Imported Mini-App" : "Add Mini-App";
+          modeTabs.classList.remove("hidden");
+          deleteBtn.classList.add("hidden");
+          resetBtn.classList.add("hidden");
+          cacheBtn.classList.add("hidden");
+          idInput.readOnly = false;
+          nameInput.value = draft?.name || "";
+          idInput.value = draft?.id || "";
+          descInput.value = draft?.description || "";
+          urlInput.value = draft?.url || "";
+          tcAddressInput.value = draft?.tailcat?.address || "";
+          tcPortInput.value = String(draft?.tailcat?.remotePort || 8080);
+          tcPathInput.value = draft?.tailcat?.path || "";
+          tcDesc.textContent = "Paste a Tailcat host address (tc…).";
+          tcDesc.className = "hint";
+          schemesInput.value = (draft?.schemes || []).join(", ");
+          state.accent = draft?.accent || ACCENTS[0];
+          renderSwatches();
+          renderPermissions(new Set(draft?.permissions || Array.from(DEFAULT_PERMS)));
+          setMode(draft?.entryType === "tailcat" ? "tailcat" : initialMode);
+          if (!dialog.open) dialog.showModal();
+        }
+
+        function openEditModal(m) {
+          state.editing = m;
+          state.idTouched = true;
+          state.manifestUrl = m.manifestUrl || "";
+          formError.style.color = "";
+          formError.textContent = "";
+          modalTitle.textContent = "Edit " + m.name;
+          modeTabs.classList.add("hidden");
+          deleteBtn.classList.toggle("hidden", Boolean(m.pinned));
+          resetBtn.classList.toggle("hidden", !m.defaultUrl);
+          cacheBtn.classList.remove("hidden");
+          idInput.readOnly = true;
+          nameInput.value = m.name || "";
+          idInput.value = m.id || "";
+          descInput.value = m.description || "";
+          urlInput.value = m.url || "";
+          tcAddressInput.value = m.tailcat?.address || "";
+          tcPortInput.value = String(m.tailcat?.remotePort || 8080);
+          tcPathInput.value = m.tailcat?.path || "";
+          tcDesc.textContent = "Paste a Tailcat host address (tc…).";
+          tcDesc.className = "hint";
+          schemesInput.value = (m.schemes || []).join(", ");
+          state.accent = m.accent || colorForID(m.id);
+          renderSwatches();
+          renderPermissions(new Set(m.permissions || []));
+          setMode(m.entryType === "tailcat" ? "tailcat" : "url");
+          if (!dialog.open) dialog.showModal();
+        }
+
+        modeTabs.addEventListener("click", (event) => {
+          const btn = event.target.closest(".tab");
+          if (!btn) return;
+          formError.textContent = "";
+          setMode(btn.dataset.tab);
+        });
+
+        nameInput.addEventListener("input", () => {
+          if (!state.editing && !state.idTouched) {
+            idInput.value = slugify(nameInput.value);
+          }
+        });
+        idInput.addEventListener("input", () => {
+          state.idTouched = true;
+        });
+
+        let describeTimer = null;
+        tcAddressInput.addEventListener("input", () => {
+          clearTimeout(describeTimer);
+          const addr = tcAddressInput.value.trim();
+          if (!addr.startsWith("tc")) {
+            tcDesc.textContent = "Paste a Tailcat host address (tc…).";
+            tcDesc.className = "hint";
+            return;
+          }
+          describeTimer = setTimeout(async () => {
+            try {
+              const res = await fetch("/__launcher/api/describe-tailcat", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ address: addr }),
+              });
+              const data = await res.json();
+              if (res.ok && data.description) {
+                tcDesc.textContent = "Host / region: " + data.description;
+                tcDesc.className = "hint ok";
+              } else {
+                tcDesc.textContent = data.error || "Invalid Tailcat address.";
+                tcDesc.className = "hint";
+              }
+            } catch {}
+          }, 250);
+        });
+
+        fetchManifestBtn.addEventListener("click", async () => {
+          formError.style.color = "";
+          formError.textContent = "";
+          const rawUrl = manifestUrlInput.value.trim();
+          if (!rawUrl) {
+            formError.textContent = "Enter a manifest URL first.";
+            return;
+          }
+          fetchManifestBtn.disabled = true;
+          try {
+            const res = await fetch("/__launcher/api/import-manifest", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ url: rawUrl }),
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok || !data.draft) {
+              formError.textContent = data.error || "Failed to fetch manifest.";
+              return;
+            }
+            openAddModal(data.draft.entryType === "tailcat" ? "tailcat" : "url", data.draft);
+          } catch (err) {
+            formError.textContent = err instanceof Error ? err.message : "Failed to fetch manifest.";
+          } finally {
+            fetchManifestBtn.disabled = false;
+          }
+        });
+
+        appForm.addEventListener("submit", async (event) => {
+          event.preventDefault();
+          if (state.mode === "import") return;
+          formError.style.color = "";
+          formError.textContent = "";
+
+          const perms = Array.from(permListEl.querySelectorAll('input[name="perm"]:checked')).map(
+            (el) => el.value,
+          );
+          const schemes = schemesInput.value
+            .split(",")
+            .map((s) => s.trim())
+            .filter(Boolean);
+
+          const payload = {
+            id: idInput.value.trim(),
+            name: nameInput.value.trim(),
+            description: descInput.value.trim(),
+            accent: state.accent,
+            entryType: state.mode === "tailcat" ? "tailcat" : "url",
+            schemes,
+            permissions: perms,
+            manifestUrl: state.manifestUrl || undefined,
+          };
+          if (payload.entryType === "tailcat") {
+            payload.tailcat = {
+              address: tcAddressInput.value.trim(),
+              remotePort: Number(tcPortInput.value),
+              path: tcPathInput.value.trim(),
+            };
+          } else {
+            payload.url = urlInput.value.trim();
+          }
+
+          saveBtn.disabled = true;
+          try {
+            const res = await fetch("/__launcher/api/apps", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(payload),
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) {
+              formError.textContent = data.error || "Could not save mini-app.";
+              return;
+            }
+            dialog.close();
+            await loadState();
+          } catch (err) {
+            formError.textContent = err instanceof Error ? err.message : "Could not save mini-app.";
+          } finally {
+            saveBtn.disabled = false;
+          }
+        });
+
+        deleteBtn.addEventListener("click", async () => {
+          if (!state.editing) return;
+          deleteBtn.disabled = true;
+          try {
+            const res = await fetch("/__launcher/api/apps/" + encodeURIComponent(state.editing.id), {
+              method: "DELETE",
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) {
+              formError.textContent = data.error || "Could not delete mini-app.";
+              return;
+            }
+            dialog.close();
+            await loadState();
+          } finally {
+            deleteBtn.disabled = false;
+          }
+        });
+
+        resetBtn.addEventListener("click", async () => {
+          if (!state.editing) return;
+          resetBtn.disabled = true;
+          try {
+            const res = await fetch(
+              "/__launcher/api/apps/" + encodeURIComponent(state.editing.id) + "/reset",
+              { method: "POST" },
+            );
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) {
+              formError.textContent = data.error || "Could not reset URL.";
+              return;
+            }
+            dialog.close();
+            await loadState();
+          } finally {
+            resetBtn.disabled = false;
+          }
+        });
+
+        cacheBtn.addEventListener("click", async () => {
+          if (!state.editing) return;
+          cacheBtn.disabled = true;
+          try {
+            await fetch(
+              "/__launcher/api/apps/" + encodeURIComponent(state.editing.id) + "/clear-cache",
+              { method: "POST" },
+            );
+            formError.style.color = "var(--accent)";
+            formError.textContent = "Asset cache cleared.";
+          } finally {
+            cacheBtn.disabled = false;
+          }
+        });
+
+        addBtn.addEventListener("click", () => openAddModal("url"));
+        closeModalBtn.addEventListener("click", () => dialog.close());
+        cancelBtn.addEventListener("click", () => dialog.close());
+        linkCloseBtn.addEventListener("click", () => { dismissPendingLink(); });
+        linkCancelBtn.addEventListener("click", () => { dismissPendingLink(); });
+        linkDialog.addEventListener("cancel", (event) => {
+          event.preventDefault();
+          dismissPendingLink();
+        });
+        searchInput.addEventListener("input", () => {
+          state.filter = searchInput.value;
+          renderGrid();
+        });
+
+        window.__tshellLauncherRefresh = () => {
+          loadState();
+        };
+        window.__tshellLauncherPrefillImport = (manifestUrl) => {
+          openAddModal("import");
+          manifestUrlInput.value = typeof manifestUrl === "string" ? manifestUrl : "";
+        };
+
+        loadState();
+      })();
+    </script>
+  </body>
+</html>
