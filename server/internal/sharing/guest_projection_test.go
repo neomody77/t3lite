@@ -10,11 +10,21 @@ func TestGuestPendingShellAndApprovedContext(t *testing.T) {
 	share, firstCookie := f.join(t, "thread-one", "Alex")
 	id := shareID(share)
 	token := strings.SplitN(text(share["url"]), "#", 2)[1]
+	asInt := func(v any) (int, bool) {
+		switch n := v.(type) {
+		case int:
+			return n, true
+		case float64:
+			return int(n), float64(int(n)) == n
+		default:
+			return 0, false
+		}
+	}
 	checkCount := func(want int) {
 		t.Helper()
 		live, err := f.s.cfg.Engine.ThreadShell(f.owner, "thread-one")
-		if err != nil || live["pendingGuestMessageCount"] != want {
-			t.Errorf("live count = %v, want %d, err %v", live["pendingGuestMessageCount"], want, err)
+		if got, ok := asInt(live["pendingGuestMessageCount"]); err != nil || !ok || got != want {
+			t.Errorf("live count = %v (%T), want %d, err %v", live["pendingGuestMessageCount"], live["pendingGuestMessageCount"], want, err)
 		}
 		shell, err := f.s.cfg.Engine.Shell(f.owner)
 		if err != nil {
@@ -29,8 +39,8 @@ func TestGuestPendingShellAndApprovedContext(t *testing.T) {
 			if thread["id"] == "thread-one" {
 				expected = want
 			}
-			if got := thread["pendingGuestMessageCount"]; got != expected {
-				t.Errorf("snapshot %v count = %v, want %d", thread["id"], got, expected)
+			if got, ok := asInt(thread["pendingGuestMessageCount"]); !ok || got != expected {
+				t.Errorf("snapshot %v count = %v (%T), want %d", thread["id"], thread["pendingGuestMessageCount"], thread["pendingGuestMessageCount"], expected)
 			}
 		}
 	}
