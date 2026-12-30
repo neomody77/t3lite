@@ -14,7 +14,7 @@ const markdownStringifier = unified().use(remarkGfm).use(remarkStringify, {
 });
 
 const WIKILINK_RE = /\[\[([^\]|]+?)(?:\|([^\]]+?))?\]\]/g;
-const ALLOWED_SCHEMES = new Set(["http:", "https:", "mailto:", "t3-wiki:"]);
+const ALLOWED_SCHEMES = new Set(["http:", "https:", "mailto:", "t3-wiki:", "t3-asset:"]);
 const MARK_PRIORITY = ["link", "strike", "bold", "italic"];
 
 export function slugifyHeading(text) {
@@ -171,6 +171,16 @@ function makeParagraph(inlineContent) {
   return { type: "paragraph" };
 }
 
+function extractMdastText(nodes) {
+  let out = "";
+  for (const node of nodes || []) {
+    if (!node) continue;
+    if (typeof node.value === "string") out += node.value;
+    else if (Array.isArray(node.children)) out += extractMdastText(node.children);
+  }
+  return out;
+}
+
 function convertListItemChildren(mdastChildren) {
   const blocks = convertBlockNodes(mdastChildren || []);
   if (blocks.length === 0) {
@@ -289,9 +299,27 @@ function convertBlockNodes(mdastNodes) {
         out.push(heading);
         break;
       }
-      case "paragraph":
+      case "paragraph": {
+        if (
+          Array.isArray(node.children) &&
+          node.children.length === 1 &&
+          node.children[0]?.type === "link"
+        ) {
+          const href = safeUrl(node.children[0].url);
+          if (href.startsWith("t3-asset://")) {
+            out.push({
+              type: "wikiAttachment",
+              attrs: {
+                src: href,
+                label: extractMdastText(node.children[0].children) || "",
+              },
+            });
+            break;
+          }
+        }
         out.push(makeParagraph(convertInlineNodes(node.children || [])));
         break;
+      }
       case "blockquote": {
         const blocks = convertBlockNodes(node.children || []);
         out.push({
@@ -305,6 +333,14 @@ function convertBlockNodes(mdastNodes) {
         break;
       case "code": {
         const value = String(node.value ?? "");
+        const lang = String(node.lang || "").trim().toLowerCase();
+        if (lang === "t3-widget") {
+          out.push({
+            type: "t3Widget",
+            attrs: { spec: value || "{}" },
+          });
+          break;
+        }
         const block = {
           type: "codeBlock",
           attrs: { language: node.lang || null },
@@ -570,6 +606,23 @@ function serializeBlockNodes(nodes, sentinels) {
             spread: false,
             children: serializeBlockNodes(item.content || [], sentinels),
           })),
+        });
+        break;
+      case "wikiAttachment": {
+        const src = safeUrl(node.attrs?.src || "");
+        if (!src) break;
+        const label = String(node.attrs?.label || "").trim() || src.replace(/^t3-asset:\/\//, "");
+        out.push({
+          type: "paragraph",
+          children: [{ type: "link", url: src, children: [{ type: "text", value: label }] }],
+        });
+        break;
+      }
+      case "t3Widget":
+        out.push({
+          type: "code",
+          lang: "t3-widget",
+          value: String(node.attrs?.spec ?? "{}"),
         });
         break;
       case "codeBlock":

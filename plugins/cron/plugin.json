@@ -1,10 +1,10 @@
 {
   "id": "cron",
   "name": "Crontab",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Local crontab-style scheduler supporting both shell scripts and T3Lite agent tasks.",
   "capabilities": ["workspace.read", "threads.read", "threads.write", "ui.contribute"],
-  "agentInstructions": "Use the t3lite_cron MCP tools (cron_list, cron_get, cron_upsert, cron_delete, cron_set_enabled, cron_run_now, cron_runs, cron_read_run, cron_preview_schedule) to manage local scheduled jobs. Jobs can be either kind='script' (shell command with optional cwd/shell/timeoutSec/env) or kind='agent' (launches a T3Lite agent thread or reuses an existing thread with prompt/projectId/providerInstanceId/model/runtimeMode/threadMode). Always call cron_preview_schedule before saving unfamiliar cron expressions, and call cron_list to avoid duplicate jobs.",
+  "agentInstructions": "Use the t3lite_cron MCP tools (cron_list, cron_get, cron_upsert, cron_delete, cron_set_enabled, cron_run_now, cron_runs, cron_read_run, cron_preview_schedule) to manage local scheduled jobs.",
   "contributes": {
     "sidebarPages": [
       {
@@ -21,11 +21,23 @@
     "command": ["node", "server.mjs"],
     "activation": "onStartup"
   },
+  "skill": {
+    "file": "SKILL.md",
+    "summary": "Manage local scheduled script and agent jobs via CLI."
+  },
   "mcp": {
     "serverName": "t3lite_cron",
     "command": ["node", "mcp.mjs"]
   },
   "settingsSchema": [
+    {
+      "key": "agentMode",
+      "label": "Agent integration mode",
+      "description": "skill (default, zero resident MCP process), mcp (legacy stdio MCP), or off.",
+      "type": "string",
+      "default": "skill",
+      "placeholder": "skill | mcp | off"
+    },
     {
       "key": "dataDir",
       "label": "Data directory",

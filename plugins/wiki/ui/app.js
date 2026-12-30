@@ -26,9 +26,11 @@
   let routeSeq = 0;
   let headerReceiveWrapped = false;
   let routeReceiveWrapped = false;
+  let backReceiveWrapped = false;
   let initialized = false;
   const fallbackHeaderActionListeners = [];
   const fallbackRouteListeners = [];
+  const fallbackBackListeners = [];
 
   function sendRouteToHost(payload) {
     if (hasRouteApi) {
@@ -91,6 +93,79 @@
     return function () {
       const idx = fallbackRouteListeners.indexOf(handler);
       if (idx >= 0) fallbackRouteListeners.splice(idx, 1);
+    };
+  }
+
+  function sendBackStateToHost(hasOverlay) {
+    if (api && api.host && typeof api.host.setBackState === "function") {
+      return api.host.setBackState({ hasOverlay: Boolean(hasOverlay) }).catch(() => {});
+    }
+    if (window.ReactNativeWebView && typeof window.ReactNativeWebView.postMessage === "function") {
+      window.ReactNativeWebView.postMessage(
+        JSON.stringify({
+          __t3Plugin: 1,
+          type: "hostAction",
+          id: "back_" + ++headerSeq,
+          pluginId: api?.pluginId || "wiki",
+          pageId: api?.pageId || "wiki",
+          action: "setBackState",
+          payload: { hasOverlay: Boolean(hasOverlay) },
+        }),
+      );
+    }
+    return Promise.resolve();
+  }
+
+  function syncBackOverlayState() {
+    const lb = document.getElementById("lightbox");
+    const fp = document.getElementById("file-preview-backdrop");
+    const hasOverlay = Boolean(
+      (lb && !lb.classList.contains("hidden")) ||
+        (fp && !fp.classList.contains("hidden")) ||
+        (els.modalBackdrop && !els.modalBackdrop.classList.contains("hidden")) ||
+        state.sidebarOpen ||
+        state.editing,
+    );
+    void sendBackStateToHost(hasOverlay);
+  }
+  window.t3WorkspaceSyncBack = syncBackOverlayState;
+
+  function subscribeBack(handler) {
+    if (typeof handler !== "function") return function () {};
+    if (api && typeof api.onBack === "function") {
+      return api.onBack(handler);
+    }
+    fallbackBackListeners.push(handler);
+    if (!backReceiveWrapped) {
+      backReceiveWrapped = true;
+      const prevReceive = window.__t3PluginReceive;
+      window.__t3PluginReceive = function (msg) {
+        if (typeof prevReceive === "function") {
+          prevReceive(msg);
+        }
+        if (msg && msg.__t3Plugin === 1 && msg.type === "back") {
+          for (const fn of fallbackBackListeners) {
+            try {
+              fn();
+            } catch (_) {}
+          }
+        }
+      };
+      window.addEventListener("message", function (ev) {
+        if (window.parent && ev.source !== window.parent) return;
+        const msg = ev.data;
+        if (msg && msg.__t3Plugin === 1 && msg.type === "back") {
+          for (const fn of fallbackBackListeners) {
+            try {
+              fn();
+            } catch (_) {}
+          }
+        }
+      });
+    }
+    return function () {
+      const idx = fallbackBackListeners.indexOf(handler);
+      if (idx >= 0) fallbackBackListeners.splice(idx, 1);
     };
   }
 
@@ -195,7 +270,112 @@
     tocTimer: null,
     addingTag: false,
     lastActiveLinkHref: "",
+    dashboard: { active: false, pageRef: "", space: "global", path: "" },
   };
+  const isDashboardSurface = api?.pageId === "dashboard";
+  document.body.classList.toggle("is-dashboard-mode", isDashboardSurface);
+
+  async function applyDashboardPageRef(pageRef) {
+    const res = await api.call("workspace.dashboard.set", { pageRef });
+    state.dashboard = res;
+    if (api?.host && typeof api.host.setDashboard === "function") {
+      await api.host.setDashboard({ dashboardPage: res.pageRef || "" }).catch(() => {});
+    } else if (canPostRouteFallback) {
+      const msg = {
+        __t3Plugin: 1,
+        type: "hostAction",
+        id: "dash_" + ++routeSeq,
+        pluginId: api?.pluginId || "wiki",
+        pageId: api?.pageId || "wiki",
+        action: "setDashboard",
+        payload: { dashboardPage: res.pageRef || "" },
+      };
+      if (window.ReactNativeWebView?.postMessage) {
+        window.ReactNativeWebView.postMessage(JSON.stringify(msg));
+      } else if (window.parent && window.parent !== window) {
+        window.parent.postMessage(msg, "*");
+      }
+    }
+    renderSidebar();
+    renderMain();
+    return res;
+  }
+
+  function openPluginTarget(payload) {
+    if (api?.host && typeof api.host.openPlugin === "function") {
+      return api.host.openPlugin(payload).catch(() => {});
+    }
+    if (!canPostRouteFallback) return Promise.resolve();
+    const msg = {
+      __t3Plugin: 1,
+      type: "hostAction",
+      id: "opl_" + ++routeSeq,
+      pluginId: api?.pluginId || "wiki",
+      pageId: api?.pageId || "wiki",
+      action: "openPlugin",
+      payload: payload || {},
+    };
+    if (window.ReactNativeWebView?.postMessage) {
+      window.ReactNativeWebView.postMessage(JSON.stringify(msg));
+    } else if (window.parent && window.parent !== window) {
+      window.parent.postMessage(msg, "*");
+    }
+    return Promise.resolve();
+  }
+
+  function openDashboardBoardPickerModal() {
+    const body = document.createElement("div");
+    const list = document.createElement("div");
+    list.className = "ws-dash-picker-list";
+    const candidates = [
+      { space: "global", path: "boards/dashboard.md", title: "Dashboard (Default Overview)" },
+      ...state.pages
+        .filter((p) => !(p.space === "global" && p.path === "boards/dashboard.md"))
+        .map((p) => ({ space: p.space, path: p.path, title: p.title || p.path })),
+    ];
+    for (const item of candidates) {
+      const ref = `${item.space}:${item.path}`;
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "ws-dash-picker-item";
+      btn.innerHTML = `<span>${escapeHtml(item.title)}</span><span class="muted">${state.dashboard?.pageRef === ref ? "★ Active" : escapeHtml(item.path)}</span>`;
+      btn.addEventListener("click", async () => {
+        closeModal();
+        try {
+          const res = await applyDashboardPageRef(ref);
+          await loadTree(res.space);
+          await openPage(res.space, res.path, { syncRoute: false });
+          notify(`Dashboard set to ${item.title}`, "success");
+        } catch (err) {
+          notify(err?.message || String(err), "error");
+        }
+      });
+      list.appendChild(btn);
+    }
+    body.appendChild(list);
+    openModal({
+      title: "Select Dashboard board",
+      bodyEl: body,
+      actions: [
+        ...(state.dashboard?.active
+          ? [
+              {
+                label: "Unset Dashboard",
+                danger: true,
+                onClick: async () => {
+                  closeModal();
+                  await applyDashboardPageRef("");
+                  state.currentPage = null;
+                  renderMain();
+                  notify("Dashboard disabled", "info");
+                },
+              },
+            ]
+          : []),
+        { label: "Cancel", onClick: closeModal },
+      ],
+    });
+  }
 
   const els = {
     sidebar: document.getElementById("sidebar"),
@@ -490,6 +670,14 @@
       onToggleSourceShortcut() {
         void toggleSourceMode();
       },
+      resolveAssetUrl: (src) => window.t3WorkspaceAddons?.resolveAssetUrl(src),
+      onUploadImage: (file) => window.t3WorkspaceAddons?.uploadImageFile(file),
+      onUploadFile: (file) => window.t3WorkspaceAddons?.uploadAttachmentFile(file),
+      onPreviewImage: (info) => window.t3WorkspaceAddons?.openLightbox(info),
+      mountWidgetBlock: (dom, spec, ctrl) => window.t3WorkspaceAddons?.mountWidgetBlock(dom, spec, ctrl),
+      mountAttachmentBlock: (dom, attrs, ctrl) => window.t3WorkspaceAddons?.mountAttachmentBlock(dom, attrs, ctrl),
+      onOpenAttachment: (info) => window.t3WorkspaceAddons?.openAttachment(info?.src, info?.label),
+      onSlashMenuChange: (info) => window.t3WorkspaceAddons?.updateSlashMenu(info, state.liveEditor),
     });
     return state.liveEditor;
   }
@@ -530,6 +718,12 @@
       const text = (label || cleanTarget).trim();
       return `<a href="#" class="wikilink" data-wikilink="${escapeHtml(cleanTarget)}">${escapeHtml(text)}</a>`;
     });
+    out = out.replace(/!\[([^\]]*)\]\((t3-asset:\/\/[^)\s]+)\)/g, (_, alt, src) => {
+      return `<img class="wiki-image is-loading" data-t3-asset="${escapeHtml(src)}" alt="${escapeHtml(alt)}" />`;
+    });
+    out = out.replace(/\[([^\]]+)\]\((t3-asset:\/\/[^)\s]+)\)/g, (_, label, src) => {
+      return `<a href="#" class="ws-attachment-inline" data-t3-attachment="${escapeHtml(src)}" data-label="${escapeHtml(label)}">📎 ${label}</a>`;
+    });
     out = out.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_, label, href) => {
       const safe = safeHref(href.replace(/&amp;/g, "&"));
       if (!safe) return `${label} (${href})`;
@@ -561,6 +755,10 @@
           i++;
         }
         i++;
+        if (lang.toLowerCase() === "t3-widget") {
+          blocks.push(`<div class="t3-widget-block" data-t3-widget-preview="${escapeHtml(buf.join("\n"))}"></div>`);
+          continue;
+        }
         blocks.push(
           `<div class="code-block"><button class="copy-code-btn" type="button" data-copy-code="1">Copy</button><pre><code${lang ? ` data-lang="${escapeHtml(lang)}"` : ""}>${escapeHtml(buf.join("\n"))}</code></pre></div>`,
         );
@@ -646,6 +844,15 @@
         para.push(lines[i]);
         i++;
       }
+      if (para.length === 1) {
+        const attMatch = para[0].trim().match(/^\[([^\]]+)\]\((t3-asset:\/\/[^)\s]+)\)$/);
+        if (attMatch) {
+          blocks.push(
+            `<div class="t3-attachment-block" data-t3-attachment-block="${escapeHtml(attMatch[2])}" data-label="${escapeHtml(attMatch[1])}"></div>`,
+          );
+          continue;
+        }
+      }
       blocks.push(`<p>${para.map(renderInline).join("<br />")}</p>`);
     }
     return blocks.join("\n");
@@ -677,6 +884,7 @@
       els.sidebarBackdrop.classList.toggle("hidden", !state.sidebarOpen);
     }
     syncNativeHeader();
+    syncBackOverlayState();
   }
 
   async function startThreadFromCurrentPage() {
@@ -704,7 +912,15 @@
     if (!state.nativeHeader || !canUseNativeHeader) return;
     const page = state.currentPage;
     let payload;
-    if (!page) {
+    if (state.showingUsage) {
+      payload = {
+        title: "Usage & Quotas",
+        subtitle: "Workspace / Telemetry",
+        actions: [
+          { id: "toggle-sidebar", label: "Pages", icon: "menu", selected: state.sidebarOpen },
+        ],
+      };
+    } else if (!page) {
       payload = {
         title: "Wiki",
         subtitle: `${state.pages.length} pages`,
@@ -756,10 +972,12 @@
       els.modalFooter.appendChild(btn);
     }
     els.modalBackdrop.classList.remove("hidden");
+    syncBackOverlayState();
   }
 
   function closeModal() {
     els.modalBackdrop.classList.add("hidden");
+    syncBackOverlayState();
   }
 
   function promptNewPage() {
@@ -927,6 +1145,7 @@
       state.dirty = false;
       els.editorStatus.textContent = "Cmd/Ctrl+S to save";
     }
+    syncBackOverlayState();
   }
 
   async function saveLivePage({ silent = true } = {}) {
@@ -1088,6 +1307,7 @@
       state.currentPage = updated;
       state.dirty = false;
       state.editing = false;
+      syncBackOverlayState();
       await loadTree(state.activeSpace);
       renderMain();
       notify("Saved to Wiki", "success");
@@ -1110,6 +1330,7 @@
       }
       const page = await api.call("wiki.read", { space, path: pagePath });
       clearTimeout(state.autoSaveTimer);
+      state.showingUsage = false;
       state.currentPage = page;
       state.editing = false;
       state.dirty = false;
@@ -1137,13 +1358,24 @@
   async function applyExternalRoute(route) {
     const targetSpace = (route && route.params && route.params.space) || "global";
     const targetPath = (route && (route.path || (route.params && route.params.doc))) || "";
+    if (targetPath === "__usage__") {
+      if (state.showingUsage) return;
+      state.showingUsage = true;
+      setSidebarOpen(false);
+      renderSidebar();
+      renderMain();
+      return;
+    }
     if (
-      state.currentPage &&
-      state.currentPage.space === targetSpace &&
-      state.currentPage.path === targetPath
+      !state.showingUsage &&
+      ((targetPath === "" && !state.currentPage && targetSpace === state.activeSpace) ||
+        (state.currentPage &&
+          state.currentPage.space === targetSpace &&
+          state.currentPage.path === targetPath))
     ) {
       return;
     }
+    state.showingUsage = false;
     if (isWebLiveMode() && state.dirty) {
       await flushLiveSave();
     }
@@ -1156,10 +1388,8 @@
     }
     if (targetPath) {
       await openPage(state.activeSpace, targetPath, { syncRoute: false });
-    } else if (state.pages.length > 0) {
-      const welcome = state.pages.find((p) => /welcome\.md$/i.test(p.path)) || state.pages[0];
-      await openPage(welcome.space, welcome.path, { syncRoute: false });
     } else {
+      state.showingUsage = false;
       state.currentPage = null;
       state.editing = false;
       state.dirty = false;
@@ -1168,8 +1398,10 @@
       state.livePageKey = "";
       syncDraftsFromPage(null);
       hideFloatingToolbars();
+      setSidebarOpen(false);
       renderSidebar();
       renderMain();
+      syncBackOverlayState();
     }
   }
 
@@ -1250,7 +1482,8 @@
         btn.className = `tree-page-btn ${active ? "active" : ""}`;
         const label = document.createElement("span");
         label.className = "tree-page-title";
-        label.textContent = node.title || node.name;
+        const isDash = state.dashboard?.active && state.dashboard.pageRef === `${node.space}:${node.path}`;
+        label.textContent = `${isDash ? "★ " : ""}${node.title || node.name}`;
         btn.appendChild(label);
         btn.addEventListener("click", () => openPage(node.space, node.path));
         container.appendChild(btn);
@@ -1434,19 +1667,66 @@
   }
 
   function renderMain() {
+    const usagePane = document.getElementById("usage-pane");
+    const usageContent = document.getElementById("usage-content");
+    const btnUsage = document.getElementById("btn-usage-view");
+    if (btnUsage) btnUsage.classList.toggle("active", Boolean(state.showingUsage));
+    if (state.showingUsage) {
+      document.body.classList.remove("is-list-view");
+      els.docActions.innerHTML = "";
+      els.docTitle.classList.remove("hidden");
+      els.docTitleInput.classList.add("hidden");
+      els.docTitle.textContent = "Usage & Quotas";
+      els.docPath.textContent = "Workspace / Telemetry";
+      els.docMeta.classList.add("hidden");
+      els.previewPane.classList.add("hidden");
+      els.editorPane.classList.add("hidden");
+      els.emptyState.classList.add("hidden");
+      if (usagePane) usagePane.classList.remove("hidden");
+      hideFloatingToolbars();
+      void window.t3WorkspaceAddons?.renderUsageView(usageContent);
+      syncNativeHeader();
+      return;
+    }
+    if (usagePane) usagePane.classList.add("hidden");
+
     const page = state.currentPage;
     const webLive = isWebLiveMode();
     els.docActions.innerHTML = "";
-    if (!page) {
+    if (state.showingUsage) {
+      payload = {
+        title: "Usage & Quotas",
+        subtitle: "Workspace / Telemetry",
+        actions: [
+          { id: "toggle-sidebar", label: "Pages", icon: "menu", selected: state.sidebarOpen },
+        ],
+      };
+    } else if (!page) {
       document.body.classList.add("is-list-view");
       els.docTitle.classList.remove("hidden");
       els.docTitleInput.classList.add("hidden");
-      els.docTitle.textContent = "Wiki";
+      els.docTitle.textContent = isDashboardSurface ? "Dashboard" : "Wiki";
       els.docPath.textContent = "";
       els.docMeta.classList.add("hidden");
       els.previewPane.classList.add("hidden");
       els.editorPane.classList.add("hidden");
       els.emptyState.classList.remove("hidden");
+      if (isDashboardSurface) {
+        els.emptyState.innerHTML = `<div class="ws-dash-empty">
+          <p class="empty-title">Dashboard Slot Ready</p>
+          <p class="muted">No board pinned yet. Ask any session to create a Workspace board (e.g. Working Sessions, GitHub PRs/Issues/Notifications, or live metrics) and set it as Dashboard, or pick an existing Workspace page.</p>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center;">
+            <button type="button" id="btn-choose-dash-board" class="btn btn-primary btn-sm">Choose Workspace Page…</button>
+            <button type="button" id="btn-open-workspace" class="btn btn-sm">Open Workspace</button>
+          </div>
+        </div>`;
+        els.emptyState.querySelector("#btn-choose-dash-board")?.addEventListener("click", () => {
+          openDashboardBoardPickerModal();
+        });
+        els.emptyState.querySelector("#btn-open-workspace")?.addEventListener("click", () => {
+          void openPluginTarget({ pluginId: "wiki", pageId: "wiki" });
+        });
+      }
       hideFloatingToolbars();
       syncNativeHeader();
       return;
@@ -1492,20 +1772,88 @@
       btnDelete.textContent = "Delete";
       btnDelete.addEventListener("click", confirmDeletePage);
 
-      els.docActions.append(saveStatusEl, btnSource);
-      if (!state.sourceMode) {
-        const btnTable = document.createElement("button");
-        btnTable.type = "button";
-        btnTable.className = "btn btn-sm";
-        btnTable.textContent = "+ Table";
-        btnTable.title = "Insert table";
-        btnTable.addEventListener("mousedown", (ev) => ev.preventDefault());
-        btnTable.addEventListener("click", () => {
-          state.liveEditor?.commands.insertTable();
+      const isCurrentDashboard =
+        state.dashboard?.active && state.dashboard.pageRef === `${page.space}:${page.path}`;
+
+      if (isDashboardSurface) {
+        els.docActions.append(saveStatusEl);
+        if (!state.sourceMode) {
+          const btnAddCard = document.createElement("button");
+          btnAddCard.type = "button";
+          btnAddCard.className = "btn btn-primary btn-sm";
+          btnAddCard.textContent = "+ Add Card";
+          btnAddCard.addEventListener("mousedown", (ev) => ev.preventDefault());
+          btnAddCard.addEventListener("click", () => {
+            window.t3WorkspaceAddons?.openBlockPickerAtCursor(state.liveEditor, btnAddCard);
+          });
+          els.docActions.append(btnAddCard);
+        }
+        const btnSwitch = document.createElement("button");
+        btnSwitch.type = "button";
+        btnSwitch.className = "btn btn-sm";
+        btnSwitch.textContent = "Switch Board…";
+        btnSwitch.addEventListener("click", openDashboardBoardPickerModal);
+        const btnOpenWs = document.createElement("button");
+        btnOpenWs.type = "button";
+        btnOpenWs.className = "btn btn-sm";
+        btnOpenWs.textContent = "Open in Workspace";
+        btnOpenWs.addEventListener("click", () => {
+          void openPluginTarget({
+            pluginId: "wiki",
+            pageId: "wiki",
+            path: page.path,
+            params: page.space !== "global" ? { space: page.space } : {},
+          });
         });
-        els.docActions.append(btnTable);
+        els.docActions.append(btnSwitch, btnOpenWs);
+      } else {
+        const btnDash = document.createElement("button");
+        btnDash.type = "button";
+        btnDash.className = `btn btn-sm ${isCurrentDashboard ? "btn-primary" : ""}`;
+        btnDash.textContent = isCurrentDashboard ? "★ Dashboard" : "☆ Set as Dashboard";
+        btnDash.title = isCurrentDashboard
+          ? "Click to unset as the home Dashboard"
+          : "Pin this page as the app home Dashboard";
+        btnDash.addEventListener("click", async () => {
+          try {
+            if (isCurrentDashboard) {
+              await applyDashboardPageRef("");
+              notify("Unset as Dashboard", "info");
+            } else {
+              await applyDashboardPageRef(`${page.space}:${page.path}`);
+              notify(`Set "${page.title || page.path}" as Dashboard`, "success");
+            }
+          } catch (err) {
+            notify(err?.message || String(err), "error");
+          }
+        });
+
+        els.docActions.append(saveStatusEl, btnDash, btnSource);
+        if (!state.sourceMode) {
+          const btnBlock = document.createElement("button");
+          btnBlock.type = "button";
+          btnBlock.className = "btn btn-sm";
+          btnBlock.textContent = "+ Block";
+          btnBlock.title = "Insert image, live chart, metric, Kanban, or block (or type /)";
+          btnBlock.addEventListener("mousedown", (ev) => ev.preventDefault());
+          btnBlock.addEventListener("click", () => {
+            window.t3WorkspaceAddons?.openBlockPickerAtCursor(state.liveEditor, btnBlock);
+          });
+          els.docActions.append(btnBlock);
+
+          const btnTable = document.createElement("button");
+          btnTable.type = "button";
+          btnTable.className = "btn btn-sm";
+          btnTable.textContent = "+ Table";
+          btnTable.title = "Insert table";
+          btnTable.addEventListener("mousedown", (ev) => ev.preventDefault());
+          btnTable.addEventListener("click", () => {
+            state.liveEditor?.commands.insertTable();
+          });
+          els.docActions.append(btnTable);
+        }
+        els.docActions.append(btnStart, btnRename, btnDelete);
       }
-      els.docActions.append(btnStart, btnRename, btnDelete);
       renderDocMeta(page);
 
       if (state.sourceMode) {
@@ -1581,6 +1929,36 @@
     els.editorPane.classList.add("hidden");
     els.previewPane.classList.remove("hidden");
     els.previewContent.innerHTML = renderMarkdown(page.content);
+    els.previewContent.querySelectorAll("[data-t3-widget-preview]").forEach((el) => {
+      let spec = {};
+      try {
+        spec = JSON.parse(el.getAttribute("data-t3-widget-preview") || "{}");
+      } catch {}
+      window.t3WorkspaceAddons?.mountWidgetBlock(el, spec, { deleteBlock() {} });
+    });
+    els.previewContent.querySelectorAll("img[data-t3-asset]").forEach((img) => {
+      const src = img.getAttribute("data-t3-asset") || "";
+      window.t3WorkspaceAddons?.resolveAssetUrl(src).then((url) => {
+        if (url) {
+          img.src = url;
+          img.classList.remove("is-loading");
+          img.addEventListener("click", () => window.t3WorkspaceAddons?.openLightbox({ src: url, alt: img.alt }));
+        }
+      }).catch(() => img.classList.add("is-error"));
+    });
+    els.previewContent.querySelectorAll("[data-t3-attachment-block]").forEach((el) => {
+      const src = el.getAttribute("data-t3-attachment-block") || "";
+      const label = el.getAttribute("data-label") || "";
+      window.t3WorkspaceAddons?.mountAttachmentBlock(el, { src, label }, {});
+    });
+    els.previewContent.querySelectorAll("a[data-t3-attachment]").forEach((el) => {
+      el.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        const src = el.getAttribute("data-t3-attachment") || "";
+        const label = el.getAttribute("data-label") || el.textContent || "";
+        void window.t3WorkspaceAddons?.openAttachment(src, label);
+      });
+    });
     els.previewContent.querySelectorAll("[data-wikilink]").forEach((el) => {
       el.addEventListener("click", (ev) => {
         ev.preventDefault();
@@ -1660,6 +2038,24 @@
     searchTimer = setTimeout(runSearch, 150);
   });
   els.btnRefresh.addEventListener("click", () => loadTree(state.activeSpace));
+  const btnUsageView = document.getElementById("btn-usage-view");
+  if (btnUsageView) {
+    btnUsageView.addEventListener("click", () => {
+      state.showingUsage = true;
+      setSidebarOpen(false);
+      renderSidebar();
+      renderMain();
+      void sendRouteToHost({
+        path: "__usage__",
+        params: {},
+        title: "Usage & Quotas",
+        replace: false,
+      });
+    });
+  }
+  els.sidebarList.addEventListener("click", () => {
+    if (state.showingUsage) state.showingUsage = false;
+  }, true);
   els.btnNew.addEventListener("click", promptNewPage);
   els.btnEmptyNew.addEventListener("click", promptNewPage);
   els.btnToggleSidebar.addEventListener("click", () => {
@@ -1684,6 +2080,9 @@
       }
     }
   });
+  document.getElementById("btn-attach-file")?.addEventListener("click", () => {
+    window.t3WorkspaceAddons?.pickAndInsertFilesIntoTextarea(els.editorTextarea, handleEditorFieldInput);
+  });
   els.btnCancelEdit.addEventListener("click", () => {
     if (isWebLiveMode()) {
       clearTimeout(state.autoSaveTimer);
@@ -1695,8 +2094,8 @@
       renderMain();
       return;
     }
-    state.editing = false;
     state.dirty = false;
+    setEditing(false);
     renderMain();
   });
   els.btnSave.addEventListener("click", async () => {
@@ -1785,8 +2184,8 @@
           setEditing(false);
           renderMain();
         } else if (actionId === "cancel-edit") {
-          state.editing = false;
           state.dirty = false;
+          setEditing(false);
           renderMain();
         } else if (actionId === "save") {
           void saveCurrentPage();
@@ -1809,12 +2208,98 @@
     subscribeRouteChange((route) => {
       if (initialized) void applyExternalRoute(route);
     });
+    subscribeBack(() => {
+      const lb = document.getElementById("lightbox");
+      const fp = document.getElementById("file-preview-backdrop");
+      if (lb && !lb.classList.contains("hidden")) {
+        window.t3WorkspaceAddons?.closeLightbox?.();
+      } else if (fp && !fp.classList.contains("hidden")) {
+        window.t3WorkspaceAddons?.closeFilePreview?.();
+      } else if (els.modalBackdrop && !els.modalBackdrop.classList.contains("hidden")) {
+        closeModal();
+      } else if (state.sidebarOpen) {
+        setSidebarOpen(false);
+      } else if (state.editing) {
+        setEditing(false);
+        renderMain();
+      }
+      syncBackOverlayState();
+    });
     syncNativeHeader();
     try {
       const ctx = await Promise.race([
         api.getContext().catch(() => null),
         new Promise((resolve) => setTimeout(() => resolve(null), 1500)),
       ]);
+      try {
+        state.dashboard = await api.call("workspace.dashboard.get", {});
+      } catch {
+        state.dashboard = { active: false, pageRef: "", space: "global", path: "" };
+      }
+      if (isDashboardSurface) {
+        const refreshDashboardSlotIfChanged = async () => {
+          if (document.hidden || !isDashboardSurface || state.dirty || state.editing || state.sourceMode) {
+            return;
+          }
+          try {
+            const nextDash = await api.call("workspace.dashboard.get", {});
+            if (nextDash.pageRef !== state.dashboard.pageRef) {
+              state.dashboard = nextDash;
+              if (nextDash.active && nextDash.path) {
+                await loadTree(nextDash.space || "global").catch(() => {});
+                await openPage(nextDash.space || "global", nextDash.path, {
+                  syncRoute: false,
+                  replaceRoute: true,
+                  throwOnError: true,
+                }).catch(() => {
+                  state.currentPage = null;
+                  renderMain();
+                });
+              } else {
+                state.currentPage = null;
+                renderMain();
+              }
+            } else if (nextDash.active && state.currentPage) {
+              const latest = await api.call("wiki.read", {
+                space: state.currentPage.space,
+                path: state.currentPage.path,
+              });
+              if (
+                latest.updatedAt !== state.currentPage.updatedAt ||
+                latest.content !== state.currentPage.content
+              ) {
+                state.currentPage = latest;
+                syncDraftsFromPage(latest);
+                state.livePageKey = "";
+                renderMain();
+              }
+            }
+          } catch {}
+        };
+        window.addEventListener("focus", () => {
+          void refreshDashboardSlotIfChanged();
+        });
+        document.addEventListener("visibilitychange", () => {
+          if (!document.hidden) void refreshDashboardSlotIfChanged();
+        });
+        if (state.dashboard?.active && state.dashboard.path) {
+          await loadTree(state.dashboard.space || "global").catch(() => loadTree());
+          try {
+            await openPage(state.dashboard.space || "global", state.dashboard.path, {
+              syncRoute: false,
+              replaceRoute: true,
+              throwOnError: true,
+            });
+          } catch {
+            state.currentPage = null;
+            renderMain();
+          }
+        } else {
+          await loadTree("global").catch(() => {});
+          renderMain();
+        }
+        return;
+      }
       const desiredSpace = (ctx && ctx.route && ctx.route.params && ctx.route.params.space) || "global";
       const desiredPath =
         (ctx && ctx.route && (ctx.route.path || (ctx.route.params && ctx.route.params.doc))) || "";

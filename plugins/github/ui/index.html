@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+    <title>GitHub</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <div id="app" class="app">
+      <aside id="list-pane" class="list-pane">
+        <div class="list-top">
+          <div class="brand-row">
+            <div class="brand-left">
+              <span class="brand-title">GitHub</span>
+              <span id="auth-chip" class="auth-chip hidden"></span>
+            </div>
+            <div class="icon-actions">
+              <button id="btn-refresh" class="icon-btn" title="Refresh" aria-label="Refresh">
+                <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9L13.5 5.5"/><path d="M13.5 2.5v3h-3"/></svg>
+              </button>
+              <button id="btn-new" class="btn btn-primary btn-sm" title="Create new PR or Issue">+ New</button>
+            </div>
+          </div>
+
+          <div class="repo-row">
+            <select id="repo-select" class="select repo-select" aria-label="Select repository"></select>
+            <button id="btn-repo-picker" class="btn btn-sm" title="Add or pick repository">+ Repo</button>
+          </div>
+
+          <div class="segmented" role="tablist" aria-label="View">
+            <button id="tab-pr" class="seg-btn active" role="tab" aria-selected="true" data-tab="pr">Pull Requests</button>
+            <button id="tab-issue" class="seg-btn" role="tab" aria-selected="false" data-tab="issue">Issues</button>
+          </div>
+
+          <div id="state-pills" class="state-pills"></div>
+
+          <div class="search-row">
+            <input id="search-input" class="input search-input" type="search" placeholder="Search title, #number, or gh query…" />
+          </div>
+        </div>
+
+        <div id="auth-banner" class="auth-banner hidden">
+          <div class="auth-banner-title" id="auth-banner-title">GitHub CLI not ready</div>
+          <div class="auth-banner-text" id="auth-banner-text"></div>
+          <button id="btn-auth-retry" class="btn btn-sm">Retry</button>
+        </div>
+
+        <div id="item-list" class="item-list"></div>
+        <div id="list-footer" class="list-footer muted"></div>
+      </aside>
+
+      <main id="detail-pane" class="detail-pane">
+        <div id="detail-empty" class="detail-empty">
+          <div class="empty-icon">
+            <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7"/><line x1="6" y1="9" x2="6" y2="21"/></svg>
+          </div>
+          <div class="empty-title" id="empty-title">Select a Pull Request or Issue</div>
+          <div class="empty-sub muted" id="empty-sub">Pick a repository above or create a new item.</div>
+        </div>
+
+        <div id="detail-content" class="detail-content hidden">
+          <header class="detail-header">
+            <div class="detail-header-top">
+              <button id="btn-mobile-back" class="btn btn-sm mobile-only">← Back</button>
+              <span id="detail-state-badge" class="badge"></span>
+              <span id="detail-number" class="mono muted"></span>
+              <span id="detail-draft-badge" class="badge badge-muted hidden">Draft</span>
+              <span id="detail-review-badge" class="badge hidden"></span>
+              <div class="detail-header-spacer"></div>
+              <button id="btn-detail-refresh" class="icon-btn" title="Refresh item" aria-label="Refresh item">
+                <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9L13.5 5.5"/><path d="M13.5 2.5v3h-3"/></svg>
+              </button>
+              <button id="btn-open-external" class="btn btn-sm">GitHub ↗</button>
+            </div>
+            <h1 id="detail-title" class="detail-title"></h1>
+            <div id="detail-meta" class="detail-meta muted"></div>
+            <div id="detail-labels" class="label-row"></div>
+            <div id="detail-actions" class="detail-actions"></div>
+            <div id="pr-subtabs" class="subtabs hidden">
+              <button class="subtab active" data-subtab="conversation">Conversation</button>
+              <button class="subtab" data-subtab="diff">Files &amp; Diff <span id="subtab-files-count" class="subtab-count"></span></button>
+              <button class="subtab" data-subtab="checks">Checks <span id="subtab-checks-count" class="subtab-count"></span></button>
+            </div>
+          </header>
+
+          <div id="detail-scroll" class="detail-scroll">
+            <div id="pane-conversation">
+              <section id="detail-body-card" class="card">
+                <div class="card-header">
+                  <strong id="detail-body-author"></strong>
+                  <span id="detail-body-time" class="muted"></span>
+                </div>
+                <div id="detail-body" class="md-body"></div>
+              </section>
+              <div id="detail-linked-prs" class="linked-prs hidden"></div>
+              <div id="detail-timeline" class="timeline"></div>
+              <section class="card comment-composer">
+                <div class="card-header"><strong>Add comment</strong></div>
+                <textarea id="comment-input" class="textarea" rows="3" placeholder="Write a comment (Markdown supported)…"></textarea>
+                <div class="composer-footer">
+                  <span class="muted">Cmd/Ctrl + Enter to post</span>
+                  <button id="btn-comment-submit" class="btn btn-primary btn-sm">Comment</button>
+                </div>
+              </section>
+            </div>
+
+            <div id="pane-diff" class="hidden">
+              <div id="diff-summary" class="diff-summary"></div>
+              <div id="diff-file-chips" class="diff-file-chips"></div>
+              <div id="diff-content" class="diff-content"></div>
+            </div>
+
+            <div id="pane-checks" class="hidden">
+              <div class="checks-toolbar">
+                <span id="checks-summary-text" class="muted"></span>
+                <button id="btn-checks-refresh" class="btn btn-sm">Refresh checks</button>
+              </div>
+              <div id="checks-list" class="checks-list"></div>
+            </div>
+          </div>
+        </div>
+      </main>
+    </div>
+
+    <div id="modal-backdrop" class="modal-backdrop hidden">
+      <div id="modal-card" class="modal-card" role="dialog" aria-modal="true">
+        <div class="modal-header">
+          <h2 id="modal-title" class="modal-title"></h2>
+          <button id="btn-modal-close" class="icon-btn" aria-label="Close">✕</button>
+        </div>
+        <div id="modal-body" class="modal-body"></div>
+        <div id="modal-footer" class="modal-footer"></div>
+      </div>
+    </div>
+
+    <script src="./app.js"></script>
+  </body>
+</html>

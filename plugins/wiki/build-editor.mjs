@@ -38,7 +38,7 @@ await esbuild.build({
   minify: true,
   sourcemap: false,
   nodePaths: [
-    path.join(repoRoot, "apps/web/node_modules"),
+    path.join(repoRoot, "clients/web/node_modules"),
     path.join(repoRoot, "packages/shared/node_modules"),
     path.dirname(remarkStringifyDir),
   ],

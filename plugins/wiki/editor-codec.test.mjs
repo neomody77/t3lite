@@ -189,3 +189,59 @@ test("markdown codec handles nested marks, inline code inside bold, and sentinel
   assert.ok(out.includes("`code`"));
   assert.equal(api.tiptapToMarkdown(api.markdownToTiptap(out)), out);
 });
+
+test("markdown codec round-trips t3-widget blocks and t3-asset:// inline images", () => {
+  const api = loadBundle(fs.readFileSync(bundlePath, "utf8"));
+  const md = [
+    "# Live Dashboard",
+    "",
+    "![Sensor photo](t3-asset://img-0123456789abcdef)",
+    "",
+    "```t3-widget",
+    '{"boardId":"system-temperature","widgetId":"tower-temps"}',
+    "```",
+    "",
+    "Trailing notes.",
+    "",
+  ].join("\n");
+
+  const doc = api.markdownToTiptap(md);
+  assertNoEmptyTextNodes(doc);
+  const widgetNode = doc.content.find((n) => n.type === "t3Widget");
+  assert.ok(widgetNode, "Expected t3Widget block node");
+  assert.equal(widgetNode.attrs.spec, '{"boardId":"system-temperature","widgetId":"tower-temps"}');
+
+  const out = api.tiptapToMarkdown(doc);
+  assert.ok(out.includes("![Sensor photo](t3-asset://img-0123456789abcdef)"), `Missing t3-asset image in:\n${out}`);
+  assert.ok(out.includes('```t3-widget\n{"boardId":"system-temperature","widgetId":"tower-temps"}\n```'), `Missing t3-widget block in:\n${out}`);
+  assert.equal(api.tiptapToMarkdown(api.markdownToTiptap(out)), out);
+});
+
+test("markdown codec round-trips standalone t3-asset:// attachment blocks and inline attachment links", () => {
+  const api = loadBundle(fs.readFileSync(bundlePath, "utf8"));
+  const md = [
+    "# Docs",
+    "",
+    "[quarterly-report.pdf](t3-asset://file-0123456789abcdef)",
+    "",
+    "See [data.csv](t3-asset://file-abcdef0123456789) here.",
+    "",
+  ].join("\n");
+
+  const doc = api.markdownToTiptap(md);
+  assertNoEmptyTextNodes(doc);
+  const attachNode = doc.content.find((n) => n.type === "wikiAttachment");
+  assert.ok(attachNode, "Expected standalone t3-asset link to parse as wikiAttachment block");
+  assert.equal(attachNode.attrs.src, "t3-asset://file-0123456789abcdef");
+  assert.equal(attachNode.attrs.label, "quarterly-report.pdf");
+
+  const inlinePara = doc.content.find(
+    (n) => n.type === "paragraph" && n.content?.some((c) => c.marks?.some((m) => m.type === "link")),
+  );
+  assert.ok(inlinePara, "Expected inline t3-asset link to stay a paragraph link");
+
+  const out = api.tiptapToMarkdown(doc);
+  assert.ok(out.includes("[quarterly-report.pdf](t3-asset://file-0123456789abcdef)"), `Missing attachment block in:\n${out}`);
+  assert.ok(out.includes("See [data.csv](t3-asset://file-abcdef0123456789) here."), `Missing inline attachment link in:\n${out}`);
+  assert.equal(api.tiptapToMarkdown(api.markdownToTiptap(out)), out);
+});

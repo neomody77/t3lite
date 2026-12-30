@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <title>Wiki</title>
+    <title>Workspace</title>
     <link rel="stylesheet" href="./styles.css" />
   </head>
   <body>
@@ -11,23 +11,27 @@
       <aside id="sidebar" class="sidebar">
         <div class="sidebar-top">
           <div class="brand-row">
-            <span class="brand-title">Wiki</span>
+            <span class="brand-title">Workspace</span>
             <div class="icon-actions">
               <button id="btn-refresh" class="btn-icon" title="Refresh" aria-label="Refresh">↻</button>
               <button id="btn-new" class="btn btn-primary btn-sm">+ New</button>
             </div>
           </div>
-          <select id="space-select" class="select" aria-label="Wiki space"></select>
+          <button id="btn-usage-view" class="pinned-nav-btn" type="button">
+            <span>⚡</span>
+            <span>Usage &amp; Quotas</span>
+          </button>
+          <select id="space-select" class="select" aria-label="Workspace space"></select>
           <input
             id="search-input"
             class="input"
             type="search"
             placeholder="Search pages or tags…"
-            aria-label="Search wiki"
+            aria-label="Search workspace"
           />
           <div id="tag-filter-bar" class="tag-filter-bar hidden"></div>
         </div>
-        <div id="sidebar-list" class="sidebar-list" role="navigation" aria-label="Wiki pages"></div>
+        <div id="sidebar-list" class="sidebar-list" role="navigation" aria-label="Workspace pages"></div>
       </aside>
       <div id="sidebar-backdrop" class="sidebar-backdrop hidden"></div>
 
@@ -37,7 +41,7 @@
             <button id="btn-toggle-sidebar" class="btn-icon mobile-only" aria-label="Toggle pages">☰</button>
             <div class="doc-title-block">
               <div id="doc-path" class="doc-path"></div>
-              <h1 id="doc-title" class="doc-title">Wiki</h1>
+              <h1 id="doc-title" class="doc-title">Workspace</h1>
               <input
                 id="doc-title-input"
                 class="doc-title-input hidden"
@@ -51,6 +55,10 @@
         </header>
 
         <div id="doc-meta" class="doc-meta hidden"></div>
+
+        <section id="usage-pane" class="doc-scroll hidden">
+          <div id="usage-content" class="ws-usage-wrap"></div>
+        </section>
 
         <section id="preview-pane" class="doc-scroll">
           <div class="doc-body-wrap">
@@ -74,6 +82,7 @@
           <div class="editor-footer">
             <span id="editor-status" class="muted"></span>
             <div class="editor-footer-actions">
+              <button id="btn-attach-file" class="btn btn-sm" type="button" title="Attach file or image (≤10 MB)">📎 Attach</button>
               <button id="btn-cancel-edit" class="btn btn-sm">Cancel</button>
               <button id="btn-save" class="btn btn-primary btn-sm">Save</button>
             </div>
@@ -82,7 +91,7 @@
 
         <div id="empty-state" class="empty-state hidden">
           <p class="empty-title">No page selected</p>
-          <p class="muted">Select a page on the left or create a new Markdown note.</p>
+          <p class="muted">Select a page on the left, open Usage &amp; Quotas, or create a new Notion-like page.</p>
           <button id="btn-empty-new" class="btn btn-primary btn-sm">+ Create page</button>
         </div>
       </main>
@@ -90,6 +99,29 @@
 
     <div id="selection-toolbar" class="floating-toolbar hidden" role="toolbar" aria-label="Formatting"></div>
     <div id="table-toolbar" class="floating-toolbar table-toolbar hidden" role="toolbar" aria-label="Table actions"></div>
+    <div id="slash-menu" class="slash-menu hidden" role="listbox" aria-label="Insert block"></div>
+    <input id="image-file-input" type="file" accept="image/png,image/jpeg,image/webp,image/gif" class="hidden" />
+    <input id="attachment-file-input" type="file" multiple class="hidden" />
+    <div id="lightbox" class="lightbox hidden" role="dialog" aria-label="Image preview">
+      <img id="lightbox-img" alt="" />
+      <div id="lightbox-caption" class="lightbox-caption"></div>
+    </div>
+    <div id="file-preview-backdrop" class="file-preview-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="file-preview-title">
+      <div class="file-preview-dialog">
+        <div class="file-preview-head">
+          <div class="file-preview-meta-wrap">
+            <h2 id="file-preview-title" class="file-preview-title"></h2>
+            <div id="file-preview-meta" class="muted"></div>
+          </div>
+          <div class="file-preview-actions">
+            <button id="file-preview-copy" class="btn btn-sm" type="button">Copy</button>
+            <button id="file-preview-download" class="btn btn-sm btn-primary" type="button">Download</button>
+            <button id="file-preview-close" class="btn btn-sm" type="button">Close</button>
+          </div>
+        </div>
+        <pre id="file-preview-pre" class="file-preview-pre"></pre>
+      </div>
+    </div>
 
     <div id="modal-backdrop" class="modal-backdrop hidden">
       <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
@@ -100,6 +132,7 @@
     </div>
 
     <script src="./editor-bundle.js"></script>
+    <script src="./workspace-addons.js"></script>
     <script src="./app.js"></script>
   </body>
 </html>

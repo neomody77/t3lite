@@ -22,7 +22,7 @@ function expandHome(p) {
 }
 
 export function loadPluginContext() {
-  const ctxPath = process.env.T3LITE_PLUGIN_CONTEXT_FILE;
+  const ctxPath = process.env.T3LITE_PLUGIN_CONTEXT_CRON || process.env.T3LITE_PLUGIN_CONTEXT_FILE;
   if (!ctxPath) {
     return {
       pluginId: "cron",

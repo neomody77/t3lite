@@ -205,6 +205,43 @@ test("cron-core agent execution via host bridge callback and status refresh", as
   }
 });
 
+test("cron cli supports preview, upsert, list, enable/disable, run-now, runs, and delete", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const { dir } = makeTempSettings();
+  const cli = path.join(__dirname, "cli.mjs");
+  const run = (...args) => JSON.parse(execFileSync(process.execPath, [cli, ...args], { encoding: "utf8" }));
+  try {
+    const preview = run("preview", "0 9 * * *", "--tz", "Asia/Shanghai", "--count", "2");
+    assert.equal(preview.nextRuns.length, 2);
+
+    const created = run(
+      "upsert",
+      "--data-dir",
+      dir,
+      "--json",
+      JSON.stringify({ name: "CLI Echo", kind: "script", schedule: "@every 5m", script: { command: "echo from-cli" } }),
+    );
+    const id = created.job.id;
+    assert.equal(run("list", "--data-dir", dir).jobs.length, 1);
+    assert.equal(run("disable", id, "--data-dir", dir).job.enabled, false);
+    assert.equal(run("enable", id, "--data-dir", dir).job.enabled, true);
+
+    const ran = run("run-now", id, "--data-dir", dir);
+    assert.equal(ran.run.status, "succeeded");
+    assert.match(ran.run.stdout, /from-cli/);
+
+    const runsList = run("runs", "--job-id", id, "--data-dir", dir);
+    assert.equal(runsList.runs.length, 1);
+    const detail = run("read-run", ran.run.runId, "--job-id", id, "--data-dir", dir);
+    assert.equal(detail.run.runId, ran.run.runId);
+
+    assert.equal(run("delete", id, "--delete-runs", "--data-dir", dir).deleted, true);
+    assert.equal(run("list", "--data-dir", dir).jobs.length, 0);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("server.mjs stdio RPC and mcp.mjs tools round-trip", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "t3lite-cron-rpc-"));
   const ctxFile = path.join(dir, "ctx.json");
@@ -330,6 +367,43 @@ test("cron-core reports audit events on scheduled script execution", async () =>
     else process.env.T3LITE_HOST_ENDPOINT = prevUrl;
     if (prevTok === undefined) delete process.env.T3LITE_HOST_TOKEN;
     else process.env.T3LITE_HOST_TOKEN = prevTok;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("cron cli supports preview, upsert, list, enable/disable, run-now, runs, and delete", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const { dir } = makeTempSettings();
+  const cli = path.join(__dirname, "cli.mjs");
+  const run = (...args) => JSON.parse(execFileSync(process.execPath, [cli, ...args], { encoding: "utf8" }));
+  try {
+    const preview = run("preview", "0 9 * * *", "--tz", "Asia/Shanghai", "--count", "2");
+    assert.equal(preview.nextRuns.length, 2);
+
+    const created = run(
+      "upsert",
+      "--data-dir",
+      dir,
+      "--json",
+      JSON.stringify({ name: "CLI Echo", kind: "script", schedule: "@every 5m", script: { command: "echo from-cli" } }),
+    );
+    const id = created.job.id;
+    assert.equal(run("list", "--data-dir", dir).jobs.length, 1);
+    assert.equal(run("disable", id, "--data-dir", dir).job.enabled, false);
+    assert.equal(run("enable", id, "--data-dir", dir).job.enabled, true);
+
+    const ran = run("run-now", id, "--data-dir", dir);
+    assert.equal(ran.run.status, "succeeded");
+    assert.match(ran.run.stdout, /from-cli/);
+
+    const runsList = run("runs", "--job-id", id, "--data-dir", dir);
+    assert.equal(runsList.runs.length, 1);
+    const detail = run("read-run", ran.run.runId, "--job-id", id, "--data-dir", dir);
+    assert.equal(detail.run.runId, ran.run.runId);
+
+    assert.equal(run("delete", id, "--delete-runs", "--data-dir", dir).deleted, true);
+    assert.equal(run("list", "--data-dir", dir).jobs.length, 0);
+  } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

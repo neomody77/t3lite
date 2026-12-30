@@ -1,0 +1,77 @@
+{
+  "id": "github",
+  "name": "GitHub",
+  "version": "0.1.0",
+  "description": "Browse, review, create, and manage GitHub Pull Requests and Issues via the local gh CLI.",
+  "capabilities": ["workspace.read", "workspace.write", "threads.write", "ui.contribute"],
+  "agentInstructions": "Use the GitHub CLI (github/cli.mjs) to add or clone repositories via SSH or gh, and list, inspect, create, comment, review, merge, and manage Pull Requests and Issues.",
+  "contributes": {
+    "sidebarPages": [
+      {
+        "id": "github",
+        "title": "GitHub",
+        "icon": "github",
+        "entry": "ui/index.html",
+        "order": 25
+      }
+    ]
+  },
+  "runtime": {
+    "kind": "stdio",
+    "command": ["node", "server.mjs"],
+    "activation": "onDemand"
+  },
+  "skill": {
+    "file": "SKILL.md",
+    "summary": "Add or clone GitHub repositories (via SSH or gh) and list, inspect, create, comment, review, merge, and manage Pull Requests and Issues via the local gh CLI."
+  },
+  "settingsSchema": [
+    {
+      "key": "agentMode",
+      "label": "Agent integration mode",
+      "description": "skill (default, zero resident MCP process) or off.",
+      "type": "string",
+      "default": "skill",
+      "placeholder": "skill | off"
+    },
+    {
+      "key": "ghBinary",
+      "label": "gh CLI path",
+      "description": "Optional explicit path to the GitHub CLI binary (auto-detected if empty).",
+      "type": "string",
+      "default": "",
+      "placeholder": "/opt/homebrew/bin/gh"
+    },
+    {
+      "key": "defaultRepos",
+      "label": "Default repositories",
+      "description": "Additional owner/repo repositories to always include alongside connected T3Lite projects.",
+      "type": "stringList",
+      "default": []
+    },
+    {
+      "key": "cloneBaseDir",
+      "label": "Default clone directory",
+      "description": "Parent directory for repositories cloned via SSH or gh (defaults to existing projects parent directory or ~/Repos).",
+      "type": "string",
+      "default": "",
+      "placeholder": "~/explore"
+    },
+    {
+      "key": "defaultLimit",
+      "label": "Default list limit",
+      "description": "Maximum number of PRs or Issues returned per list query (default: 30).",
+      "type": "string",
+      "default": "30",
+      "placeholder": "30"
+    },
+    {
+      "key": "cacheTtlSec",
+      "label": "Cache TTL (seconds)",
+      "description": "In-memory cache duration for read queries; 0 disables caching (default: 30).",
+      "type": "string",
+      "default": "30",
+      "placeholder": "30"
+    }
+  ]
+}

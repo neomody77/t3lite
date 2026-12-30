@@ -1,18 +1,25 @@
 {
   "id": "wiki",
-  "name": "Wiki",
-  "version": "0.1.0",
-  "description": "Local Markdown knowledge base readable and writable by both you and agents.",
-  "capabilities": ["ui.contribute"],
-  "agentInstructions": "Use the t3lite_wiki MCP tools (wiki_list, wiki_search, wiki_read, wiki_write, wiki_append, wiki_delete) to browse, search, read, and save local Markdown Wiki pages (Global Wiki plus connected project docs/wiki folders). Call wiki_list before writing to reuse folder naming, and use wiki_write or wiki_append to record session conclusions, specs, or structured notes with tags (sourceThreadId is attached automatically). When a user references a Wiki page as [Title](t3-wiki://<space>/<path>), read it with wiki_read (passing URL-decoded space and path, or the t3-wiki:// URI directly as path). You may also emit [Title](t3-wiki://<encodedSpace>/<encodedPath>) links when citing Wiki documents back to the user.",
+  "name": "Workspace",
+  "version": "0.3.0",
+  "description": "Notion-like Markdown workspace with inline SQLite images, live SQLite-backed charts/metrics/Kanban widgets, and Usage analytics.",
+  "capabilities": ["workspace.read", "threads.read", "threads.write", "telemetry.read", "plugins.call", "ui.contribute"],
+  "agentInstructions": "Use the Workspace CLI (wiki/cli.mjs) or legacy t3lite_wiki MCP tools to manage Markdown pages, Dashboard overview cards, live SQLite-backed widgets, inline assets, and Usage analytics.",
   "contributes": {
     "sidebarPages": [
       {
         "id": "wiki",
-        "title": "Wiki",
+        "title": "Workspace",
         "icon": "book-open",
         "entry": "ui/index.html",
         "order": 10
+      },
+      {
+        "id": "dashboard",
+        "title": "Dashboard",
+        "icon": "layout-dashboard",
+        "entry": "ui/index.html",
+        "order": 5
       }
     ]
   },
@@ -21,17 +28,36 @@
     "command": ["node", "server.mjs"],
     "activation": "onDemand"
   },
+  "skill": {
+    "file": "SKILL.md",
+    "summary": "Read/write Notion-like Workspace Markdown pages, embed & update SQLite-backed live charts/metrics/tables/Kanban widgets, store inline images, and query Usage/quotas."
+  },
   "mcp": {
     "serverName": "t3lite_wiki",
     "command": ["node", "mcp.mjs"]
   },
   "settingsSchema": [
     {
+      "key": "agentMode",
+      "label": "Agent integration mode",
+      "description": "skill (default, zero resident MCP process), mcp (legacy stdio MCP), or off.",
+      "type": "string",
+      "default": "skill",
+      "placeholder": "skill | mcp | off"
+    },
+    {
       "key": "rootDir",
-      "label": "Wiki directory",
-      "description": "Local folder storing global Markdown notes (default: ~/.local/share/t3lite/wiki).",
+      "label": "Pages directory",
+      "description": "Local folder storing global Markdown pages (default: ~/.local/share/t3lite/wiki).",
       "type": "string",
       "placeholder": "~/.local/share/t3lite/wiki"
+    },
+    {
+      "key": "workspaceDbPath",
+      "label": "Workspace SQLite database",
+      "description": "SQLite file storing live widget data, timeseries history, Kanban cards, and inline images (default: ~/.local/share/t3lite/workspace/workspace.sqlite).",
+      "type": "string",
+      "placeholder": "~/.local/share/t3lite/workspace/workspace.sqlite"
     },
     {
       "key": "includeProjectDocs",
@@ -46,6 +72,51 @@
       "description": "Subdirectories checked inside each project.",
       "type": "stringList",
       "default": ["docs", "wiki"]
+    },
+    {
+      "key": "usageDataDir",
+      "label": "Usage data directory",
+      "description": "Local folder storing custom price overrides (default: ~/.local/share/t3lite/usage).",
+      "type": "string",
+      "placeholder": "~/.local/share/t3lite/usage"
+    },
+    {
+      "key": "defaultUsagePeriod",
+      "label": "Default usage period",
+      "description": "Initial Usage window: 24h, 7d, 30d, or 90d.",
+      "type": "string",
+      "default": "7d",
+      "placeholder": "24h | 7d | 30d | 90d"
+    },
+    {
+      "key": "defaultTimezone",
+      "label": "Default timezone",
+      "description": "Optional IANA timezone for Usage aggregation (e.g. Asia/Shanghai). Empty uses local timezone.",
+      "type": "string",
+      "default": "",
+      "placeholder": "Asia/Shanghai"
+    },
+    {
+      "key": "maxHistoryPoints",
+      "label": "Max history points",
+      "description": "Maximum rolling points kept per metric sparkline or timeseries series (default: 200).",
+      "type": "string",
+      "default": "200"
+    },
+    {
+      "key": "defaultRefreshSec",
+      "label": "Default auto-refresh (seconds)",
+      "description": "Default live widget refresh interval in seconds; 0 disables auto-refresh (default: 30).",
+      "type": "string",
+      "default": "30"
+    },
+    {
+      "key": "dashboardPage",
+      "label": "Dashboard page",
+      "description": "Workspace page rendered in the Dashboard slot (e.g. global:boards/overview.md). Empty leaves the Dashboard placeholder until set.",
+      "type": "string",
+      "default": "",
+      "placeholder": "global:boards/overview.md"
     }
   ]
 }

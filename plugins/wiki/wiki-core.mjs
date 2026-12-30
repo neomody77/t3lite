@@ -17,7 +17,7 @@ function expandHome(input) {
 
 export function loadContext(env = process.env) {
   let ctx = {};
-  const ctxFile = env.T3LITE_PLUGIN_CONTEXT_FILE;
+  const ctxFile = env.T3LITE_PLUGIN_CONTEXT_WIKI || env.T3LITE_PLUGIN_CONTEXT_FILE;
   if (ctxFile) {
     try {
       const raw = fs.readFileSync(ctxFile, "utf8");

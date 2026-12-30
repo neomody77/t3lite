@@ -93,12 +93,22 @@
     return state.jobs.find((j) => j.id === state.selectedJobId) || null;
   }
 
+  function syncBackState() {
+    const hasOverlay =
+      !$("modal-backdrop").classList.contains("hidden") ||
+      $("sidebar").classList.contains("open");
+    if (plugin.host && typeof plugin.host.setBackState === "function") {
+      plugin.host.setBackState({ hasOverlay }).catch(() => {});
+    }
+  }
+
   function toggleSidebar(open) {
     const sb = $("sidebar");
     const bd = $("sidebar-backdrop");
     const shouldOpen = open === undefined ? !sb.classList.contains("open") : Boolean(open);
     sb.classList.toggle("open", shouldOpen);
     bd.classList.toggle("hidden", !shouldOpen);
+    syncBackState();
   }
 
   function filteredJobs() {
@@ -161,7 +171,7 @@
 
       btn.append(top, meta);
       btn.addEventListener("click", () => {
-        selectJob(job.id);
+        selectJob(job.id, { replace: false });
         toggleSidebar(false);
       });
       list.appendChild(btn);
@@ -426,14 +436,14 @@
     }
   }
 
-  function selectJob(jobId) {
+  function selectJob(jobId, options = {}) {
     state.selectedJobId = jobId;
     state.selectedRunId = null;
     state.selectedRun = null;
     renderJobList();
     void renderDetail();
     void refreshRuns();
-    plugin.host.setRoute({ path: jobId, replace: true }).catch(() => {});
+    plugin.host.setRoute({ path: jobId, replace: Boolean(options.replace) }).catch(() => {});
   }
 
   function schedulePolling() {
@@ -556,11 +566,13 @@
     $("f-thread-id-wrap").classList.toggle("hidden", $("f-thread-mode").value !== "reuse");
 
     $("modal-backdrop").classList.remove("hidden");
+    syncBackState();
     updateSchedulePreview();
   }
 
   function closeModal() {
     $("modal-backdrop").classList.add("hidden");
+    syncBackState();
   }
 
   function updateSchedulePreview() {
@@ -757,11 +769,34 @@
     else if (actionId === "delete") void handleDelete();
   });
 
+  if (typeof plugin.onBack === "function") {
+    plugin.onBack(() => {
+      if (!$("modal-backdrop").classList.contains("hidden")) {
+        closeModal();
+      } else if ($("sidebar").classList.contains("open")) {
+        toggleSidebar(false);
+      }
+    });
+  }
+
   plugin.onRouteChange((route) => {
     const target = (route?.path || "").trim();
-    if (target && target !== state.selectedJobId && state.jobs.some((j) => j.id === target)) {
+    if (!target) {
+      state.selectedJobId = null;
+      state.selectedRunId = null;
+      state.selectedRun = null;
+      state.runs = [];
+      toggleSidebar(false);
+      renderJobList();
+      void renderDetail();
+      renderRuns();
+      syncNativeHeader();
+      return;
+    }
+    if (target !== state.selectedJobId && state.jobs.some((j) => j.id === target)) {
       state.selectedJobId = target;
       state.selectedRunId = null;
+      state.selectedRun = null;
       renderJobList();
       void renderDetail();
       void refreshRuns();
