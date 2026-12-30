@@ -107,6 +107,14 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.pluginsUpdateConfig]: AuthSettingsWriteScope,
   [WS_METHODS.pluginsReload]: AuthSettingsWriteScope,
   [WS_METHODS.pluginsCall]: AuthOrchestrationOperateScope,
+  [WS_METHODS.serverRenameThreadLabel]: AuthSettingsWriteScope,
+  [WS_METHODS.skillsInstall]: AuthSettingsWriteScope,
+  [WS_METHODS.skillsRefresh]: AuthSettingsWriteScope,
+  [WS_METHODS.skillsUpdateContent]: AuthSettingsWriteScope,
+  [WS_METHODS.skillsSetDefaultEnabled]: AuthSettingsWriteScope,
+  [WS_METHODS.skillsRemove]: AuthSettingsWriteScope,
+  [WS_METHODS.skillsScanLocal]: AuthSettingsWriteScope,
+  [WS_METHODS.skillsSetThread]: AuthOrchestrationOperateScope,
 } as const;
 export type ClientGuardedRpcTag = keyof typeof CLIENT_GUARDED_RPC_SCOPES;
 
@@ -138,6 +146,9 @@ export function clientRpcRequiredScopes(
   }
   if (method === WS_METHODS.guestShareCreate) {
     return [AuthAccessWriteScope, AuthOrchestrationReadScope];
+  }
+  if (method === WS_METHODS.serverRenameThreadLabel) {
+    return [AuthSettingsWriteScope, AuthOrchestrationOperateScope];
   }
   return Object.hasOwn(CLIENT_GUARDED_RPC_SCOPES, method)
     ? [CLIENT_GUARDED_RPC_SCOPES[method as ClientGuardedRpcTag]]

@@ -615,3 +615,17 @@ export class ProjectWriteFileError extends Schema.TaggedError<ProjectWriteFileEr
     } as any);
   }
 }
+
+export const FilesystemWatchDirectoryInput = Schema.Struct({
+  path: TrimmedNonEmptyString,
+  subdirectories: Schema.optionalKey(Schema.Array(Schema.String)),
+});
+export type FilesystemWatchDirectoryInput = typeof FilesystemWatchDirectoryInput.Type;
+
+export const FilesystemWatchDirectoryEvent = Schema.Struct({
+  path: Schema.String,
+  revision: Schema.String,
+  changedPaths: Schema.Array(Schema.String),
+  timestamp: IsoDateTime,
+});
+export type FilesystemWatchDirectoryEvent = typeof FilesystemWatchDirectoryEvent.Type;

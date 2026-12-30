@@ -39,6 +39,8 @@ export const PluginSummary = Schema.Struct({
   error: Schema.optionalKey(TrimmedNonEmptyString),
   hasRuntime: Schema.Boolean,
   hasMcp: Schema.Boolean,
+  hasSkill: Schema.optionalKey(Schema.Boolean),
+  agentMode: Schema.optionalKey(Schema.Literals(["skill", "mcp", "off"])),
   mcpServerName: Schema.optionalKey(TrimmedNonEmptyString),
   sidebarPages: Schema.Array(PluginSidebarPage),
   settingsSchema: Schema.Array(PluginSettingField),

@@ -34,6 +34,29 @@ import {
   PluginsUpdateConfigResult,
 } from "./plugins.ts";
 import {
+  SkillOperationError,
+  SkillsGetInput,
+  SkillsGetResult,
+  SkillsGetThreadInput,
+  SkillsGetThreadResult,
+  SkillsInstallInput,
+  SkillsInstallResult,
+  SkillsListInput,
+  SkillsListResult,
+  SkillsRefreshInput,
+  SkillsRefreshResult,
+  SkillsRemoveInput,
+  SkillsRemoveResult,
+  SkillsScanLocalInput,
+  SkillsScanLocalResult,
+  SkillsSetDefaultEnabledInput,
+  SkillsSetDefaultEnabledResult,
+  SkillsSetThreadInput,
+  SkillsSetThreadResult,
+  SkillsUpdateContentInput,
+  SkillsUpdateContentResult,
+} from "./skills.ts";
+import {
   PeerLink,
   PeerLinkClientPairingInput,
   PeerLinkLinkPairingInput,
@@ -60,6 +83,7 @@ import {
 } from "./providerSetup.ts";
 import * as Schema from "effect/Schema";
 import * as Rpc from "effect/rpc/Rpc";
+import { ThreadTag } from "./threadTags.ts";
 import * as RpcGroup from "effect/rpc/RpcGroup";
 import * as RpcMiddleware from "effect/rpc/RpcMiddleware";
 import { IsoDateTime, NonNegativeInt, TrimmedNonEmptyString } from "./baseSchemas.ts";
@@ -306,6 +330,8 @@ import {
   OrchestrationV2ThreadLaunchError,
 } from "./orchestrationV2.ts";
 import {
+  FilesystemWatchDirectoryEvent,
+  FilesystemWatchDirectoryInput,
   ProjectCreateNewInput,
   ProjectCreateNewResult,
   ProjectCreateFromThreadInput,
@@ -383,6 +409,8 @@ import {
   DeviceShutdownInput,
 } from "./device.ts";
 import {
+  PanelEventsSubscribeInput,
+  PanelStreamEvent,
   ServerConfigStreamEvent,
   DesktopUpdateCommitInput,
   OtlpEndpointCheckInput,
@@ -515,6 +543,7 @@ export const WS_METHODS = {
   shellOpenInEditor: "shell.openInEditor",
 
   filesystemBrowse: "filesystem.browse",
+  filesystemWatchDirectory: "filesystem.watchDirectory",
   workspaceListFolders: "workspace.listFolders",
   workspaceScanFolders: "workspace.scanFolders",
   workspaceTaskFolder: "workspace.taskFolder",
@@ -624,6 +653,7 @@ export const WS_METHODS = {
   peerLinksPairLink: "peerLinks.pairLink",
   serverGetSettings: "server.getSettings",
   serverUpdateSettings: "server.updateSettings",
+  serverRenameThreadLabel: "server.renameThreadLabel",
   serverDiscoverSourceControl: "server.discoverSourceControl",
   serverCheckSecretSource: "server.checkSecretSource",
   serverSearchAcpRegistry: "server.searchAcpRegistry",
@@ -749,6 +779,7 @@ export const WS_METHODS = {
   worktreeSetupCancel: "worktreeSetup.cancel",
   subscribeTerminalMetadata: "subscribeTerminalMetadata",
   subscribePreviewEvents: "subscribePreviewEvents",
+  subscribePanelEvents: "subscribePanelEvents",
   subscribeDiscoveredLocalServers: "subscribeDiscoveredLocalServers",
   subscribeDeviceState: "subscribeDeviceState",
   subscribeServerConfig: "subscribeServerConfig",
@@ -763,6 +794,17 @@ export const WS_METHODS = {
   pluginsCall: "plugins.call",
   pluginsReadPage: "plugins.readPage",
   pluginsAudit: "plugins.audit",
+
+  skillsList: "skills.list",
+  skillsGet: "skills.get",
+  skillsInstall: "skills.install",
+  skillsRefresh: "skills.refresh",
+  skillsUpdateContent: "skills.updateContent",
+  skillsSetDefaultEnabled: "skills.setDefaultEnabled",
+  skillsRemove: "skills.remove",
+  skillsScanLocal: "skills.scanLocal",
+  skillsGetThread: "skills.getThread",
+  skillsSetThread: "skills.setThread",
 } as const;
 
 const WsServerUpsertKeybindingRpc = Rpc.make(WS_METHODS.serverUpsertKeybinding, {
@@ -1083,6 +1125,24 @@ const WsServerUpdateSettingsRpc = Rpc.make(WS_METHODS.serverUpdateSettings, {
     providerInstanceMutation: Schema.optionalKey(ProviderInstanceMutation),
   }),
   success: ServerSettings,
+  error: Schema.Union([ServerSettingsError, EnvironmentAuthorizationError]),
+});
+
+export const ServerRenameThreadLabelInput = Schema.Struct({
+  oldTag: ThreadTag,
+  newTag: ThreadTag,
+});
+
+export const ServerRenameThreadLabelResult = Schema.Struct({
+  oldTag: ThreadTag,
+  newTag: ThreadTag,
+  renamedThreadCount: Schema.Int,
+  settings: ServerSettings,
+});
+
+const WsServerRenameThreadLabelRpc = Rpc.make(WS_METHODS.serverRenameThreadLabel, {
+  payload: ServerRenameThreadLabelInput,
+  success: ServerRenameThreadLabelResult,
   error: Schema.Union([ServerSettingsError, EnvironmentAuthorizationError]),
 });
 
@@ -1756,6 +1816,13 @@ const WsFilesystemBrowseRpc = Rpc.make(WS_METHODS.filesystemBrowse, {
   error: Schema.Union([FilesystemBrowseError, EnvironmentAuthorizationError]),
 });
 
+const WsFilesystemWatchDirectoryRpc = Rpc.make(WS_METHODS.filesystemWatchDirectory, {
+  payload: FilesystemWatchDirectoryInput,
+  success: FilesystemWatchDirectoryEvent,
+  error: Schema.Union([ProjectListEntriesError, EnvironmentAuthorizationError]),
+  stream: true,
+});
+
 const WsWorkspaceListFoldersRpc = Rpc.make(WS_METHODS.workspaceListFolders, {
   payload: WorkspaceListFoldersInput,
   success: WorkspaceListFoldersResult,
@@ -2368,6 +2435,13 @@ const WsSubscribeServerLifecycleRpc = Rpc.make(WS_METHODS.subscribeServerLifecyc
   stream: true,
 });
 
+const WsSubscribePanelEventsRpc = Rpc.make(WS_METHODS.subscribePanelEvents, {
+  payload: PanelEventsSubscribeInput,
+  success: PanelStreamEvent,
+  error: EnvironmentAuthorizationError,
+  stream: true,
+});
+
 const WsWorkflowsSubscribeRpc = Rpc.make(WS_METHODS.workflowsSubscribe, {
   payload: WorkflowRunsSubscribeInput,
   success: WorkflowRunsSnapshot,
@@ -2551,6 +2625,66 @@ const WsPluginsAuditRpc = Rpc.make(WS_METHODS.pluginsAudit, {
   error: Schema.Union([PluginOperationError, EnvironmentAuthorizationError]),
 });
 
+const WsSkillsListRpc = Rpc.make(WS_METHODS.skillsList, {
+  payload: SkillsListInput,
+  success: SkillsListResult,
+  error: Schema.Union([SkillOperationError, EnvironmentAuthorizationError]),
+});
+
+const WsSkillsGetRpc = Rpc.make(WS_METHODS.skillsGet, {
+  payload: SkillsGetInput,
+  success: SkillsGetResult,
+  error: Schema.Union([SkillOperationError, EnvironmentAuthorizationError]),
+});
+
+const WsSkillsInstallRpc = Rpc.make(WS_METHODS.skillsInstall, {
+  payload: SkillsInstallInput,
+  success: SkillsInstallResult,
+  error: Schema.Union([SkillOperationError, EnvironmentAuthorizationError]),
+});
+
+const WsSkillsRefreshRpc = Rpc.make(WS_METHODS.skillsRefresh, {
+  payload: SkillsRefreshInput,
+  success: SkillsRefreshResult,
+  error: Schema.Union([SkillOperationError, EnvironmentAuthorizationError]),
+});
+
+const WsSkillsUpdateContentRpc = Rpc.make(WS_METHODS.skillsUpdateContent, {
+  payload: SkillsUpdateContentInput,
+  success: SkillsUpdateContentResult,
+  error: Schema.Union([SkillOperationError, EnvironmentAuthorizationError]),
+});
+
+const WsSkillsSetDefaultEnabledRpc = Rpc.make(WS_METHODS.skillsSetDefaultEnabled, {
+  payload: SkillsSetDefaultEnabledInput,
+  success: SkillsSetDefaultEnabledResult,
+  error: Schema.Union([SkillOperationError, EnvironmentAuthorizationError]),
+});
+
+const WsSkillsRemoveRpc = Rpc.make(WS_METHODS.skillsRemove, {
+  payload: SkillsRemoveInput,
+  success: SkillsRemoveResult,
+  error: Schema.Union([SkillOperationError, EnvironmentAuthorizationError]),
+});
+
+const WsSkillsScanLocalRpc = Rpc.make(WS_METHODS.skillsScanLocal, {
+  payload: SkillsScanLocalInput,
+  success: SkillsScanLocalResult,
+  error: Schema.Union([SkillOperationError, EnvironmentAuthorizationError]),
+});
+
+const WsSkillsGetThreadRpc = Rpc.make(WS_METHODS.skillsGetThread, {
+  payload: SkillsGetThreadInput,
+  success: SkillsGetThreadResult,
+  error: Schema.Union([SkillOperationError, EnvironmentAuthorizationError]),
+});
+
+const WsSkillsSetThreadRpc = Rpc.make(WS_METHODS.skillsSetThread, {
+  payload: SkillsSetThreadInput,
+  success: SkillsSetThreadResult,
+  error: Schema.Union([SkillOperationError, EnvironmentAuthorizationError]),
+});
+
 export class RpcScopeAuthorization extends RpcMiddleware.Service<RpcScopeAuthorization>()(
   "t3/contracts/RpcScopeAuthorization",
   { error: EnvironmentAuthorizationError },
@@ -2604,6 +2738,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerGetSettingsRpc,
   WsServerReclaimDatabaseSpaceRpc,
   WsServerUpdateSettingsRpc,
+  WsServerRenameThreadLabelRpc,
   WsPeerLinksListRpc,
   WsPeerLinksNamesRpc,
   WsPeerLinksLinkRpc,
@@ -2721,6 +2856,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsProjectsMutateRpc,
   WsShellOpenInEditorRpc,
   WsFilesystemBrowseRpc,
+  WsFilesystemWatchDirectoryRpc,
   WsWorkspaceListFoldersRpc,
   WsWorkspaceScanFoldersRpc,
   WsWorkspaceTaskFolderRpc,
@@ -2790,6 +2926,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsSubscribeDeviceStateRpc,
   WsSubscribeServerConfigRpc,
   WsSubscribeServerLifecycleRpc,
+  WsSubscribePanelEventsRpc,
   WsSubscribeAuthAccessRpc,
   WsSubscribeResourceTelemetryRpc,
   WsOrchestrationV2DispatchCommandRpc,
@@ -2822,4 +2959,14 @@ export const WsRpcGroup = RpcGroup.make(
   WsPluginsCallRpc,
   WsPluginsReadPageRpc,
   WsPluginsAuditRpc,
+  WsSkillsListRpc,
+  WsSkillsGetRpc,
+  WsSkillsInstallRpc,
+  WsSkillsRefreshRpc,
+  WsSkillsUpdateContentRpc,
+  WsSkillsSetDefaultEnabledRpc,
+  WsSkillsRemoveRpc,
+  WsSkillsScanLocalRpc,
+  WsSkillsGetThreadRpc,
+  WsSkillsSetThreadRpc,
 ).middleware(RpcScopeAuthorization);

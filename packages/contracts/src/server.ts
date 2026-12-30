@@ -25,6 +25,7 @@ import {
 import { EditorId, FileManagerRevealKind, RemoteOpenTarget } from "./editor.ts";
 import { ManagedPolicySummary } from "./managedPolicy.ts";
 import { PluginSummary } from "./plugins.ts";
+import { SkillSummary } from "./skills.ts";
 import { ModelCapabilities, ProviderOptionDescriptor } from "./model.ts";
 import { RuntimeMode } from "./providerPolicy.ts";
 import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
@@ -776,6 +777,8 @@ export const ServerConfig = Schema.Struct({
   usageLimitSources: Schema.optional(UsageLimitSourceSnapshots),
   /** Discovered host plugins. Older servers omit it. */
   plugins: Schema.optionalKey(Schema.Array(PluginSummary)),
+  /** Managed host skills. Older servers omit it. */
+  skills: Schema.optionalKey(Schema.Array(SkillSummary)),
 });
 export type ServerConfig = typeof ServerConfig.Type;
 
@@ -1095,3 +1098,26 @@ export class ServerSelfUpdateError extends Schema.TaggedError<ServerSelfUpdateEr
     return `Server update failed: ${this.reason}`;
   }
 }
+
+export const PanelEventsSubscribeInput = Schema.Struct({
+  afterSequence: Schema.optionalKey(Schema.Number),
+});
+export type PanelEventsSubscribeInput = typeof PanelEventsSubscribeInput.Type;
+
+export const PanelStreamEvent = Schema.Union([
+  Schema.Struct({
+    type: Schema.Literal("ready"),
+    sequence: Schema.Number,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("panel.open"),
+    sequence: Schema.Number,
+    threadId: ThreadId,
+    path: Schema.String,
+    kind: Schema.Literals(["directory", "file"]),
+    title: Schema.optionalKey(Schema.String),
+    focus: Schema.optionalKey(Schema.Boolean),
+    createdAt: IsoDateTime,
+  }),
+]);
+export type PanelStreamEvent = typeof PanelStreamEvent.Type;
