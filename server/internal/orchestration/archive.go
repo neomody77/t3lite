@@ -14,7 +14,7 @@ func (e *Engine) ArchivedShell(ctx context.Context) (Object, error) {
 		if err != nil {
 			return err
 		}
-		projections, err := tx.List("thread")
+		headers, err := tx.ListThreadHeaders()
 		if err != nil {
 			return err
 		}
@@ -27,9 +27,13 @@ func (e *Engine) ArchivedShell(ctx context.Context) (Object, error) {
 			shells = append(shells, project)
 		}
 		threads := []Object{}
-		for _, projection := range projections {
-			thread := Obj(projection["thread"])
+		for _, header := range headers {
+			thread := Obj(header["thread"])
 			if thread["deletedAt"] == nil && thread["archivedAt"] != nil {
+				projection, err := tx.Get("thread", Text(thread["id"]))
+				if err != nil {
+					return err
+				}
 				threads = append(threads, ShellThread(projection))
 			}
 		}

@@ -130,6 +130,9 @@ func OpenState(base string, initial Version) (*State, error) {
 		if err := s.Rollback(); err != nil {
 			return nil, err
 		}
+		if active := s.Active(); active != initial {
+			fmt.Fprintf(os.Stderr, "supervisor: warning: state.json pins active binary %s (sha256=%s), ignoring initial binary %s (sha256=%s)\n", active.Path, active.SHA256, initial.Path, initial.SHA256)
+		}
 	}
 	return s, nil
 }

@@ -222,13 +222,13 @@ func (s *Service) promote(ctx context.Context, id string) (any, error) {
 		if st, err := os.Stat(folder); err != nil || !st.IsDir() {
 			return nil, projectError("Could not create the project.", err)
 		}
-		rows, err := tx.List("thread")
+		rows, err := tx.ListThreadHeaders()
 		if err != nil {
 			return nil, err
 		}
 		moves := []Object{}
-		for _, row := range rows {
-			t := obj(row["thread"])
+		for _, header := range rows {
+			t := obj(header["thread"])
 			if t["deletedAt"] != nil {
 				continue
 			}
@@ -238,6 +238,10 @@ func (s *Service) promote(ctx context.Context, id string) (any, error) {
 			}
 			if text(t["worktreePath"]) != folder {
 				continue
+			}
+			row, err := tx.Get("thread", text(t["id"]))
+			if err != nil {
+				return nil, err
 			}
 			if unfinished(row) {
 				return nil, projectError(fmt.Sprintf("\"%s\" is still working. Finish or stop it first.", text(t["title"])), nil)

@@ -758,22 +758,27 @@ func (e *Engine) MutateProject(ctx context.Context, cmd Object) (any, error) {
 			if err != nil {
 				return nil, err
 			}
-			threads, err := tx.List("thread")
+			threads, err := tx.ListThreadHeaders()
 			if err != nil {
 				return nil, err
 			}
 			stamp := Now()
 			// This includes archived threads and side chats. Transition each once,
 			// without following links to threads outside the project.
-			for _, projection := range threads {
-				thread := Obj(projection["thread"])
+			for _, header := range threads {
+				thread := Obj(header["thread"])
 				if thread["projectId"] != id || thread["deletedAt"] != nil {
 					continue
 				}
 				if cmd["force"] != true {
 					return nil, errors.New("project is not empty")
 				}
-				childCommand := Text(cmd["commandId"]) + ":" + Text(thread["id"])
+				threadID := Text(thread["id"])
+				projection, err := tx.Get("thread", threadID)
+				if err != nil {
+					return nil, err
+				}
+				childCommand := Text(cmd["commandId"]) + ":" + threadID
 				if err := e.transitionThread(tx, projection, "thread.delete", stamp, childCommand, &retired); err != nil {
 					return nil, err
 				}
@@ -1415,15 +1420,16 @@ func (e *Engine) RenameThreadLabel(ctx context.Context, rawOldTag, rawNewTag str
 	}
 	renamed := 0
 	_, err = e.Store.Update(ctx, "", nil, func(tx *store.Tx) (any, error) {
-		records, listErr := tx.List("thread")
+		records, listErr := tx.ListThreadHeaders()
 		if listErr != nil {
 			return nil, listErr
 		}
 		foundInThreads := false
-		var toUpdate []Object
+		var toUpdateIDs []string
 		for _, p := range records {
 			t := Obj(p["thread"])
-			if t["deletedAt"] != nil || Text(t["id"]) == "" {
+			threadID := Text(t["id"])
+			if t["deletedAt"] != nil || threadID == "" {
 				continue
 			}
 			hasOld := false
@@ -1438,15 +1444,18 @@ func (e *Engine) RenameThreadLabel(ctx context.Context, rawOldTag, rawNewTag str
 				}
 			}
 			if hasOld {
-				toUpdate = append(toUpdate, p)
+				toUpdateIDs = append(toUpdateIDs, threadID)
 			}
 		}
 		if !foundInThreads && !settingsHasOld {
 			return nil, fmt.Errorf("label %q does not exist", oldTag)
 		}
-		for _, p := range toUpdate {
+		for _, threadID := range toUpdateIDs {
+			p, getErr := tx.Get("thread", threadID)
+			if getErr != nil {
+				return nil, getErr
+			}
 			t := Obj(p["thread"])
-			threadID := Text(t["id"])
 			out := make([]any, 0, len(Arr(t["tags"])))
 			seen := map[string]bool{}
 			for _, rawTag := range Arr(t["tags"]) {

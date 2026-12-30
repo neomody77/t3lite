@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -566,6 +567,12 @@ func New(ctx context.Context, c Config) (*Server, error) {
 		return nil, err
 	}
 	go func() {
+		const (
+			pruneRetain     = 4096
+			pruneBatch      = 200
+			pruneMaxBatches = 5
+			pruneTickBudget = 500 * time.Millisecond
+		)
 		ticker := time.NewTicker(30 * time.Second)
 		defer ticker.Stop()
 		for {
@@ -573,7 +580,22 @@ func New(ctx context.Context, c Config) (*Server, error) {
 			case <-s.ctx.Done():
 				return
 			case <-ticker.C:
-				_, _ = s.Store.PruneEvents(s.ctx, 4096, 200)
+				start := time.Now()
+				for range pruneMaxBatches {
+					if s.ctx.Err() != nil || time.Since(start) >= pruneTickBudget {
+						break
+					}
+					deleted, err := s.Store.PruneEvents(s.ctx, pruneRetain, pruneBatch)
+					if err != nil {
+						if s.ctx.Err() == nil {
+							log.Printf("host: prune events failed: %v", err)
+						}
+						break
+					}
+					if deleted < pruneBatch {
+						break
+					}
+				}
 			}
 		}
 	}()

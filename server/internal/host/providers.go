@@ -76,7 +76,7 @@ func (s *Server) nativeProject(ctx context.Context, id string) (provider.NativeP
 			return errors.New("project was deleted")
 		}
 		result = provider.NativeProject{ID: id, Path: orchestration.Text(p["workspaceRoot"]), Title: orchestration.Text(p["title"]), Worktrees: []string{}}
-		threads, err := tx.List("thread")
+		threads, err := tx.ListThreadHeaders()
 		if err != nil {
 			return err
 		}

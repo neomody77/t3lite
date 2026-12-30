@@ -203,7 +203,14 @@ func putNativeChild(tx *store.Tx, p, child Object) error {
 		item["subagentId"] = id
 	}
 	delete(item, "canStop")
-	copyFields(item, child, "origin", "driver", "providerInstanceId", "childThreadId", "prompt", "title", "status", "progress", "result", "startedAt", "completedAt", "updatedAt", "canStop", "background", "activitySteps")
+	copyFields(item, child, "origin", "driver", "providerInstanceId", "childThreadId", "prompt", "title", "status", "progress", "result", "startedAt", "completedAt", "updatedAt", "canStop", "background")
+	// Keep activitySteps on the card for initial creation and terminal snapshots/exports;
+	// omit it on intermediate progress ticks where subagent.updated already carries it.
+	if fresh || child["completedAt"] != nil {
+		copyFields(item, child, "activitySteps")
+	} else {
+		delete(item, "activitySteps")
+	}
 	// Nullable fields are required even before the provider supplies a value.
 	item["childThreadId"], item["result"] = nil, child["result"]
 	return putItem(tx, p, item)
