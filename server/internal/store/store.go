@@ -8,8 +8,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -34,6 +36,7 @@ type Store struct {
 	nextRev       uint64
 	closed        bool
 	draining      bool
+	corruptErr    error
 	handoffResume chan struct{}
 	registering   map[string]bool
 }
@@ -90,7 +93,49 @@ func Open(baseDir string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	dbSize := fileSizeOrZero(file)
+	walSize := fileSizeOrZero(file + "-wal")
+	log.Printf("store: opened %s (db=%d bytes, wal=%d bytes)", file, dbSize, walSize)
 	return &Store{db: db, listeners: make(map[chan struct{}]string), threadRev: make(map[string]uint64), nextRev: 1}, nil
+}
+
+func fileSizeOrZero(path string) int64 {
+	info, err := os.Stat(path)
+	if err != nil {
+		return 0
+	}
+	return info.Size()
+}
+
+// IsSQLiteCorrupt reports whether err indicates SQLite database corruption.
+func IsSQLiteCorrupt(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "sqlite_corrupt") ||
+		strings.Contains(msg, "database disk image is malformed")
+}
+
+// RecordCorruption latches the first SQLite corruption error observed on this store.
+func (s *Store) RecordCorruption(err error) bool {
+	if !IsSQLiteCorrupt(err) {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.corruptErr == nil {
+		s.corruptErr = err
+		log.Printf("store: latched corruption error: %v", err)
+	}
+	return true
+}
+
+// CorruptError returns the latched SQLite corruption error, if any.
+func (s *Store) CorruptError() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.corruptErr
 }
 
 func (s *Store) Close() error {
@@ -154,18 +199,15 @@ func (t *Tx) Get(kind, id string) (Object, error) {
 }
 
 // ThreadBytes avoids materializing a full SQLite TEXT string before decoding
-// multi-megabyte thread JSON outside the read transaction.
+// multi-megabyte thread JSON outside the read transaction. For split threads it
+// assembles JSON bytes directly from row payloads without decode+re-marshal.
 func (t *Tx) ThreadBytes(id string) ([]byte, error) {
-	split, _, _, err := t.isThreadSplit(id)
+	split, hasItems, hasVisible, err := t.isThreadSplit(id)
 	if err != nil {
 		return nil, err
 	}
 	if split {
-		v, err := t.Get("thread", id)
-		if err != nil {
-			return nil, err
-		}
-		return json.Marshal(v)
+		return t.assembleThreadSplitBytes(id, hasItems, hasVisible)
 	}
 	var raw []byte
 	err = t.tx.QueryRow("SELECT CAST(body AS BLOB) FROM records WHERE kind='thread' AND id=?", id).Scan(&raw)
@@ -177,16 +219,16 @@ func (t *Tx) ThreadBytes(id string) ([]byte, error) {
 
 func (t *Tx) GetRaw(kind, id string) (string, error) {
 	if kind == "thread" {
-		split, _, _, err := t.isThreadSplit(id)
+		split, hasItems, hasVisible, err := t.isThreadSplit(id)
 		if err != nil {
 			return "", err
 		}
 		if split {
-			v, err := t.Get("thread", id)
+			b, err := t.assembleThreadSplitBytes(id, hasItems, hasVisible)
 			if err != nil {
 				return "", err
 			}
-			return encode(v)
+			return string(b), nil
 		}
 	}
 	var raw string
@@ -663,7 +705,10 @@ func (s *Store) TryDrain(ctx context.Context) (func(), error) {
 			AND r.value->>'activeAttemptId' IS NULL
 			AND r.value->>'startedAt' IS NULL AND r.value->>'completedAt' IS NULL AS held
 		FROM records, json_each(body, '$.runs') AS r
-		WHERE kind = 'thread' AND (r.type <> 'object' OR
+		WHERE kind = 'thread'
+			AND json_type(body, '$.runs') = 'array'
+			AND json_array_length(body, '$.runs') > 0
+			AND (r.type <> 'object' OR
 			coalesce(r.value->>'status', '') NOT IN ('completed','failed','interrupted','cancelled','rolled_back'))
 	), effects AS (SELECT * FROM outbox WHERE status <> 'completed')
 	SELECT EXISTS (
@@ -675,11 +720,11 @@ func (s *Store) TryDrain(ctx context.Context) (func(), error) {
 		NOT json_valid(body) OR json_type(body) IS NOT 'object' OR
 		json_type(body, '$.runs') <> 'array' OR json_type(body, '$.attempts') <> 'array' OR
 		json_type(body, '$.runtimeRequests') <> 'array' OR
-		EXISTS (SELECT 1 FROM json_each(body, '$.attempts') AS a
+		(json_array_length(body, '$.attempts') > 0 AND EXISTS (SELECT 1 FROM json_each(body, '$.attempts') AS a
 			WHERE a.type <> 'object' OR coalesce(a.value->>'status', '') NOT IN
-				('completed','interrupted','failed','cancelled','superseded')) OR
-		EXISTS (SELECT 1 FROM json_each(body, '$.runtimeRequests') AS q
-			WHERE q.type <> 'object' OR coalesce(q.value->>'status', '') NOT IN ('resolved','expired','cancelled'))
+				('completed','interrupted','failed','cancelled','superseded'))) OR
+		(json_array_length(body, '$.runtimeRequests') > 0 AND EXISTS (SELECT 1 FROM json_each(body, '$.runtimeRequests') AS q
+			WHERE q.type <> 'object' OR coalesce(q.value->>'status', '') NOT IN ('resolved','expired','cancelled')))
 	))`).Scan(&busy)
 	if err != nil {
 		return nil, err

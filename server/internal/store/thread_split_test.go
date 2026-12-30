@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -265,5 +267,214 @@ func TestThreadSplitLegacyMigration(t *testing.T) {
 	_ = json.Unmarshal(raw, &want)
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("migrated round-trip mismatch")
+	}
+}
+
+func TestThreadSplitWriteAmplification2000Items(t *testing.T) {
+	dir := t.TempDir()
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer s.Close()
+
+	ctx := context.Background()
+	const n = 2000
+	items := make([]any, n)
+	visible := make([]any, n)
+	for i := range n {
+		item := Object{
+			"id":   fmt.Sprintf("item-%04d", i),
+			"type": "assistant_message",
+			"text": fmt.Sprintf("body-%04d", i),
+		}
+		items[i] = item
+		visible[i] = Object{
+			"position":       i,
+			"visibility":     "local",
+			"sourceThreadId": "t2k",
+			"sourceItemId":   item["id"],
+			"item":           item,
+		}
+	}
+
+	proj := Object{
+		"thread":           Object{"id": "t2k", "title": "2k"},
+		"runs":             []any{},
+		"attempts":         []any{},
+		"runtimeRequests":  []any{},
+		"turnItems":        items,
+		"visibleTurnItems": visible,
+	}
+	if _, err := s.Update(ctx, "", nil, func(tx *Tx) (any, error) {
+		return nil, tx.Put("thread", "t2k", proj)
+	}); err != nil {
+		t.Fatalf("initial Put: %v", err)
+	}
+
+	// Track SQLite UPDATE operations per table.
+	for _, stmt := range []string{
+		`CREATE TABLE write_audit(tbl TEXT NOT NULL, row_key TEXT NOT NULL)`,
+		`CREATE TRIGGER trg_turn_items_upd AFTER UPDATE ON thread_turn_items BEGIN INSERT INTO write_audit VALUES('turn_items', NEW.item_id); END`,
+		`CREATE TRIGGER trg_vis_items_upd AFTER UPDATE ON thread_visible_items BEGIN INSERT INTO write_audit VALUES('visible_items', CAST(NEW.position AS TEXT)); END`,
+		`CREATE TRIGGER trg_records_upd AFTER UPDATE ON records WHEN NEW.kind='thread' BEGIN INSERT INTO write_audit VALUES('records', NEW.id); END`,
+	} {
+		if _, err := s.db.Exec(stmt); err != nil {
+			t.Fatalf("setup trigger: %v", err)
+		}
+	}
+
+	resetAudit := func() {
+		t.Helper()
+		if _, err := s.db.Exec(`DELETE FROM write_audit`); err != nil {
+			t.Fatalf("reset audit: %v", err)
+		}
+	}
+	auditCounts := func() map[string]int {
+		t.Helper()
+		rows, err := s.db.Query(`SELECT tbl, COUNT(*) FROM write_audit GROUP BY tbl`)
+		if err != nil {
+			t.Fatalf("query audit: %v", err)
+		}
+		defer rows.Close()
+		out := map[string]int{}
+		for rows.Next() {
+			var tbl string
+			var cnt int
+			if err := rows.Scan(&tbl, &cnt); err != nil {
+				t.Fatalf("scan audit: %v", err)
+			}
+			out[tbl] = cnt
+		}
+		return out
+	}
+
+	// 1. Update 1 item via Put: only that 1 turn_item row + skeleton should update.
+	changedItem := Object{
+		"id":   "item-0999",
+		"type": "assistant_message",
+		"text": "updated-via-put",
+	}
+	items[999] = changedItem
+	visible[999] = Object{
+		"position":       999,
+		"visibility":     "local",
+		"sourceThreadId": "t2k",
+		"sourceItemId":   "item-0999",
+		"item":           changedItem,
+	}
+	if _, err := s.Update(ctx, "", nil, func(tx *Tx) (any, error) {
+		return nil, tx.Put("thread", "t2k", proj)
+	}); err != nil {
+		t.Fatalf("Put 1 changed item: %v", err)
+	}
+	counts := auditCounts()
+	if counts["turn_items"] != 1 || counts["records"] != 1 || counts["visible_items"] != 0 {
+		t.Fatalf("unexpected write amplification on Put: %+v (want turn_items=1, records=1, visible_items=0)", counts)
+	}
+
+	// 2. Targeted PutThreadItem on 1 item: zero skeleton and zero visible rewrites.
+	resetAudit()
+	if _, err := s.Update(ctx, "", nil, func(tx *Tx) (any, error) {
+		return nil, tx.PutThreadItem("t2k", Object{
+			"id":   "item-0500",
+			"type": "assistant_message",
+			"text": "updated-via-helper",
+		}, 500)
+	}); err != nil {
+		t.Fatalf("PutThreadItem: %v", err)
+	}
+	counts = auditCounts()
+	if counts["turn_items"] != 1 || counts["records"] != 0 || counts["visible_items"] != 0 {
+		t.Fatalf("unexpected writes on PutThreadItem: %+v (want turn_items=1, records=0, visible_items=0)", counts)
+	}
+
+	// 3. No-op PutThreadItem with identical content: zero updates.
+	resetAudit()
+	if _, err := s.Update(ctx, "", nil, func(tx *Tx) (any, error) {
+		return nil, tx.PutThreadItem("t2k", Object{
+			"id":   "item-0500",
+			"type": "assistant_message",
+			"text": "updated-via-helper",
+		}, 500)
+	}); err != nil {
+		t.Fatalf("no-op PutThreadItem: %v", err)
+	}
+	if counts = auditCounts(); len(counts) != 0 {
+		t.Fatalf("expected zero updates on no-op PutThreadItem, got %+v", counts)
+	}
+
+	// 4. Targeted PutVisibleItem with non-matching payload: only that visible row updates.
+	resetAudit()
+	if _, err := s.Update(ctx, "", nil, func(tx *Tx) (any, error) {
+		return nil, tx.PutVisibleItem("t2k", 10, Object{
+			"position":       10,
+			"visibility":     "local",
+			"sourceThreadId": "t2k",
+			"sourceItemId":   "item-0010",
+			"item":           Object{"id": "item-0010", "type": "assistant_message", "text": "redacted"},
+		})
+	}); err != nil {
+		t.Fatalf("PutVisibleItem: %v", err)
+	}
+	counts = auditCounts()
+	if counts["visible_items"] != 1 || counts["turn_items"] != 0 || counts["records"] != 0 {
+		t.Fatalf("unexpected writes on PutVisibleItem: %+v (want visible_items=1, turn_items=0, records=0)", counts)
+	}
+
+	// 5. Verify direct JSON assembly via ThreadBytes and GetRaw matches Get.
+	var got Object
+	var gotBytes []byte
+	var gotRaw string
+	if err := s.View(ctx, func(tx *Tx) error {
+		var e error
+		if got, e = tx.Get("thread", "t2k"); e != nil {
+			return e
+		}
+		if gotBytes, e = tx.ThreadBytes("t2k"); e != nil {
+			return e
+		}
+		if gotRaw, e = tx.GetRaw("thread", "t2k"); e != nil {
+			return e
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("View: %v", err)
+	}
+	var bytesObj, rawObj Object
+	if err := json.Unmarshal(gotBytes, &bytesObj); err != nil {
+		t.Fatalf("unmarshal ThreadBytes: %v", err)
+	}
+	if err := json.Unmarshal([]byte(gotRaw), &rawObj); err != nil {
+		t.Fatalf("unmarshal GetRaw: %v", err)
+	}
+	if !reflect.DeepEqual(bytesObj, got) || !reflect.DeepEqual(rawObj, got) {
+		t.Fatalf("assembled JSON mismatch vs Get")
+	}
+}
+
+func TestStoreCorruptionLatch(t *testing.T) {
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer s.Close()
+
+	if s.CorruptError() != nil {
+		t.Fatalf("expected nil initial CorruptError")
+	}
+	if s.RecordCorruption(errors.New("ordinary error")) {
+		t.Fatalf("ordinary error should not latch corruption")
+	}
+	first := errors.New("SQLITE_CORRUPT: database disk image is malformed")
+	if !s.RecordCorruption(first) {
+		t.Fatalf("expected corruption error to latch")
+	}
+	second := errors.New("SQLITE_CORRUPT: second")
+	if !s.RecordCorruption(second) {
+		t.Fatalf("expected second corruption error to report true")
+	}
+	if s.CorruptError() != first {
+		t.Fatalf("expected first error to stay latched, got %v", s.CorruptError())
 	}
 }

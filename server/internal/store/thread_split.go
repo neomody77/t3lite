@@ -9,6 +9,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
+	"strconv"
+	"strings"
 )
 
 const splitSchemaSQL = `
@@ -201,7 +204,12 @@ func (t *Tx) putThreadSplit(id string, value any) (int, bool, error) {
 	}
 
 	// Build digest index of turnItems for both incremental upsert and visible ref dedup.
-	itemBytesByID := make(map[string][]byte, len(items))
+	var itemBytesByID map[string][]byte
+	var itemPtrByID map[string]uintptr
+	if hasVisible {
+		itemBytesByID = make(map[string][]byte, len(items))
+		itemPtrByID = make(map[string]uintptr, len(items))
+	}
 	if hasItems {
 		existing := make(map[string]splitItemMeta, len(items))
 		rows, qErr := t.tx.Query("SELECT item_id, ord, digest FROM thread_turn_items WHERE thread_id=?", id)
@@ -237,7 +245,10 @@ func (t *Tx) putThreadSplit(id string, value any) (int, bool, error) {
 			if mErr != nil {
 				return 0, false, mErr
 			}
-			itemBytesByID[itemID] = b
+			if hasVisible {
+				itemBytesByID[itemID] = b
+				itemPtrByID[itemID] = reflect.ValueOf(m).Pointer()
+			}
 			digest := sha256Hex(b)
 			if prev, found := existing[itemID]; found {
 				delete(existing, itemID)
@@ -326,7 +337,15 @@ func (t *Tx) putThreadSplit(id string, value any) (int, bool, error) {
 					sourceItemID = siID
 					if hasItems && vis == "local" && stID == id {
 						if refBytes, found := itemBytesByID[siID]; found {
-							if candBytes, cErr := json.Marshal(itemVal); cErr == nil && bytes.Equal(refBytes, candBytes) {
+							samePtr := false
+							if candObj, ok := asObjectMap(itemVal); ok && candObj != nil {
+								samePtr = reflect.ValueOf(candObj).Pointer() == itemPtrByID[siID]
+							}
+							if samePtr {
+								isRef = 1
+								itemJSON = nil
+								digestInput = []byte(fmt.Sprintf("ref:%d:%s:%s:%s", pos, vis, stID, siID))
+							} else if candBytes, cErr := json.Marshal(itemVal); cErr == nil && bytes.Equal(refBytes, candBytes) {
 								isRef = 1
 								itemJSON = nil
 								digestInput = []byte(fmt.Sprintf("ref:%d:%s:%s:%s", pos, vis, stID, siID))
@@ -511,6 +530,296 @@ func (t *Tx) attachThreadSplit(id string, obj Object) error {
 		obj["visibleTurnItems"] = visible
 	}
 
+	return nil
+}
+
+// PutThreadItem inserts or updates a single turn item row in a split thread
+// without scanning or rewriting the other items.
+func (t *Tx) PutThreadItem(threadID string, item map[string]any, ord int) error {
+	itemID, ok := item["id"].(string)
+	if !ok || itemID == "" {
+		return fmt.Errorf("thread item missing non-empty id")
+	}
+	split, _, _, err := t.isThreadSplit(threadID)
+	if err != nil {
+		return err
+	}
+	if !split {
+		return fmt.Errorf("thread %s is not split", threadID)
+	}
+	b, err := json.Marshal(item)
+	if err != nil {
+		return err
+	}
+	digest := sha256Hex(b)
+
+	var prevOrd int
+	var prevDigest string
+	qErr := t.tx.QueryRow(
+		"SELECT ord, digest FROM thread_turn_items WHERE thread_id=? AND item_id=?",
+		threadID, itemID,
+	).Scan(&prevOrd, &prevDigest)
+	isNew := errors.Is(qErr, sql.ErrNoRows)
+	if qErr != nil && !isNew {
+		return qErr
+	}
+	if !isNew && prevOrd == ord && prevDigest == digest {
+		return nil
+	}
+	if _, err = t.tx.Exec(`
+		INSERT INTO thread_turn_items(thread_id,item_id,ord,digest,body)
+		VALUES(?,?,?,?,?)
+		ON CONFLICT(thread_id,item_id) DO UPDATE SET
+			ord=excluded.ord,
+			digest=excluded.digest,
+			body=excluded.body
+	`, threadID, itemID, ord, digest, string(b)); err != nil {
+		return err
+	}
+	if isNew {
+		if _, err = t.tx.Exec(
+			"UPDATE thread_split_meta SET has_turn_items=1, item_count=item_count+1 WHERE thread_id=?",
+			threadID,
+		); err != nil {
+			return err
+		}
+	}
+	t.changed = true
+	t.touchThreadRevision(threadID)
+	return nil
+}
+
+// PutVisibleItem inserts or updates a single visible timeline row in a split
+// thread without scanning or rewriting the other rows.
+func (t *Tx) PutVisibleItem(threadID string, position int, row map[string]any) error {
+	split, hasItems, _, err := t.isThreadSplit(threadID)
+	if err != nil {
+		return err
+	}
+	if !split {
+		return fmt.Errorf("thread %s is not split", threadID)
+	}
+
+	isRef := 0
+	visibility := ""
+	sourceThreadID := ""
+	sourceItemID := ""
+	var itemJSON any
+	var digestInput []byte
+
+	if p, vis, stID, siID, itemVal, stdOK := isStandardVisibleRefRow(row); stdOK && p == position {
+		visibility = vis
+		sourceThreadID = stID
+		sourceItemID = siID
+		if hasItems == 1 && vis == "local" && stID == threadID {
+			var refBody string
+			qErr := t.tx.QueryRow(
+				"SELECT body FROM thread_turn_items WHERE thread_id=? AND item_id=?",
+				threadID, siID,
+			).Scan(&refBody)
+			if qErr == nil {
+				if candBytes, cErr := json.Marshal(itemVal); cErr == nil && bytes.Equal([]byte(refBody), candBytes) {
+					isRef = 1
+					itemJSON = nil
+					digestInput = []byte(fmt.Sprintf("ref:%d:%s:%s:%s", position, vis, stID, siID))
+				}
+			} else if !errors.Is(qErr, sql.ErrNoRows) {
+				return qErr
+			}
+		}
+	}
+
+	if isRef == 0 {
+		b, mErr := json.Marshal(row)
+		if mErr != nil {
+			return mErr
+		}
+		itemJSON = string(b)
+		digestInput = b
+	}
+
+	digest := sha256Hex(digestInput)
+	var prevDigest string
+	qErr := t.tx.QueryRow(
+		"SELECT digest FROM thread_visible_items WHERE thread_id=? AND position=?",
+		threadID, position,
+	).Scan(&prevDigest)
+	isNew := errors.Is(qErr, sql.ErrNoRows)
+	if qErr != nil && !isNew {
+		return qErr
+	}
+	if !isNew && prevDigest == digest {
+		return nil
+	}
+	if _, err = t.tx.Exec(`
+		INSERT INTO thread_visible_items(thread_id,position,is_ref,visibility,source_thread_id,source_item_id,digest,item_json)
+		VALUES(?,?,?,?,?,?,?,?)
+		ON CONFLICT(thread_id,position) DO UPDATE SET
+			is_ref=excluded.is_ref,
+			visibility=excluded.visibility,
+			source_thread_id=excluded.source_thread_id,
+			source_item_id=excluded.source_item_id,
+			digest=excluded.digest,
+			item_json=excluded.item_json
+	`, threadID, position, isRef, visibility, sourceThreadID, sourceItemID, digest, itemJSON); err != nil {
+		return err
+	}
+	if isNew {
+		if _, err = t.tx.Exec(
+			"UPDATE thread_split_meta SET has_visible_items=1, visible_count=visible_count+1 WHERE thread_id=?",
+			threadID,
+		); err != nil {
+			return err
+		}
+	}
+	t.changed = true
+	t.touchThreadRevision(threadID)
+	return nil
+}
+
+// assembleThreadSplitBytes builds the full thread projection JSON directly from
+// raw SQLite row JSON strings without decoding each row into map[string]any.
+func (t *Tx) assembleThreadSplitBytes(id string, hasItems, hasVisible int) ([]byte, error) {
+	var skel []byte
+	err := t.tx.QueryRow("SELECT CAST(body AS BLOB) FROM records WHERE kind='thread' AND id=?", id).Scan(&skel)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	trimmed := bytes.TrimSpace(skel)
+	if len(trimmed) < 2 || trimmed[0] != '{' || trimmed[len(trimmed)-1] != '}' {
+		v, err := t.Get("thread", id)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(v)
+	}
+
+	var buf bytes.Buffer
+	buf.Grow(len(trimmed) + 64)
+	buf.Write(trimmed[:len(trimmed)-1])
+	needComma := len(bytes.TrimSpace(trimmed[1:len(trimmed)-1])) > 0
+
+	var itemRawByID map[string]string
+	if hasItems == 1 {
+		rows, qErr := t.tx.Query(
+			"SELECT item_id, body FROM thread_turn_items WHERE thread_id=? ORDER BY ord",
+			id,
+		)
+		if qErr != nil {
+			return nil, qErr
+		}
+		if hasVisible == 1 {
+			itemRawByID = make(map[string]string)
+		}
+		if needComma {
+			buf.WriteByte(',')
+		}
+		buf.WriteString(`"turnItems":[`)
+		first := true
+		for rows.Next() {
+			var itemID, raw string
+			if err = rows.Scan(&itemID, &raw); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			if !first {
+				buf.WriteByte(',')
+			}
+			first = false
+			buf.WriteString(raw)
+			if itemRawByID != nil {
+				itemRawByID[itemID] = raw
+			}
+		}
+		if err = rows.Err(); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		rows.Close()
+		buf.WriteByte(']')
+		needComma = true
+	}
+
+	if hasVisible == 1 {
+		rows, qErr := t.tx.Query(
+			"SELECT position, is_ref, visibility, source_thread_id, source_item_id, item_json FROM thread_visible_items WHERE thread_id=? ORDER BY position",
+			id,
+		)
+		if qErr != nil {
+			return nil, qErr
+		}
+		if needComma {
+			buf.WriteByte(',')
+		}
+		buf.WriteString(`"visibleTurnItems":[`)
+		first := true
+		for rows.Next() {
+			var pos, isRef int
+			var vis, stID, siID string
+			var itemJSON sql.NullString
+			if err = rows.Scan(&pos, &isRef, &vis, &stID, &siID, &itemJSON); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			if !first {
+				buf.WriteByte(',')
+			}
+			first = false
+			if isRef == 1 {
+				refRaw, found := itemRawByID[siID]
+				if !found {
+					rows.Close()
+					return nil, fmt.Errorf("thread %s visible item %d references missing turn item %s", id, pos, siID)
+				}
+				buf.WriteString(`{"position":`)
+				buf.WriteString(strconv.Itoa(pos))
+				buf.WriteString(`,"visibility":`)
+				if err = writeJSONString(&buf, vis); err != nil {
+					rows.Close()
+					return nil, err
+				}
+				buf.WriteString(`,"sourceThreadId":`)
+				if err = writeJSONString(&buf, stID); err != nil {
+					rows.Close()
+					return nil, err
+				}
+				buf.WriteString(`,"sourceItemId":`)
+				if err = writeJSONString(&buf, siID); err != nil {
+					rows.Close()
+					return nil, err
+				}
+				buf.WriteString(`,"item":`)
+				buf.WriteString(refRaw)
+				buf.WriteByte('}')
+				continue
+			}
+			if !itemJSON.Valid {
+				rows.Close()
+				return nil, fmt.Errorf("thread %s visible item %d has NULL non-ref payload", id, pos)
+			}
+			buf.WriteString(strings.TrimSpace(itemJSON.String))
+		}
+		if err = rows.Err(); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		rows.Close()
+		buf.WriteByte(']')
+	}
+
+	buf.WriteByte('}')
+	return buf.Bytes(), nil
+}
+
+func writeJSONString(buf *bytes.Buffer, s string) error {
+	b, err := json.Marshal(s)
+	if err != nil {
+		return err
+	}
+	buf.Write(b)
 	return nil
 }
 

@@ -24,7 +24,20 @@ func (t *Tx) SearchTimeline(ctx context.Context, id string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !split || hasVisible != 1 {
+	if !split {
+		var raw sql.NullString
+		if err = t.tx.QueryRowContext(ctx,
+			`SELECT json_extract(body, '$.visibleTurnItems') FROM records WHERE kind='thread' AND id=?`,
+			id,
+		).Scan(&raw); err != nil {
+			return nil, err
+		}
+		if !raw.Valid || raw.String == "" || raw.String == "null" {
+			return nil, nil
+		}
+		return []byte(raw.String), nil
+	}
+	if hasVisible != 1 {
 		return nil, nil
 	}
 	visible := make([]any, 0)
@@ -84,19 +97,21 @@ func (t *Tx) SearchCandidates(ctx context.Context, limit int, visit func(Object,
 	rows, err := t.tx.QueryContext(ctx, `
  WITH recent AS (
    SELECT r.rowid AS rid, json_extract(p.body,'$.title') AS projectTitle,
-          json_extract(r.body,'$.thread.updatedAt') AS updated
+          COALESCE(json_extract(s.body,'$.shell.updatedAt'), json_extract(r.body,'$.thread.updatedAt')) AS updated
    FROM records r NOT INDEXED
+   LEFT JOIN records s ON s.kind='thread_shell' AND s.id=r.id
    CROSS JOIN records p ON p.kind='project' AND p.id=json_extract(r.body,'$.thread.projectId')
    WHERE r.kind='thread' AND json_extract(p.body,'$.deletedAt') IS NULL
      AND json_extract(r.body,'$.thread.deletedAt') IS NULL
      AND json_extract(r.body,'$.thread.archivedAt') IS NULL
      AND json_extract(r.body,'$.thread.lineage.relationshipToParent') IS NOT 'subagent'
      AND json_extract(r.body,'$.thread.lineage.sideChat') IS NOT 1
-   ORDER BY r.rowid DESC LIMIT ?
+   ORDER BY updated DESC, r.rowid DESC LIMIT ?
  )
- SELECT (SELECT json_extract(body,'$.thread') FROM records WHERE rowid=eligible.rid),
+ SELECT (SELECT json_extract(body,'$.thread') FROM records WHERE rowid=recent.rid),
         coalesce(projectTitle,'')
- FROM (SELECT rid,projectTitle FROM recent ORDER BY updated DESC,rid DESC LIMIT ?) AS eligible`, limit, limit)
+ FROM recent
+ ORDER BY updated DESC, rid DESC`, limit)
 	if err != nil {
 		return err
 	}
