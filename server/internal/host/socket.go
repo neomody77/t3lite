@@ -424,7 +424,8 @@ func (c *socket) handle(ctx context.Context, state *requestState, id any, method
 			if err := c.server.Auth.CheckSession(c.session, c.server.requiredScopes(method, p)...); err != nil {
 				return err
 			}
-			if err := c.write(Object{"_tag": "Chunk", "requestId": id, "values": values}); err != nil {
+			highPriority := method == "orchestrationV2.subscribeShell" || method == "subscribeServerConfig"
+			if err := c.writeFrame(Object{"_tag": "Chunk", "requestId": id, "values": values}, highPriority); err != nil {
 				return err
 			}
 			select {
