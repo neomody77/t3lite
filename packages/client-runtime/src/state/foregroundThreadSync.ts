@@ -158,7 +158,7 @@ export function createForegroundThreadSyncAtom<E>(input: {
       envRows.set(envId, rows);
       if (!seededEnvs.has(envId) && rows.length > 0) {
         seededEnvs.add(envId);
-        const settled = rows.filter((row) => !row.active).toSorted(compareDigestDesc);
+        const settled = rows.filter((row) => !row.active).sort(compareDigestDesc);
         for (let i = initialWarmCount; i < settled.length; i++) {
           const row = settled[i]!;
           syncedUpdatedAt.set(
