@@ -4,8 +4,10 @@ package supervisor
 
 import (
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -226,5 +228,52 @@ func TestStorageCompatibility(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func captureStderr(t *testing.T, fn func()) string {
+	t.Helper()
+	oldStderr := os.Stderr
+	r, w, err := os.Pipe()
+	stateOK(t, err)
+	os.Stderr = w
+	defer func() {
+		os.Stderr = oldStderr
+	}()
+	fn()
+	stateOK(t, w.Close())
+	out, err := io.ReadAll(r)
+	stateOK(t, err)
+	stateOK(t, r.Close())
+	return string(out)
+}
+
+// Guard #4: when state.json pins an active binary that differs from initial,
+// OpenState must preserve the pinned worker and emit a warning naming both.
+func TestOpenStateWarnsOnPinnedBinaryMismatch(t *testing.T) {
+	base, s, next := stateFixture(t)
+	pinned := s.Active()
+
+	var reopened *State
+	var err error
+	warn := captureStderr(t, func() {
+		reopened, err = OpenState(base, next)
+	})
+	stateOK(t, err)
+	if reopened.Active() != pinned {
+		t.Fatalf("expected pinned binary %v to remain active, got %v", pinned, reopened.Active())
+	}
+	for _, want := range []string{"warning", pinned.Path, pinned.SHA256, next.Path, next.SHA256} {
+		if !strings.Contains(warn, want) {
+			t.Fatalf("expected stderr warning to contain %q, got %q", want, warn)
+		}
+	}
+
+	quiet := captureStderr(t, func() {
+		reopened, err = OpenState(base, pinned)
+	})
+	stateOK(t, err)
+	if quiet != "" {
+		t.Fatalf("expected no warning when binary matches, got %q", quiet)
 	}
 }

@@ -112,7 +112,7 @@ func (s *Service) GuestPublicHost(ctx context.Context) (string, error) {
 func (s *Service) LookupGuestShare(ctx context.Context, id string) (*auth.GuestShare, error) {
 	var out *auth.GuestShare
 	err := s.cfg.Engine.Store.View(ctx, func(tx *store.Tx) error {
-		ps, e := tx.List("thread")
+		ps, e := tx.ListThreadHeaders()
 		if e != nil {
 			return e
 		}

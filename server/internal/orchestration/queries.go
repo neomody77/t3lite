@@ -20,15 +20,19 @@ func (e *Engine) Family(ctx context.Context, id string) (Object, error) {
 		if root == "" {
 			root = id
 		}
-		all, err := tx.List("thread")
+		all, err := tx.ListThreadHeaders()
 		if err != nil {
 			return err
 		}
 		threads := []Object{}
-		for _, p := range all {
-			t := Obj(p["thread"])
+		for _, header := range all {
+			t := Obj(header["thread"])
 			if t["deletedAt"] == nil && (Text(t["id"]) == root || Text(Obj(t["lineage"])["rootThreadId"]) == root) {
-				threads = append(threads, ShellThread(p))
+				full, err := tx.Get("thread", Text(t["id"]))
+				if err != nil {
+					return err
+				}
+				threads = append(threads, ShellThread(full))
 			}
 		}
 		result = Object{"snapshotSequence": tx.Sequence(), "threads": threads}
@@ -39,7 +43,7 @@ func (e *Engine) Family(ctx context.Context, id string) (Object, error) {
 func (e *Engine) WorktreeThreads(ctx context.Context, path string) (Object, error) {
 	var ids = []string{}
 	err := e.Store.View(ctx, func(tx *store.Tx) error {
-		all, err := tx.List("thread")
+		all, err := tx.ListThreadHeaders()
 		if err != nil {
 			return err
 		}
@@ -57,7 +61,7 @@ func parseTime(v any) time.Time { t, _ := time.Parse(time.RFC3339Nano, Text(v));
 func (e *Engine) OlderSettled(ctx context.Context, input Object) (Object, error) {
 	var result Object
 	err := e.Store.View(ctx, func(tx *store.Tx) error {
-		all, err := tx.List("thread")
+		all, err := tx.ListThreadHeaders()
 		if err != nil {
 			return err
 		}
@@ -70,10 +74,10 @@ func (e *Engine) OlderSettled(ctx context.Context, input Object) (Object, error)
 		for _, v := range Arr(input["projectIds"]) {
 			ids[Text(v)] = true
 		}
-		threads := []Object{}
+		matched := []Object{}
 		counts := map[string]int{}
-		for _, p := range all {
-			t := Obj(p["thread"])
+		for _, header := range all {
+			t := Obj(header["thread"])
 			if t["deletedAt"] != nil || t["archivedAt"] != nil || t["settledOverride"] != "settled" || t["settledAt"] == nil {
 				continue
 			}
@@ -85,12 +89,12 @@ func (e *Engine) OlderSettled(ctx context.Context, input Object) (Object, error)
 				continue
 			}
 			counts[Text(t["projectId"])]++
-			threads = append(threads, ShellThread(p))
+			matched = append(matched, t)
 		}
-		sort.Slice(threads, func(i, j int) bool {
-			a, b := parseTime(threads[i]["settledAt"]), parseTime(threads[j]["settledAt"])
+		sort.Slice(matched, func(i, j int) bool {
+			a, b := parseTime(matched[i]["settledAt"]), parseTime(matched[j]["settledAt"])
 			if a.Equal(b) {
-				return Text(threads[i]["id"]) < Text(threads[j]["id"])
+				return Text(matched[i]["id"]) < Text(matched[j]["id"])
 			}
 			return a.After(b)
 		})
@@ -105,8 +109,16 @@ func (e *Engine) OlderSettled(ctx context.Context, input Object) (Object, error)
 			}
 			sort.Slice(cc, func(i, j int) bool { return Text(cc[i]["projectId"]) < Text(cc[j]["projectId"]) })
 		}
-		if len(threads) > limit {
-			threads = threads[:limit]
+		if len(matched) > limit {
+			matched = matched[:limit]
+		}
+		threads := make([]Object, 0, len(matched))
+		for _, t := range matched {
+			full, err := tx.Get("thread", Text(t["id"]))
+			if err != nil {
+				return err
+			}
+			threads = append(threads, ShellThread(full))
 		}
 		result = Object{"snapshotSequence": tx.Sequence(), "threads": threads, "counts": cc}
 		return nil

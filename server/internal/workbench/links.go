@@ -80,7 +80,7 @@ func (s *Service) linkedThreads(ctx context.Context, method string, input Object
 	}
 	matches := []match{}
 	err := s.cfg.Engine.Store.View(ctx, func(tx *store.Tx) error {
-		rows, err := tx.List("thread")
+		rows, err := tx.ListThreadHeaders()
 		if err != nil {
 			return err
 		}
