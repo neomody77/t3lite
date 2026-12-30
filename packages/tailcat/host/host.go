@@ -11,13 +11,17 @@ import (
 	"sync"
 	"time"
 
+	"github.com/t3tools/t3-tailcat/internal/directproxy"
 	internalhost "github.com/t3tools/t3-tailcat/internal/host"
+	"github.com/t3tools/t3-tailcat/internal/mssclamp"
 	"github.com/tailscale/tailcat"
 	"tailscale.com/ipn/ipnstate"
 	"tailscale.com/tailcfg"
 	"tailscale.com/types/key"
 	"tailscale.com/wgengine/filter"
 )
+
+func init() { directproxy.Install() }
 
 const DefaultServicePort = 3773
 
@@ -64,6 +68,9 @@ func newBackend(state *internalhost.State, cfg Config) transportBackend {
 	region := state.Region
 	if cfg.Region != nil {
 		region = cfg.Region
+	}
+	if region != nil {
+		directproxy.RegisterDERPNodes([]*tailcfg.DERPRegion{region})
 	}
 	return &tailcat.Server{
 		Key: state.Key, PresharedKey: state.PresharedKey, Region: region,
@@ -115,6 +122,7 @@ func start(ctx context.Context, cfg Config, create func(*internalhost.State, Con
 		}
 		return nil, errors.New("Tailcat listener could not start")
 	}
+	mssclamp.Install(s, mssclamp.SafeOverlayTCPMSS)
 	l := &Listener{listener: ln, backend: s, address: string(s.TailcatAddr()), port: cfg.ServicePort, closed: make(chan struct{})}
 	// The callback only uses closeResources, so cancellation before stop is
 	// assigned cannot race with reading the stop function in Close.

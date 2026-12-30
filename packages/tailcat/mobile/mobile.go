@@ -14,12 +14,17 @@ import (
 	"sync"
 	"time"
 
+	"github.com/t3tools/t3-tailcat/internal/directproxy"
 	"github.com/t3tools/t3-tailcat/internal/forward"
+	"github.com/t3tools/t3-tailcat/internal/mssclamp"
 	"github.com/tailscale/tailcat"
 	"tailscale.com/types/key"
 )
 
-func init() { log.SetOutput(io.Discard) }
+func init() {
+	log.SetOutput(io.Discard)
+	directproxy.Install()
+}
 
 var sessions = struct {
 	sync.Mutex
@@ -58,6 +63,7 @@ func Open(address string, remotePort int, identity string) (string, error) {
 	if err != nil || len(ci.Region) != 1 || ci.ServerPublic.IsZero() || ci.ServerDiscoPublic.IsZero() || ci.PresharedKey.IsZero() {
 		return "", errors.New("a complete current tailcat address with a preshared key is required")
 	}
+	directproxy.RegisterDERPNodes(ci.Region)
 	var k key.NodePrivate
 	if len(identity) != len("privkey:")+64 || k.UnmarshalText([]byte(identity)) != nil || k.IsZero() {
 		return "", errors.New("invalid client identity")
@@ -77,6 +83,7 @@ func Open(address string, remotePort int, identity string) (string, error) {
 		client.Close()
 		return "", failure
 	}
+	mssclamp.Install(client, mssclamp.SafeOverlayTCPMSS)
 	probe, err := client.DialTCPPort(probeCtx, uint16(remotePort))
 	probeCancel()
 	if err != nil {
