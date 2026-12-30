@@ -20,8 +20,13 @@ const stages = [
   "retry",
   "edit",
   "cancelled",
+  "recv_first",
+  "recv_done",
+  "recv_snapshot",
 ] as const;
 const modes = ["auto", "start", "queue", "steer", "restart"] as const;
+const roles = ["user", "assistant", "system"] as const;
+const sources = ["stream", "snapshot"] as const;
 const reasons = ["timeout", "transport", "interrupted", "denied", "refused", "unknown"] as const;
 
 export interface SendLogEntry {
@@ -35,6 +40,10 @@ export interface SendLogEntry {
   readonly attachmentCount?: number;
   readonly mode?: (typeof modes)[number];
   readonly sequence?: number;
+  readonly serverAt?: number;
+  readonly serverCreatedAt?: number;
+  readonly role?: (typeof roles)[number];
+  readonly source?: (typeof sources)[number];
   readonly connection?: SendConnection;
   readonly reason?: (typeof reasons)[number];
 }
@@ -67,6 +76,10 @@ function select(entry: SendLogEntry): SendLogEntry | undefined {
     commandId,
     mode,
     sequence,
+    serverAt,
+    serverCreatedAt,
+    role,
+    source,
     attachmentCount,
     reason,
   } = entry;
@@ -82,9 +95,13 @@ function select(entry: SendLogEntry): SendLogEntry | undefined {
     messageId,
     commandId,
     ...(mode && modes.includes(mode) ? { mode } : {}),
+    ...(role && roles.includes(role) ? { role } : {}),
+    ...(source && sources.includes(source) ? { source } : {}),
     ...(reason && reasons.includes(reason) ? { reason } : {}),
     ...(validCount(attachmentCount) ? { attachmentCount } : {}),
     ...(validCount(sequence) ? { sequence } : {}),
+    ...(validCount(serverAt) ? { serverAt } : {}),
+    ...(validCount(serverCreatedAt) ? { serverCreatedAt } : {}),
   };
 }
 
@@ -108,6 +125,38 @@ export function recordSendEvent(event: Omit<SendLogEntry, "v" | "at" | "connecti
   } catch {
     // Local diagnostics must not break delivery or alter the result of a send.
   }
+}
+
+const RECV_DEDUPE_LIMIT = 512;
+const seenRecvFirst = new Set<string>();
+const seenRecvDone = new Set<string>();
+
+function rememberKey(set: Set<string>, key: string): boolean {
+  if (set.has(key)) return false;
+  if (set.size >= RECV_DEDUPE_LIMIT) {
+    const oldest = set.values().next().value;
+    if (oldest !== undefined) set.delete(oldest);
+  }
+  set.add(key);
+  return true;
+}
+
+export function resetRecvLogDedupeForTest(): void {
+  seenRecvFirst.clear();
+  seenRecvDone.clear();
+}
+
+export function recordRecvEvent(
+  event: Omit<SendLogEntry, "v" | "at" | "connection" | "stage"> & {
+    readonly stage: "recv_first" | "recv_done" | "recv_snapshot";
+  },
+): void {
+  if (event.stage === "recv_first" || event.stage === "recv_done") {
+    const key = `${event.environmentId}\0${event.threadId}\0${event.messageId}`;
+    const set = event.stage === "recv_first" ? seenRecvFirst : seenRecvDone;
+    if (!rememberKey(set, key)) return;
+  }
+  recordSendEvent(event);
 }
 
 export function formatSendLog(entries: readonly SendLogEntry[]): string {

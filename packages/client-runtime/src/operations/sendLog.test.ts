@@ -4,7 +4,9 @@ import { trackSendConnection } from "../connection/sendDiagnostics.ts";
 import {
   formatSendLog,
   installSendLogWriter,
+  recordRecvEvent,
   recordSendEvent,
+  resetRecvLogDedupeForTest,
   SEND_LOG_LIMIT,
   type SendLogEntry,
 } from "./sendLog.ts";
@@ -99,4 +101,61 @@ it("allowlists fields before writing and again when exporting local JSONL", () =
   ).split("\n");
   expect(lines).toHaveLength(SEND_LOG_LIMIT);
   expect(JSON.parse(lines[0]!)).toMatchObject({ at: 1 });
+});
+
+it("deduplicates inbound message milestones and preserves reconciliation timestamps", () => {
+  resetRecvLogDedupeForTest();
+  const entries: SendLogEntry[] = [];
+  const stop = installSendLogWriter((entry) => {
+    entries.push(entry);
+  });
+  const base = {
+    environmentId: "studio",
+    threadId: "thread:1",
+    messageId: "msg:1",
+    commandId: "recv:10",
+    sequence: 10,
+    serverCreatedAt: 1_700_000_000_000,
+    serverAt: 1_700_000_000_500,
+    role: "assistant" as const,
+    source: "stream" as const,
+  };
+  try {
+    recordRecvEvent({ ...base, stage: "recv_first" });
+    recordRecvEvent({ ...base, commandId: "recv:11", sequence: 11, stage: "recv_first" });
+    recordRecvEvent({ ...base, commandId: "recv:12", sequence: 12, stage: "recv_done" });
+    recordRecvEvent({ ...base, commandId: "recv:13", sequence: 13, stage: "recv_done" });
+    recordRecvEvent({
+      ...base,
+      commandId: "snapshot:20",
+      sequence: 20,
+      stage: "recv_snapshot",
+      source: "snapshot",
+    });
+  } finally {
+    stop();
+  }
+  expect(entries.map((entry) => [entry.stage, entry.sequence])).toEqual([
+    ["recv_first", 10],
+    ["recv_done", 12],
+    ["recv_snapshot", 20],
+  ]);
+  expect(entries[0]).toMatchObject({
+    serverCreatedAt: 1_700_000_000_000,
+    serverAt: 1_700_000_000_500,
+    role: "assistant",
+    source: "stream",
+  });
+  const malformed = {
+    ...entries[0]!,
+    serverAt: -5,
+    serverCreatedAt: Number.NaN,
+    role: "invalid",
+    source: "invalid",
+  } as unknown as SendLogEntry;
+  const roundTripped = JSON.parse(formatSendLog([malformed])) as SendLogEntry;
+  expect(roundTripped.serverAt).toBeUndefined();
+  expect(roundTripped.serverCreatedAt).toBeUndefined();
+  expect(roundTripped.role).toBeUndefined();
+  expect(roundTripped.source).toBeUndefined();
 });

@@ -36,6 +36,7 @@ import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import * as ConnectionWakeups from "../connection/wakeups.ts";
 import * as Persistence from "../platform/persistence.ts";
 import { observePromotions } from "../operations/queuedPromotions.ts";
+import { recordRecvEvent } from "../operations/sendLog.ts";
 import { runCachePersistence } from "./cachePersistence.ts";
 import * as ManagedRelay from "../relay/managedRelay.ts";
 import {
@@ -700,6 +701,27 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
         error: Option.none(),
         history,
       };
+      if (item.event.type === "message.updated") {
+        const msg = item.event.payload;
+        const occurredMs = DateTime.toEpochMillis(item.event.occurredAt);
+        const createdMs = DateTime.toEpochMillis(msg.createdAt);
+        recordRecvEvent({
+          environmentId,
+          threadId,
+          messageId: msg.id,
+          commandId: `recv:${item.sequence}`,
+          stage: msg.streaming ? "recv_first" : "recv_done",
+          sequence: item.sequence,
+          ...(Number.isFinite(occurredMs) && occurredMs >= 0
+            ? { serverAt: Math.floor(occurredMs) }
+            : {}),
+          ...(Number.isFinite(createdMs) && createdMs >= 0
+            ? { serverCreatedAt: Math.floor(createdMs) }
+            : {}),
+          role: msg.role,
+          source: "stream",
+        });
+      }
       return [{ _tag: "applied", projection: next, history: updated.history }, updated];
     };
 
@@ -758,8 +780,33 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
         item.historyCursor !== undefined ||
         item.hasMoreHistory !== undefined ||
         item.latestLocalTurnOrdinal !== undefined;
+      const bounded = boundedSnapshotProjection(item);
+      const latestMsg =
+        bounded.messages.length > 0
+          ? bounded.messages[bounded.messages.length - 1]
+          : undefined;
+      const latestUpdatedMs = latestMsg
+        ? DateTime.toEpochMillis(latestMsg.updatedAt ?? latestMsg.createdAt)
+        : Number.NaN;
+      const latestCreatedMs = latestMsg ? DateTime.toEpochMillis(latestMsg.createdAt) : Number.NaN;
+      recordRecvEvent({
+        environmentId,
+        threadId,
+        messageId: latestMsg?.id ?? "snapshot",
+        commandId: `snapshot:${item.snapshotSequence}`,
+        stage: "recv_snapshot",
+        sequence: item.snapshotSequence,
+        ...(Number.isFinite(latestUpdatedMs) && latestUpdatedMs >= 0
+          ? { serverAt: Math.floor(latestUpdatedMs) }
+          : {}),
+        ...(Number.isFinite(latestCreatedMs) && latestCreatedMs >= 0
+          ? { serverCreatedAt: Math.floor(latestCreatedMs) }
+          : {}),
+        ...(latestMsg ? { role: latestMsg.role } : {}),
+        source: "snapshot",
+      });
       yield* setThread(
-        boundedSnapshotProjection(item),
+        bounded,
         hasProgressiveHistory
           ? {
               history: {
