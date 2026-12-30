@@ -170,6 +170,7 @@ interface EarlyShellLoad {
   readonly prepared: PreparedConnection;
   readonly identity: ShellOriginIdentity;
   readonly fiber: Fiber.Fiber<HttpShellOutcome>;
+  readonly generation: number;
   // One subscription uses a load; a later one on the same connection decides again.
   readonly claimed: boolean;
 }
@@ -519,27 +520,49 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
     yield* fillDeferredPullRequests(cached.value, cachedSnapshot.value);
   }
 
+  // Monotonic token for HTTP shell loads so an abandoned or timed-out load that ignores
+  // interruption can never overwrite newer HTTP or live socket state when it resolves later.
+  let httpLoadGeneration = 0;
+  const invalidateHttpLoad = () => {
+    httpLoadGeneration += 1;
+  };
+  const nextHttpLoadGeneration = () => {
+    httpLoadGeneration += 1;
+    return httpLoadGeneration;
+  };
+
   const applyHttpSnapshot = Effect.fnUntraced(function* (
     loaded: ShellSnapshotLoader.ShellHttpSnapshot,
     identity: ShellOriginIdentity | null,
+    isCurrent: () => boolean,
   ) {
+    if (!isCurrent()) return false;
     const { projectIdentities: _identities, ...deferred } = loaded;
     yield* cancelActiveFill;
-    const previous = yield* SubscriptionRef.get(state);
-    const snapshot = reuseUnchangedThreadShells(
-      Option.getOrNull(previous.snapshot),
-      withoutDeferredPullRequests(deferred),
+    const applied = yield* snapshotWriteLock.withPermit(
+      Effect.gen(function* () {
+        if (!isCurrent()) return false;
+        const previous = yield* SubscriptionRef.get(state);
+        if (previous.status === "live") return false;
+        const snapshot = reuseUnchangedThreadShells(
+          Option.getOrNull(previous.snapshot),
+          withoutDeferredPullRequests(deferred),
+        );
+        const pendingLinkIds = new Set(
+          deferred.loadPullRequests === undefined
+            ? []
+            : deferred.threads.map((thread) => thread.id),
+        );
+        yield* applyLocked([{ kind: "snapshot", snapshot }], identity, pendingLinkIds);
+        return true;
+      }),
     );
-    const pendingLinkIds = new Set(
-      deferred.loadPullRequests === undefined ? [] : deferred.threads.map((thread) => thread.id),
-    );
-    yield* snapshotWriteLock.withPermit(
-      applyLocked([{ kind: "snapshot", snapshot }], identity, pendingLinkIds),
-    );
+    if (!applied || !isCurrent()) return false;
     const current = yield* SubscriptionRef.get(state);
-    if (Option.isSome(current.snapshot)) {
+    if (Option.isSome(current.snapshot) && current.status !== "live") {
       yield* fillDeferredPullRequests(deferred, current.snapshot.value);
     }
+    return true;
   }, Effect.uninterruptible);
 
   /**
@@ -549,6 +572,7 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
   const loadOverHttp = Effect.fn("EnvironmentShellState.loadOverHttp")(function* (
     prepared: PreparedConnection,
     identity: ShellOriginIdentity | null,
+    isCurrent: () => boolean,
   ) {
     const held = yield* SubscriptionRef.get(state);
     const resumeFrom =
@@ -562,9 +586,11 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
       omitOlderSettled: identity?.omitOlderSettled === true,
       ...(resumeFrom === undefined ? {} : { resumeFrom }),
     });
+    if (!isCurrent()) return { kind: "failed" } satisfies HttpShellOutcome;
     if (Option.isNone(answer)) return { kind: "failed" } satisfies HttpShellOutcome;
     if ("resumable" in answer.value) return { kind: "resumable" } satisfies HttpShellOutcome;
-    yield* applyHttpSnapshot(answer.value, identity);
+    const applied = yield* applyHttpSnapshot(answer.value, identity, isCurrent);
+    if (!applied) return { kind: "failed" } satisfies HttpShellOutcome;
     return {
       kind: "snapshot",
       projectIdentities: answer.value.projectIdentities,
@@ -585,35 +611,47 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
           // A claimed load that still runs is handed out again. A second request could
           // answer first, and this one would then replace its rows under a passed cursor.
           const done = current.fiber.pollUnsafe() !== undefined;
-          return [current.claimed && done ? null : current, next] as const;
+          return [[current.claimed && done ? null : current, null] as const, next] as const;
         }
-        if (current !== null) yield* Fiber.interrupt(current.fiber);
         const identity = descriptorShellIdentity(prepared?.descriptor);
-        if (prepared === null || identity === null) return [null, null] as const;
+        if (prepared === null || identity === null) {
+          if (current !== null) invalidateHttpLoad();
+          return [[null, current] as const, null] as const;
+        }
         // Items a closed session still has in flight must not land on the rows this loads.
         yield* Ref.set(activeSubscription, null);
-        const fiber = yield* loadOverHttp(prepared, identity).pipe(Effect.forkIn(stateScope));
-        const next: EarlyShellLoad = { prepared, identity, fiber, claimed: claim };
-        return [next, next] as const;
+        const generation = nextHttpLoadGeneration();
+        const isCurrent = () => httpLoadGeneration === generation;
+        const fiber = yield* loadOverHttp(prepared, identity, isCurrent).pipe(
+          Effect.forkIn(stateScope),
+        );
+        const next: EarlyShellLoad = { prepared, identity, fiber, generation, claimed: claim };
+        return [[next, current] as const, next] as const;
       }),
     ).pipe(
       // Covers the store too. A cancel that lands during the wait above would otherwise take
       // effect before the store, and the load just started would run on with no record.
       Effect.uninterruptible,
+      Effect.flatMap(([selected, previous]) =>
+        previous === null
+          ? Effect.succeed(selected)
+          : Fiber.interrupt(previous.fiber).pipe(Effect.forkDetach, Effect.as(selected)),
+      ),
     );
   /**
    * The subscription waits for the early load, so its answer is applied before the socket
    * moves the rows on. The wait is bounded so a slow or dropped `/api` response cannot hold
-   * the socket subscription back: after the grace window the load is ended and the socket
-   * either resumes held rows or requests a full snapshot.
+   * the socket subscription back: after the grace window the load is invalidated, interrupted
+   * detached, and the socket either resumes held rows or requests a full snapshot.
    */
   const awaitEarlyLoad = Effect.fnUntraced(function* (early: EarlyShellLoad) {
     const answered = yield* Fiber.await(early.fiber).pipe(Effect.timeoutOption(EARLY_LOAD_GRACE));
     if (Option.isSome(answered)) return { exit: answered.value, timedOut: false } as const;
-    // Returns after an answer that is being applied has finished, so the cursor below is read
-    // from rows that no longer change under it.
-    yield* Fiber.interrupt(early.fiber);
-    return { exit: yield* Fiber.await(early.fiber), timedOut: true } as const;
+    if (httpLoadGeneration === early.generation) {
+      invalidateHttpLoad();
+    }
+    yield* Fiber.interrupt(early.fiber).pipe(Effect.forkDetach);
+    return { exit: Exit.failCause(Cause.empty), timedOut: true } as const;
   });
 
   yield* SubscriptionRef.changes(supervisor.prepared).pipe(
@@ -693,10 +731,23 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
               }),
             ),
           );
-          loaded = yield* loadOverHttp(prepared, identity).pipe(
-            Effect.timeoutOption(EARLY_LOAD_GRACE),
-            Effect.map(Option.getOrElse((): HttpShellOutcome => ({ kind: "failed" }))),
+          const generation = nextHttpLoadGeneration();
+          const isCurrent = () => httpLoadGeneration === generation;
+          const fallbackFiber = yield* loadOverHttp(prepared, identity, isCurrent).pipe(
+            Effect.forkIn(stateScope),
           );
+          const answered = yield* Fiber.await(fallbackFiber).pipe(
+            Effect.timeoutOption(EARLY_LOAD_GRACE),
+          );
+          if (Option.isSome(answered)) {
+            loaded = Exit.isSuccess(answered.value) ? answered.value.value : { kind: "failed" };
+          } else {
+            if (httpLoadGeneration === generation) {
+              invalidateHttpLoad();
+            }
+            yield* Fiber.interrupt(fallbackFiber).pipe(Effect.forkDetach);
+            loaded = { kind: "failed" };
+          }
         }
 
         const current = yield* SubscriptionRef.get(state);

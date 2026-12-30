@@ -1567,6 +1567,164 @@ describe("environment shell cold start", () => {
   );
 
   it.effect(
+    "does not deadlock subscribeShell when an early HTTP load ignores interruption",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* makeColdStart(undefined, {
+          serverResumes: false,
+          holdLoads: "uninterruptible",
+        });
+        yield* Queue.take(h.loadOptions);
+        const claimed = yield* Deferred.make<void>();
+        yield* h.connect(FAMILY_CONFIG, claimed);
+        yield* Deferred.await(claimed);
+        yield* TestClock.adjust("1 millis");
+        expect(yield* Queue.size(h.subscriptions)).toBe(0);
+
+        // Even when the hung HTTP load ignores Fiber.interrupt, subscribeShell proceeds
+        // immediately after EARLY_LOAD_GRACE.
+        yield* TestClock.adjust("3 seconds");
+        const first = yield* Queue.take(h.subscriptions);
+        expect(first.input).toMatchObject({
+          omitIdleSubagents: true,
+          omitOlderSettled: true,
+          requestCompletionMarker: true,
+        });
+        expect(first.input).not.toHaveProperty("afterSequence");
+
+        const liveSequence = HTTP_SEQUENCE + 5;
+        yield* Queue.offerAll(first.events, [
+          {
+            kind: "snapshot",
+            snapshot: { ...v2ShellSnapshot, snapshotSequence: liveSequence },
+          },
+          { kind: "synchronized" },
+        ]);
+        const live = yield* h.liveAt(liveSequence);
+        expect(live.status).toBe("live");
+
+        // Releasing the abandoned HTTP load later must not overwrite live socket rows.
+        yield* h.releaseLoads;
+        for (let index = 0; index < 20; index += 1) {
+          yield* Effect.yieldNow;
+        }
+        yield* TestClock.adjust("1 millis");
+        expect(yield* SubscriptionRef.get(h.shellState)).toMatchObject({
+          status: "live",
+          snapshot: Option.some({ snapshotSequence: liveSequence }),
+        });
+      }),
+  );
+
+  it.effect(
+    "does not deadlock subscribeShell when a fallback HTTP load ignores interruption",
+    () =>
+      Effect.gen(function* () {
+        const scope = yield* Effect.scope;
+        const loadStarted = yield* Deferred.make<void>();
+        const releaseLoad = yield* Deferred.make<void>();
+        const subscriptions = yield* Queue.unbounded<{
+          readonly input: unknown;
+          readonly events: Queue.Queue<OrchestrationV2ShellStreamItem>;
+        }>();
+        yield* Scope.addFinalizer(scope, Deferred.succeed(releaseLoad, undefined).pipe(Effect.asVoid));
+        const client = {
+          [ORCHESTRATION_V2_WS_METHODS.subscribeShell]: (input: unknown) =>
+            Stream.unwrap(
+              Effect.gen(function* () {
+                const events = yield* Queue.unbounded<OrchestrationV2ShellStreamItem>();
+                yield* Queue.offer(subscriptions, { input, events });
+                return Stream.fromQueue(events);
+              }),
+            ),
+        } as unknown as WsRpcProtocolClient;
+        const supervisor = EnvironmentSupervisor.EnvironmentSupervisor.of({
+          target: TARGET,
+          state: yield* SubscriptionRef.make(AVAILABLE_CONNECTION_STATE),
+          session: yield* SubscriptionRef.make(Option.some(session(client))),
+          prepared: yield* SubscriptionRef.make(Option.some(PREPARED)),
+          connect: Effect.void,
+          disconnect: Effect.void,
+          retryNow: Effect.void,
+        } satisfies EnvironmentSupervisor.EnvironmentSupervisor["Service"]);
+        const cache = Persistence.EnvironmentCacheStore.of({
+          loadShell: () => Effect.succeedNone,
+          saveShell: () => Effect.void,
+          loadThread: () => Effect.succeedNone,
+          saveThread: () => Effect.void,
+          removeThread: () => Effect.void,
+          loadServerConfig: () => Effect.succeedNone,
+          saveServerConfig: () => Effect.void,
+          loadVcsRefs: () => Effect.succeedNone,
+          saveVcsRefs: () => Effect.void,
+          removeVcsRefs: () => Effect.void,
+          clearVcsRefs: () => Effect.void,
+          clear: () => Effect.void,
+        });
+        const snapshotLoader = ShellSnapshotLoader.ShellSnapshotLoader.of({
+          load: () =>
+            Deferred.succeed(loadStarted, undefined).pipe(
+              Effect.andThen(Effect.uninterruptible(Deferred.await(releaseLoad))),
+              Effect.as(
+                Option.some<ShellSnapshotLoader.ShellHttpAnswer>({
+                  ...v2ShellSnapshot,
+                  snapshotSequence: HTTP_SEQUENCE,
+                  projectIdentities: "stale-fallback",
+                }),
+              ),
+            ),
+        });
+        const shellState = yield* makeEnvironmentShellState().pipe(
+          Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+          Effect.provideService(Persistence.EnvironmentCacheStore, cache),
+          Effect.provideService(ShellSnapshotLoader.ShellSnapshotLoader, snapshotLoader),
+        );
+
+        yield* Deferred.await(loadStarted);
+        yield* TestClock.adjust("1 millis");
+        expect(yield* Queue.size(subscriptions)).toBe(0);
+
+        yield* TestClock.adjust("3 seconds");
+        const first = yield* Queue.take(subscriptions);
+        expect(first.input).toMatchObject({ requestCompletionMarker: true });
+        expect(first.input).not.toHaveProperty("afterSequence");
+
+        const liveSequence = HTTP_SEQUENCE + 5;
+        yield* Queue.offerAll(first.events, [
+          {
+            kind: "snapshot",
+            snapshot: { ...v2ShellSnapshot, snapshotSequence: liveSequence },
+          },
+          { kind: "synchronized" },
+        ]);
+        const live = yield* SubscriptionRef.changes(shellState).pipe(
+          Stream.filter(
+            (state) =>
+              state.status === "live" &&
+              Option.exists(
+                state.snapshot,
+                (snapshot) => snapshot.snapshotSequence === liveSequence,
+              ),
+          ),
+          Stream.runHead,
+          Effect.map(Option.getOrThrow),
+        );
+        expect(live.status).toBe("live");
+
+        // Releasing the abandoned fallback HTTP load later must not overwrite live socket rows.
+        yield* Deferred.succeed(releaseLoad, undefined);
+        for (let index = 0; index < 20; index += 1) {
+          yield* Effect.yieldNow;
+        }
+        yield* TestClock.adjust("1 millis");
+        expect(yield* SubscriptionRef.get(shellState)).toMatchObject({
+          status: "live",
+          snapshot: Option.some({ snapshotSequence: liveSequence }),
+        });
+      }),
+  );
+
+  it.effect(
     "falls back to a socket snapshot when a non-resumable early HTTP load hangs",
     () =>
       Effect.gen(function* () {
