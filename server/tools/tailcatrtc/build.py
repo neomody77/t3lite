@@ -110,7 +110,9 @@ def main():
             for file in ('go.mod', 'go.sum'):
                 shutil.copyfile(SERVER / file, work / file)
             flag = f'-modfile={work / "go.mod"}'
-            go('mod', 'edit', flag, *(f'-replace={spec["module"]}={work / name}' for name, spec in manifest.items()))
+            go('mod', 'edit', flag,
+               f'-replace=github.com/t3tools/t3-tailcat={SERVER.parent / "packages/tailcat"}',
+               *(f'-replace={spec["module"]}={work / name}' for name, spec in manifest.items()))
             flags = [flag, '-mod=readonly', '-tags=tailcatrtc' + (',rtcfixture' if args.fixture else '')]
             if args.test:
                 go('test', *flags, '-count=1', './internal/rtcpath', './internal/rtc', './internal/assets', './internal/host', './internal/auth', './internal/tailcat', './cmd/t3lite')
@@ -122,10 +124,10 @@ def main():
             for name in ('cmd', 'internal'):
                 (module / name).symlink_to(SERVER / name, target_is_directory=True)
             (work / 'packages').mkdir()
-            (work / 'packages/tailcat').symlink_to(SERVER.parents[1] / 'packages/tailcat', target_is_directory=True)
+            (work / 'packages/tailcat').symlink_to(SERVER.parent / 'packages/tailcat', target_is_directory=True)
             for file in ('go.mod', 'go.sum'):
                 shutil.copyfile(SERVER / file, module / file)
-            go('mod', 'edit', *(f'-replace={spec["module"]}=../../{name}' for name, spec in manifest.items()), cwd=module)
+            go('mod', 'edit', *(f'-replace={spec["module"]}=../{name}' for name, spec in manifest.items()), cwd=module)
             go('build', *flags[1:], '-trimpath', '-buildvcs=false', '-ldflags=-s -w', '-o', str(binary), './cmd/t3lite', cwd=module)
     hashes = {p.relative_to(out).as_posix(): sha(p.read_bytes()) for p in sorted(out.rglob('*')) if p.is_file()}
     (out / 'build.json').write_text(json.dumps(dict(go=version, fixture=args.fixture,

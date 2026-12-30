@@ -27,6 +27,8 @@ import (
 	"t3lite.local/server/internal/store"
 	"t3lite.local/server/internal/supervisor"
 	"t3lite.local/server/internal/tailcat"
+	"t3lite.local/server/internal/terminal"
+	"t3lite.local/server/internal/turnrunner"
 )
 
 func main() {
@@ -37,10 +39,23 @@ func main() {
 }
 func run() error {
 	args := os.Args[1:]
+	if len(args) == 1 && args[0] == supervisor.ControlFlag {
+		return supervisor.RunControl()
+	}
 	if len(args) == 1 && args[0] == supervisor.WorkerFlag {
 		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer cancel()
 		return supervisor.Worker(ctx)
+	}
+	if len(args) >= 1 && args[0] == terminal.InternalPTYRunnerFlag {
+		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer cancel()
+		return terminal.RunPTYRunner(ctx, args[1:])
+	}
+	if len(args) >= 1 && args[0] == turnrunner.InternalTurnRunnerFlag {
+		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer cancel()
+		return turnrunner.RunTurnRunner(ctx, args[1:])
 	}
 	if len(args) == 1 && args[0] == mcpbridge.InternalMCPFlag {
 		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -59,6 +74,16 @@ func run() error {
 	}
 	if command == "client-logs" {
 		return runClientLogs(args)
+	}
+	if command == "task" {
+		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer cancel()
+		return mcpbridge.RunTaskCLI(ctx, args, os.Stdout)
+	}
+	if command == "panel" {
+		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer cancel()
+		return mcpbridge.RunPanelCLI(ctx, args, os.Stdout)
 	}
 	action, subaction, target := "", "", ""
 	if command == "auth" {

@@ -28,6 +28,7 @@ type Config struct {
 	ShellArgs                  []string
 	MaxHistoryBytes            int
 	MaxSubscriptionBytes       int
+	RunnerBinary               string
 	ResolveProviderEnvironment func(context.Context, string, map[string]string) (map[string]string, bool, error)
 }
 type Error struct {
@@ -69,6 +70,8 @@ type session struct {
 	runtimeEnv           map[string]string
 	cmd                  *exec.Cmd
 	ptmx                 *os.File
+	remote               *remoteSession
+	pid                  int
 	status               string
 	history              string
 	droppedSequence      int
@@ -158,8 +161,8 @@ func key(thread, id string) string { return thread + "\x00" + id }
 func now() string                  { return time.Now().UTC().Format(time.RFC3339Nano) }
 func (s *session) snapshot(maxHistory int) map[string]any {
 	var pid any
-	if s.status == "running" && s.cmd.Process != nil {
-		pid = s.cmd.Process.Pid
+	if s.status == "running" && s.pid > 0 {
+		pid = s.pid
 	}
 	history := s.history
 	if maxHistory >= 0 {
@@ -177,6 +180,9 @@ func (s *session) summary() map[string]any {
 	return x
 }
 func foregroundGroup(s *session) int {
+	if s.ptmx == nil {
+		return 0
+	}
 	var group int32
 	_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, s.ptmx.Fd(), uintptr(syscall.TIOCGPGRP), uintptr(unsafe.Pointer(&group)))
 	if errno != 0 {
@@ -185,7 +191,10 @@ func foregroundGroup(s *session) int {
 	return int(group)
 }
 func (s *session) hasRunningSubprocess() bool {
-	return s.status == "running" && foregroundGroup(s) > 0 && foregroundGroup(s) != s.cmd.Process.Pid
+	if s.remote != nil {
+		return s.status == "running" && s.remote.subprocess
+	}
+	return s.status == "running" && s.pid > 0 && foregroundGroup(s) > 0 && foregroundGroup(s) != s.pid
 }
 func (m *Manager) publishLocked(s *session, kind string, fields map[string]any) {
 	s.sequence++
@@ -286,7 +295,7 @@ func (m *Manager) TryDrain() (func(), error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, s := range m.sessions {
-		if s.status == "running" {
+		if s.status == "running" && s.remote == nil {
 			m.admission.Unlock()
 			return nil, errors.New("terminal is still running")
 		}
@@ -354,6 +363,23 @@ func (m *Manager) Dispatch(ctx context.Context, method string, p map[string]any)
 	case "terminal.observe":
 		return map[string]any{"type": "snapshot", "snapshot": s.snapshot(-1)}, nil
 	case "terminal.clear":
+		if s.remote != nil {
+			sock := s.remote.sockPath
+			m.mu.Unlock()
+			resp, err := callPTYRunner(sock, ptyRunnerCmd{Type: "clear"}, 2*time.Second)
+			m.mu.Lock()
+			if err != nil {
+				return nil, &Error{Tag: "TerminalNotRunningError", Category: "terminal_clear_failed", ThreadID: s.thread, TerminalID: s.id, Cause: err}
+			}
+			seq := intValue(resp, "seq", s.remote.lastSeq)
+			if seq > s.remote.lastSeq {
+				s.remote.lastSeq = seq
+				s.history = ""
+				s.droppedSequence = 0
+				m.publishLocked(s, "cleared", nil)
+			}
+			return nil, nil
+		}
 		s.history = ""
 		s.droppedSequence = 0
 		m.publishLocked(s, "cleared", nil)
@@ -364,10 +390,28 @@ func (m *Manager) Dispatch(ctx context.Context, method string, p map[string]any)
 		}
 		cols, rows := intValue(p, "cols", 0), intValue(p, "rows", 0)
 		if cols < 1 || cols > 1000 || rows < 1 || rows > 500 {
-			return nil, &Error{Tag: "TerminalResizeError", Category: "invalid_size", ThreadID: s.thread, TerminalID: s.id, PID: s.cmd.Process.Pid, Cols: s.cols, Rows: s.rows, Cause: errors.New("invalid terminal size")}
+			return nil, &Error{Tag: "TerminalResizeError", Category: "invalid_size", ThreadID: s.thread, TerminalID: s.id, PID: s.pid, Cols: s.cols, Rows: s.rows, Cause: errors.New("invalid terminal size")}
+		}
+		if s.remote != nil {
+			sock := s.remote.sockPath
+			m.mu.Unlock()
+			resp, err := callPTYRunner(sock, ptyRunnerCmd{Type: "resize", Cols: cols, Rows: rows}, 2*time.Second)
+			m.mu.Lock()
+			if err != nil {
+				return nil, &Error{Tag: "TerminalResizeError", Category: "pty_resize_failed", ThreadID: s.thread, TerminalID: s.id, Cause: err, PID: s.pid, Cols: cols, Rows: rows}
+			}
+			sub, _ := resp["hasRunningSubprocess"].(bool)
+			seq := intValue(resp, "seq", s.remote.lastSeq)
+			if seq > s.remote.lastSeq {
+				s.remote.lastSeq = seq
+				s.cols, s.rows = cols, rows
+				s.remote.subprocess = sub
+				m.publishLocked(s, "activity", map[string]any{"hasRunningSubprocess": sub, "label": s.id, "cols": cols, "rows": rows})
+			}
+			return nil, nil
 		}
 		if e := pty.Setsize(s.ptmx, &pty.Winsize{Cols: uint16(cols), Rows: uint16(rows)}); e != nil {
-			return nil, &Error{Tag: "TerminalResizeError", Category: "pty_resize_failed", ThreadID: s.thread, TerminalID: s.id, Cause: e, PID: s.cmd.Process.Pid, Cols: cols, Rows: rows}
+			return nil, &Error{Tag: "TerminalResizeError", Category: "pty_resize_failed", ThreadID: s.thread, TerminalID: s.id, Cause: e, PID: s.pid, Cols: cols, Rows: rows}
 		}
 		s.cols, s.rows = cols, rows
 		m.publishLocked(s, "activity", map[string]any{"hasRunningSubprocess": s.hasRunningSubprocess(), "label": s.id, "cols": cols, "rows": rows})
@@ -378,16 +422,29 @@ func (m *Manager) Dispatch(ctx context.Context, method string, p map[string]any)
 		}
 		data := stringValue(p, "data")
 		if data == "" || len(utf16.Encode([]rune(data))) > 65536 {
-			return nil, &Error{Tag: "TerminalWriteError", Category: "invalid_data", ThreadID: s.thread, TerminalID: s.id, PID: s.cmd.Process.Pid, Cause: errors.New("invalid terminal input")}
+			return nil, &Error{Tag: "TerminalWriteError", Category: "invalid_data", ThreadID: s.thread, TerminalID: s.id, PID: s.pid, Cause: errors.New("invalid terminal input")}
 		}
-		b := ptyInput(data, boolValue(p, "binary"))
+		binary := boolValue(p, "binary")
+		if s.remote != nil {
+			sock := s.remote.sockPath
+			m.mu.Unlock()
+			s.writeMu.Lock()
+			_, e = callPTYRunner(sock, ptyRunnerCmd{Type: "write", Data: data, Binary: binary}, 3*time.Second)
+			s.writeMu.Unlock()
+			m.mu.Lock()
+			if e != nil {
+				return nil, &Error{Tag: "TerminalWriteError", Category: "pty_write_failed", ThreadID: s.thread, TerminalID: s.id, Cause: e, PID: s.pid}
+			}
+			return nil, nil
+		}
+		b := ptyInput(data, binary)
 		m.mu.Unlock()
 		s.writeMu.Lock()
 		_, e = s.ptmx.Write(b)
 		s.writeMu.Unlock()
 		m.mu.Lock()
 		if e != nil {
-			return nil, &Error{Tag: "TerminalWriteError", Category: "pty_write_failed", ThreadID: s.thread, TerminalID: s.id, Cause: e, PID: s.cmd.Process.Pid}
+			return nil, &Error{Tag: "TerminalWriteError", Category: "pty_write_failed", ThreadID: s.thread, TerminalID: s.id, Cause: e, PID: s.pid}
 		}
 		return nil, nil
 	}
@@ -422,6 +479,12 @@ func (m *Manager) attachLocked(ctx context.Context, p map[string]any) (map[strin
 		} else if s.status == "running" || resume || !boolValue(p, "restartIfNotRunning") || stringValue(p, "cwd") == "" {
 			if value, ok := p["stopOnSettle"].(bool); ok {
 				s.stopOnSettle = value
+				if s.remote != nil {
+					sock := s.remote.sockPath
+					m.mu.Unlock()
+					_, _ = callPTYRunner(sock, ptyRunnerCmd{Type: "set_meta", StopOnSettle: &value}, 1*time.Second)
+					m.mu.Lock()
+				}
 			}
 			return snapshotFrame(s, p), nil
 		}
@@ -480,6 +543,12 @@ func (m *Manager) openLocked(p map[string]any, overrides map[string]string) (*se
 		cols, rows = old.cols, old.rows
 		if old.status == "running" && old.cwd == cwd && old.worktree == worktree && maps.Equal(old.runtimeEnv, overrides) {
 			old.stopOnSettle = stopOnSettle
+			if old.remote != nil {
+				sock := old.remote.sockPath
+				m.mu.Unlock()
+				_, _ = callPTYRunner(sock, ptyRunnerCmd{Type: "set_meta", StopOnSettle: &stopOnSettle}, 1*time.Second)
+				m.mu.Lock()
+			}
 			return old, nil
 		}
 	}
@@ -497,6 +566,9 @@ func (m *Manager) openLocked(p map[string]any, overrides map[string]string) (*se
 	cols, rows = intValue(p, "cols", cols), intValue(p, "rows", rows)
 	if cols < 1 || cols > 1000 || rows < 1 || rows > 500 {
 		return nil, &Error{Tag: "TerminalNotRunningError", Category: "invalid_size", ThreadID: thread, TerminalID: id, Cause: errors.New("invalid terminal size")}
+	}
+	if m.config.RunnerBinary != "" {
+		return m.openRemoteLocked(p, thread, id, cwd, worktree, overrides, stopOnSettle, cols, rows, old, exists)
 	}
 	if m.config.Shell == "" {
 		m.config.Shell = defaultShell(accountShell)
@@ -522,7 +594,7 @@ func (m *Manager) openLocked(p map[string]any, overrides map[string]string) (*se
 	if e != nil {
 		return nil, &Error{Tag: "TerminalNotRunningError", Category: "pty_spawn_failed", ThreadID: thread, TerminalID: id, Cwd: cwd, Cause: e}
 	}
-	s := &session{thread: thread, id: id, cwd: cwd, worktree: worktree, runtimeEnv: maps.Clone(overrides), stopOnSettle: stopOnSettle, cmd: cmd, ptmx: ptmx, status: "running", cols: cols, rows: rows, updated: now(), done: make(chan struct{})}
+	s := &session{thread: thread, id: id, cwd: cwd, worktree: worktree, runtimeEnv: maps.Clone(overrides), stopOnSettle: stopOnSettle, cmd: cmd, ptmx: ptmx, pid: cmd.Process.Pid, status: "running", cols: cols, rows: rows, updated: now(), done: make(chan struct{})}
 	k := key(thread, id)
 	s.history = m.closedHistory[k]
 	delete(m.closedHistory, k)
@@ -640,17 +712,21 @@ func (m *Manager) closeSessions(thread, id string, deleteHistory, settling bool)
 }
 
 func stop(s *session) {
+	if s.remote != nil {
+		stopRemote(s)
+		return
+	}
 	select {
 	case <-s.done:
 		return
 	default:
 	}
 	group := foregroundGroup(s)
-	if group > 0 && group != s.cmd.Process.Pid {
+	if group > 0 && group != s.pid {
 		_ = syscall.Kill(-group, syscall.SIGTERM)
 	}
 	if s.cmd.Process != nil {
-		_ = syscall.Kill(-s.cmd.Process.Pid, syscall.SIGTERM)
+		_ = syscall.Kill(-s.pid, syscall.SIGTERM)
 	}
 	_ = s.ptmx.Close()
 	select {
@@ -659,7 +735,7 @@ func stop(s *session) {
 	case <-time.After(750 * time.Millisecond):
 	}
 	if s.cmd.Process != nil {
-		_ = syscall.Kill(-s.cmd.Process.Pid, syscall.SIGKILL)
+		_ = syscall.Kill(-s.pid, syscall.SIGKILL)
 	}
 	<-s.done
 }

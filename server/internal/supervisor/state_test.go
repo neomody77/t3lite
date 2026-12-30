@@ -170,10 +170,10 @@ func TestStateExecutableDrift(t *testing.T) {
 
 func TestStateSpaceBeforeShutdown(t *testing.T) {
 	_, s, next := stateFixture(t)
-	stateOK(t, s.checkCapacity(1<<20))
+	stateOK(t, s.checkCapacity(1<<20, true))
 	path := filepath.Join(s.data, "statev2.sqlite-wal")
 	stateOK(t, os.WriteFile(path, []byte("wal"), 0600))
-	if s.checkCapacity(1<<20) == nil {
+	if s.checkCapacity(1<<20, true) == nil {
 		t.Fatal("ignored WAL size")
 	}
 	stateOK(t, os.Remove(path))
@@ -183,4 +183,48 @@ func TestStateSpaceBeforeShutdown(t *testing.T) {
 	}
 	stateOK(t, os.Remove(path))
 	stateOK(t, s.Begin(next))
+}
+
+func TestStorageCompatibility(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		active, next uint64
+		shared       bool
+	}{
+		{"legacy", 0, 0, false}, {"first upgrade", 0, 1, false}, {"downgrade", 1, 0, false}, {"migration", 1, 2, false}, {"compatible", 2, 2, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base, s, next := stateFixture(t)
+			old := s.Active()
+			stateOK(t, os.WriteFile(filepath.Join(s.data, "go-state.sqlite"), []byte("data"), 0600))
+			stateOK(t, s.begin(next, tc.active, tc.next))
+			if (s.record.SharedStorage != 0) != tc.shared {
+				t.Fatal("wrong storage mode")
+			}
+			if (s.checkCapacity(1<<20, s.record.SharedStorage == 0) == nil) != tc.shared {
+				t.Fatal("wrong snapshot space requirement")
+			}
+			if tc.shared && s.Snapshot() == nil {
+				t.Fatal("unexpected snapshot")
+			}
+			if !tc.shared && s.Commit() == nil {
+				t.Fatal("unsafe commit")
+			}
+			reopened, err := OpenState(base, next)
+			stateOK(t, err)
+			if reopened.Active() != old || reopened.record.Pending != nil || reopened.record.SharedStorage != 0 {
+				t.Fatal("pending trial survived restart")
+			}
+			assertStateFile(t, filepath.Join(s.data, "go-state.sqlite"), "data")
+			if tc.shared {
+				stateOK(t, reopened.begin(next, tc.active, tc.next))
+				stateOK(t, reopened.Commit())
+				committed, err := OpenState(base, old)
+				stateOK(t, err)
+				if committed.Active() != next || committed.record.SharedStorage != 0 {
+					t.Fatal("lost committed trial")
+				}
+			}
+		})
+	}
 }

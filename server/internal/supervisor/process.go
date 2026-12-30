@@ -9,6 +9,8 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -27,7 +29,16 @@ type Config struct {
 	Tailcat       bool
 }
 
+// Old masters send a plain Config and require the exact worker-v1 reply.
+type preflight struct {
+	Config
+	ReportStorage bool
+}
+
+const storagePrefix = "worker-v1 storage="
+
 type process struct {
+	storage       uint64
 	cmd           *exec.Cmd
 	send, receive *os.File
 	reader        *bufio.Reader
@@ -46,6 +57,10 @@ func spawn(v Version, lock *os.File, listeners *Listeners) (*process, error) {
 	for _, f := range files {
 		defer f.Close()
 	}
+	return startChild(v, WorkerFlag, append([]*os.File{lock}, files...))
+}
+
+func startChild(v Version, flag string, files []*os.File) (*process, error) {
 	in, send, err := os.Pipe()
 	if err != nil {
 		return nil, err
@@ -57,9 +72,13 @@ func spawn(v Version, lock *os.File, listeners *Listeners) (*process, error) {
 		return nil, err
 	}
 	defer out.Close()
-	cmd := exec.Command(v.Path, WorkerFlag)
+	cmd := exec.Command(v.Path, flag)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = in, os.Stderr, os.Stderr
-	cmd.ExtraFiles = append([]*os.File{out, lock}, files...)
+	if flag == ControlFlag {
+		cmd.Stdout = out
+	} else {
+		cmd.ExtraFiles = append([]*os.File{out}, files...)
+	}
 	if err = cmd.Start(); err != nil {
 		send.Close()
 		receive.Close()
@@ -91,6 +110,16 @@ func (p *process) exchange(ctx context.Context, command any, want string, timeou
 	if string(line) == "busy\n" && want == "drained" {
 		return errBusy
 	}
+	if _, hello := command.(preflight); hello {
+		if token, ok := strings.CutPrefix(string(line[:len(line)-1]), storagePrefix); ok {
+			epoch, err := strconv.ParseUint(token, 10, 64)
+			if err != nil || epoch == 0 || strconv.FormatUint(epoch, 10) != token {
+				return errors.New("invalid worker storage contract")
+			}
+			p.storage = epoch
+			return ctx.Err()
+		}
+	}
 	if string(line) != want+"\n" {
 		return fmt.Errorf("worker protocol mismatch: expected %s", want)
 	}
@@ -101,13 +130,15 @@ var errBusy = errors.New("worker is busy")
 
 // Closing the private pipe tells this exact child to shut down. Never touch
 // the database snapshot until Wait confirms the process has really exited.
-func (p *process) stop() error {
+func (p *process) stop() error { return p.stopWithin(12 * time.Second) }
+
+func (p *process) stopWithin(timeout time.Duration) error {
 	p.send.Close()
 	p.receive.Close()
 	select {
 	case <-p.done:
 		return p.err
-	case <-time.After(12 * time.Second):
+	case <-time.After(timeout):
 		// Even a failed signal must not let recovery overwrite a live writer.
 		err := p.cmd.Process.Kill()
 		<-p.done
@@ -130,7 +161,7 @@ func startCandidate(ctx context.Context, v Version, cfg Config, lock *os.File, l
 	if err != nil {
 		return nil, err
 	}
-	if err = p.exchange(ctx, cfg, "worker-v1", 10*time.Second); err != nil {
+	if err = p.exchange(ctx, preflight{Config: cfg, ReportStorage: true}, "worker-v1", 10*time.Second); err != nil {
 		p.stop()
 		return nil, fmt.Errorf("preflight: %w", err)
 	}

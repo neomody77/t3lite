@@ -31,10 +31,14 @@ func tailcatConnContext(ctx context.Context, conn net.Conn) context.Context {
 }
 
 func Worker(parent context.Context) (result error) {
+	return worker(parent, "")
+}
+
+func worker(parent context.Context, runnerBin string) (result error) {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	stream := json.NewDecoder(os.Stdin)
-	var cfg Config
+	var cfg preflight
 	if err := stream.Decode(&cfg); err != nil {
 		return err
 	}
@@ -101,7 +105,15 @@ func Worker(parent context.Context) (result error) {
 		}
 	}
 	// Protocol preflight does not open any live database or accept connections.
-	if err = handshake("worker-v1", "prepare"); err != nil {
+	// Bump for any migration or change to pre-commit writes in either SQLite
+	// store. Equal epochs promise that preparation on an already initialized
+	// store is restart-safe for both workers, even after a partial prepare.
+	const storageEpoch = 1
+	hello := "worker-v1"
+	if cfg.ReportStorage {
+		hello = fmt.Sprintf("%s%d", storagePrefix, storageEpoch)
+	}
+	if err = handshake(hello, "prepare"); err != nil {
 		return err
 	}
 	addr := direct.Addr().(*net.TCPAddr)
@@ -117,11 +129,18 @@ func Worker(parent context.Context) (result error) {
 	for method, info := range compat.RPCMethods() {
 		streams[method] = info.Stream
 	}
-	app, err := host.New(ctx, host.Config{BaseDir: cfg.BaseDir, EnvironmentID: cfg.EnvironmentID, Label: cfg.Label, Cwd: cfg.Cwd, WebRoot: cfg.WebRoot, BaseURL: baseURL, GuestPublicURL: cfg.GuestURL, Port: addr.Port, DirectHTTPOrigin: directOrigin, RPCScopes: compat.RPCScopes(), RPCStreams: streams, BeforeActivate: func() error { return handshake("prepared", "committed") }})
+	app, err := host.New(ctx, host.Config{BaseDir: cfg.BaseDir, EnvironmentID: cfg.EnvironmentID, Label: cfg.Label, Cwd: cfg.Cwd, WebRoot: cfg.WebRoot, BaseURL: baseURL, GuestPublicURL: cfg.GuestURL, Port: addr.Port, DirectHTTPOrigin: directOrigin, RPCScopes: compat.RPCScopes(), RPCStreams: streams, RunnerBinary: runnerBin, BeforeActivate: func() error { return handshake("prepared", "committed") }})
 	if err != nil {
 		return err
 	}
-	defer func() { result = errors.Join(result, app.Close()) }()
+	var resume func()
+	defer func() {
+		if resume != nil {
+			result = errors.Join(result, app.CloseForUpgrade())
+		} else {
+			result = errors.Join(result, app.Close())
+		}
+	}()
 	stopView := connview.Start(cfg.BaseDir, connview.Worker)
 	defer stopView()
 	servers := []*http.Server{}
@@ -150,7 +169,6 @@ func Worker(parent context.Context) (result error) {
 	if err = reply("ready"); err != nil {
 		return err
 	}
-	var resume func()
 	for {
 		select {
 		case <-ctx.Done():

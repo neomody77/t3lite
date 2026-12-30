@@ -68,7 +68,7 @@ func serveMaster(ctx context.Context, cfg supervisor.Config, owner *os.File, tcp
 	defer listeners.Close()
 	return supervisor.Run(ctx, cfg, owner, listeners, version, func(status supervisor.Status) error {
 		if jsonMode {
-			out := map[string]any{"event": "listening", "environmentId": cfg.EnvironmentID, "url": "http://" + tcp.Addr().String(), "baseDir": cfg.BaseDir, "pid": os.Getpid(), "workerPid": status.WorkerPID, "workerSha256": status.Version.SHA256}
+			out := map[string]any{"event": "listening", "environmentId": cfg.EnvironmentID, "url": "http://" + tcp.Addr().String(), "baseDir": cfg.BaseDir, "pid": os.Getpid(), "controlPid": status.ControlPID, "controlVersion": status.ControlVersion, "workerPid": status.WorkerPID, "workerSha256": status.Version.SHA256}
 			if cfg.PublicURL != "" {
 				out["publicUrl"] = cfg.PublicURL
 			}

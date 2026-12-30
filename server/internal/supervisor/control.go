@@ -82,12 +82,14 @@ func controlPath(base string) (string, error) {
 }
 
 type Status struct {
-	MasterPID int     `json:"masterPid"`
-	WorkerPID int     `json:"workerPid"`
-	Version   Version `json:"active"`
-	Phase     string  `json:"phase"`
-	UpdateID  string  `json:"updateId,omitempty"`
-	Error     string  `json:"error,omitempty"`
+	ControlPID     int     `json:"controlPid"`
+	ControlVersion Version `json:"controlVersion"`
+	MasterPID      int     `json:"masterPid"`
+	WorkerPID      int     `json:"workerPid"`
+	Version        Version `json:"active"`
+	Phase          string  `json:"phase"`
+	UpdateID       string  `json:"updateId,omitempty"`
+	Error          string  `json:"error,omitempty"`
 }
 type reloadRequest struct {
 	Next Version `json:"next"`

@@ -39,7 +39,7 @@ func syncDirectory(path string) error {
 	return d.Sync()
 }
 
-func (s *State) checkSpace() error {
+func (s *State) checkSpace(snapshot bool) error {
 	if err := checkDirectory(s.data); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
@@ -47,10 +47,10 @@ func (s *State) checkSpace() error {
 	if err := syscall.Statfs(s.root, &fs); err != nil {
 		return err
 	}
-	return s.checkCapacity(uint64(fs.Bavail) * uint64(fs.Bsize))
+	return s.checkCapacity(uint64(fs.Bavail)*uint64(fs.Bsize), snapshot)
 }
 
-func (s *State) checkCapacity(available uint64) error {
+func (s *State) checkCapacity(available uint64, snapshot bool) error {
 	// Allow for metadata, block rounding and a second atomic state write.
 	var required uint64 = 1 << 20
 	for _, name := range sqliteFiles {
@@ -65,9 +65,11 @@ func (s *State) checkCapacity(available uint64) error {
 		if !info.Mode().IsRegular() {
 			return fmt.Errorf("expected regular SQLite file at %s", path)
 		}
-		required += uint64(info.Size())
+		if snapshot {
+			required += uint64(info.Size())
+		}
 		if required > available {
-			return fmt.Errorf("insufficient space for SQLite snapshot: need at least %d bytes, have %d", required, available)
+			return fmt.Errorf("insufficient space for SQLite update: need at least %d bytes, have %d", required, available)
 		}
 	}
 	if required > available {
@@ -82,13 +84,13 @@ func (s *State) Snapshot() error {
 	if err := s.current(); err != nil {
 		return err
 	}
-	if s.record.Pending == nil || s.record.Snapshot != nil {
+	if s.record.Pending == nil || s.record.Snapshot != nil || s.record.SharedStorage != 0 {
 		return errors.New("expected a pending update without a snapshot")
 	}
 	if err := s.Active().verify(); err != nil {
 		return err
 	}
-	if err := s.checkSpace(); err != nil {
+	if err := s.checkSpace(true); err != nil {
 		return err
 	}
 	if err := os.Mkdir(s.snapshotDir(), 0700); err != nil {

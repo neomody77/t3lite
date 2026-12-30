@@ -65,9 +65,13 @@ func (v Version) verify() error {
 }
 
 type versionRecord struct {
-	Active  Version  `json:"active"`
-	Pending *Version `json:"pending,omitempty"`
-	// Null means the old worker may still be writing. A manifest records even absent files.
+	// Older state files only identify a worker; use the launcher for their first control generation.
+	VersionedControl bool     `json:"versionedControl,omitempty"`
+	Active           Version  `json:"active"`
+	Pending          *Version `json:"pending,omitempty"`
+	// A pending trial with shared storage can restart the active worker in place.
+	SharedStorage uint64 `json:"sharedStorage,omitempty"`
+	// A manifest records even absent files.
 	Snapshot map[string]string `json:"snapshot"`
 }
 
@@ -110,6 +114,9 @@ func OpenState(base string, initial Version) (*State, error) {
 	} else {
 		if err := json.Unmarshal(s.published, &s.record); err != nil {
 			return nil, err
+		}
+		if s.record.SharedStorage != 0 && (s.record.Pending == nil || s.record.Snapshot != nil) {
+			return nil, errors.New("invalid shared storage trial")
 		}
 		if s.record.Pending == nil && s.record.Snapshot != nil {
 			return nil, errors.New("snapshot without pending trial")
@@ -166,6 +173,10 @@ func (s *State) save(record versionRecord) error {
 }
 
 func (s *State) Begin(next Version) error {
+	return s.begin(next, 0, 0)
+}
+
+func (s *State) begin(next Version, activeStorage, nextStorage uint64) error {
 	if err := s.current(); err != nil {
 		return err
 	}
@@ -181,23 +192,26 @@ func (s *State) Begin(next Version) error {
 	if err := os.RemoveAll(s.snapshotDir()); err != nil {
 		return err
 	}
-	if err := s.checkSpace(); err != nil {
+	if activeStorage != nextStorage {
+		nextStorage = 0
+	}
+	if err := s.checkSpace(nextStorage == 0); err != nil {
 		return err
 	}
-	return s.save(versionRecord{Active: s.Active(), Pending: &next})
+	return s.save(versionRecord{VersionedControl: s.record.VersionedControl, Active: s.Active(), Pending: &next, SharedStorage: nextStorage})
 }
 
 func (s *State) Commit() error {
 	if err := s.current(); err != nil {
 		return err
 	}
-	if s.record.Snapshot == nil {
-		return errors.New("no snapshotted trial to commit")
+	if s.record.Pending == nil || (s.record.Snapshot == nil && s.record.SharedStorage == 0) {
+		return errors.New("no compatible or snapshotted trial to commit")
 	}
 	if err := s.record.Pending.verify(); err != nil {
 		return err
 	}
-	return s.save(versionRecord{Active: *s.record.Pending})
+	return s.save(versionRecord{VersionedControl: true, Active: *s.record.Pending})
 }
 
 func (s *State) Rollback() error {
@@ -215,5 +229,5 @@ func (s *State) Rollback() error {
 	if err := s.Active().verify(); err != nil {
 		return err
 	}
-	return s.save(versionRecord{Active: s.Active()})
+	return s.save(versionRecord{VersionedControl: s.record.VersionedControl, Active: s.Active()})
 }
