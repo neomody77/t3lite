@@ -4,23 +4,28 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 INSTALL_APP="${INSTALL_APP:-0}"
-UPDATE_URL_ARG=""
+SHELL_MODE=0
+WEB_URL_ARG=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --install)
       INSTALL_APP=1
       shift
       ;;
-    --update-url)
+    --tshell|--shell)
+      SHELL_MODE=1
+      shift
+      ;;
+    --web-url)
       if [[ $# -lt 2 || -z "${2:-}" ]]; then
-        echo "ERROR: --update-url requires a value." >&2
+        echo "ERROR: --web-url requires a value." >&2
         exit 1
       fi
-      UPDATE_URL_ARG="$2"
+      WEB_URL_ARG="$2"
       shift 2
       ;;
-    --update-url=*)
-      UPDATE_URL_ARG="${1#*=}"
+    --web-url=*)
+      WEB_URL_ARG="${1#*=}"
       shift
       ;;
     *)
@@ -29,30 +34,32 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+
+if [[ "$SHELL_MODE" == "1" ]]; then
+  APP_DISPLAY_NAME="TShell"
+  APP_EXEC_NAME="TShell"
+  APP_BUNDLE_ID="cc.shdev.tshell.mac"
+  STARTUP_MODE="launcher"
+else
+  APP_DISPLAY_NAME="T3Lite"
+  APP_EXEC_NAME="T3Lite"
+  APP_BUNDLE_ID="cc.shdev.t3lite.mac"
+  STARTUP_MODE="default-app"
+fi
+
 BUILD_DIR="$SCRIPT_DIR/.build"
 DIST_DIR="$SCRIPT_DIR/dist"
-APP_DIR="$DIST_DIR/T3Lite.app"
-WEB_OUT="$BUILD_DIR/web-dist"
-HELPER_BIN="$BUILD_DIR/t3lite-mac-helper"
-SWIFT_BIN="$BUILD_DIR/T3Lite"
+APP_DIR="$DIST_DIR/${APP_EXEC_NAME}.app"
+APP_BIN="$BUILD_DIR/${APP_EXEC_NAME}"
 ICONSET_DIR="$BUILD_DIR/AppIcon.iconset"
 ICNS_PATH="$BUILD_DIR/AppIcon.icns"
 
-NODE_BIN_DIR="${NODE_BIN_DIR:-}"
-if [[ -n "$NODE_BIN_DIR" && -d "$NODE_BIN_DIR" ]]; then
-  export PATH="$NODE_BIN_DIR:$PATH"
-elif ! command -v node >/dev/null 2>&1; then
-  for candidate in "$HOME"/.local/share/fnm/node-versions/*/installation/bin; do
-    if [[ -x "$candidate/node" ]]; then
-      export PATH="$candidate:$PATH"
-      break
-    fi
-  done
-fi
-export PATH="$REPO_ROOT/clients/web/node_modules/.bin:$REPO_ROOT/node_modules/.bin:$PATH"
-export npm_config_manage_package_manager_versions=false
-
 GO_BIN="${GO_BIN:-$(command -v go || true)}"
+if [[ -z "$GO_BIN" || ! -x "$GO_BIN" ]]; then
+  if [[ -x "/opt/homebrew/bin/go" ]]; then
+    GO_BIN="/opt/homebrew/bin/go"
+  fi
+fi
 if [[ -z "$GO_BIN" || ! -x "$GO_BIN" ]]; then
   for candidate in "$HOME"/go/pkg/mod/golang.org/toolchain@*/bin/go; do
     if [[ -x "$candidate" ]]; then
@@ -66,125 +73,78 @@ if [[ -z "$GO_BIN" || ! -x "$GO_BIN" ]]; then
   exit 1
 fi
 
-read_env_local_var() {
-  local key="$1"
-  node -e '
-    const fs = require("node:fs");
-    const util = require("node:util");
-    const file = process.argv[1];
-    const key = process.argv[2];
-    if (!fs.existsSync(file)) process.exit(0);
-    const parsed = util.parseEnv(fs.readFileSync(file, "utf8"));
-    const value = parsed[key];
-    if (typeof value === "string" && value.trim() !== "") {
-      process.stdout.write(value.trim());
-    }
-  ' "$REPO_ROOT/.env.local" "$key"
+read_env_local_web_url() {
+  local file="$REPO_ROOT/.env.local"
+  [[ -f "$file" ]] || return 0
+  awk -F= '/^[[:space:]]*T3LITE_MACOS_WEB_URL[[:space:]]*=/{sub(/^[^=]*=/,""); gsub(/^[[:space:]"'"'"']+|[[:space:]"'"'"']+$/,""); print; exit}' "$file"
 }
 
-RESOLVED_UPDATE_URL="${UPDATE_URL_ARG:-${T3LITE_MACOS_UPDATE_URL:-}}"
-if [[ -z "$RESOLVED_UPDATE_URL" ]]; then
-  RESOLVED_UPDATE_URL="$(read_env_local_var T3LITE_MACOS_UPDATE_URL)"
+RESOLVED_WEB_URL="${WEB_URL_ARG:-${T3LITE_MACOS_WEB_URL:-}}"
+if [[ -z "$RESOLVED_WEB_URL" ]]; then
+  RESOLVED_WEB_URL="$(read_env_local_web_url || true)"
 fi
-RESOLVED_ALLOW_LOCAL_HTTP="${T3LITE_MACOS_UPDATE_ALLOW_LOCAL_HTTP:-}"
-if [[ -z "$RESOLVED_ALLOW_LOCAL_HTTP" ]]; then
-  RESOLVED_ALLOW_LOCAL_HTTP="$(read_env_local_var T3LITE_MACOS_UPDATE_ALLOW_LOCAL_HTTP)"
+if [[ -z "$RESOLVED_WEB_URL" ]]; then
+  RESOLVED_WEB_URL="https://app.example.test"
 fi
-if [[ -n "$RESOLVED_UPDATE_URL" ]]; then
-  RESOLVED_UPDATE_URL="$(
-    node --input-type=module -e '
-      import { resolveT3liteUpdateUrl } from "./scripts/lib/mobile-update-source.ts";
-      const raw = process.argv[1];
-      const allowLocal = process.argv[2] === "1";
-      const resolved = resolveT3liteUpdateUrl(raw, allowLocal);
-      if (!resolved) {
-        throw new Error("T3LITE_MACOS_UPDATE_URL must not be empty.");
-      }
-      const parsed = new URL(resolved);
-      if (!/^\/[A-Za-z0-9/_-]+\/macos\/manifest\.json$/.test(parsed.pathname)) {
-        throw new Error("T3LITE_MACOS_UPDATE_URL must use a /<prefix>/macos/manifest.json path.");
-      }
-      process.stdout.write(resolved);
-    ' "$RESOLVED_UPDATE_URL" "${RESOLVED_ALLOW_LOCAL_HTTP:-0}"
-  )"
+if [[ ! "$RESOLVED_WEB_URL" =~ ^https?://[^[:space:]/]+ ]]; then
+  echo "ERROR: Invalid web URL: $RESOLVED_WEB_URL (expected http:// or https:// with host)." >&2
+  exit 1
 fi
+RESOLVED_WEB_URL="${RESOLVED_WEB_URL%/}"
 
 mkdir -p "$BUILD_DIR" "$DIST_DIR"
 
-echo "==> [1/5] Building Go Tailcat helper"
+echo "==> [1/3] Building single-binary Go + Wails macOS app (${APP_DISPLAY_NAME})"
 (
-  cd "$SCRIPT_DIR/helper"
-  GOTOOLCHAIN="${GOTOOLCHAIN:-auto}" CGO_ENABLED=0 "$GO_BIN" build -trimpath -ldflags="-s -w" -o "$HELPER_BIN" .
+  cd "$SCRIPT_DIR"
+  GOTOOLCHAIN="${GOTOOLCHAIN:-auto}" CGO_ENABLED=1 MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-14.0}" "$GO_BIN" build \
+    -tags "production,devtools" \
+    -trimpath \
+    -ldflags="-s -w" \
+    -o "$APP_BIN" .
 )
 
-echo "==> [2/5] Building standalone clients/web bundle (no tailcat.wasm)"
-rm -rf "$WEB_OUT"
-(
-  cd "$REPO_ROOT/clients/web"
-  env \
-    -u VITE_RTC_ASSETS \
-    VITE_HOSTED_APP_CHANNEL=latest \
-    T3CODE_WEB_SOURCEMAP=0 \
-    vp build --outDir "$WEB_OUT" --emptyOutDir
-)
-if [[ ! -f "$WEB_OUT/index.html" ]]; then
-  echo "ERROR: Missing $WEB_OUT/index.html" >&2
-  exit 1
-fi
-# Ensure no tailcat.wasm or Vite build metadata sneaks into the native macOS bundle.
-find "$WEB_OUT" -iname "*tailcat*.wasm" -delete
-rm -rf "$WEB_OUT/.vite"
-
-echo "==> [3/5] Generating AppIcon.icns"
+echo "==> [2/3] Generating AppIcon.icns"
 SRC_ICON="$REPO_ROOT/clients/web/public/icon-512x512.png"
+ICON_INPUT="$SRC_ICON"
+if [[ "$SHELL_MODE" == "1" ]]; then
+  WORK_ICON="$BUILD_DIR/tshell-icon-512.png"
+  sips -r 90 "$SRC_ICON" --out "$WORK_ICON" >/dev/null
+  ICON_INPUT="$WORK_ICON"
+fi
 rm -rf "$ICONSET_DIR" "$ICNS_PATH"
 mkdir -p "$ICONSET_DIR"
 for size in 16 32 128 256 512; do
-  sips -z "$size" "$size" "$SRC_ICON" --out "$ICONSET_DIR/icon_${size}x${size}.png" >/dev/null
+  sips -z "$size" "$size" "$ICON_INPUT" --out "$ICONSET_DIR/icon_${size}x${size}.png" >/dev/null
   double=$((size * 2))
   if [[ "$double" -le 512 ]]; then
-    sips -z "$double" "$double" "$SRC_ICON" --out "$ICONSET_DIR/icon_${size}x${size}@2x.png" >/dev/null
+    sips -z "$double" "$double" "$ICON_INPUT" --out "$ICONSET_DIR/icon_${size}x${size}@2x.png" >/dev/null
   fi
 done
 iconutil -c icns "$ICONSET_DIR" -o "$ICNS_PATH"
 
-echo "==> [4/5] Compiling Swift WKWebView shell"
-/usr/bin/swiftc -O \
-  -framework Cocoa \
-  -framework WebKit \
-  -o "$SWIFT_BIN" \
-  "$SCRIPT_DIR/Sources/T3LiteMac/main.swift"
-
-echo "==> [5/5] Assembling and signing T3Lite.app"
-rm -rf "$APP_DIR"
+echo "==> [3/3] Assembling and signing ${APP_EXEC_NAME}.app"
+rm -rf "$APP_DIR" "$BUILD_DIR/web-dist" "$BUILD_DIR/t3lite-mac-helper"
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
-cp "$SWIFT_BIN" "$APP_DIR/Contents/MacOS/T3Lite"
-cp "$HELPER_BIN" "$APP_DIR/Contents/MacOS/t3lite-mac-helper"
-chmod +x "$APP_DIR/Contents/MacOS/T3Lite" "$APP_DIR/Contents/MacOS/t3lite-mac-helper"
+cp "$APP_BIN" "$APP_DIR/Contents/MacOS/${APP_EXEC_NAME}"
+chmod +x "$APP_DIR/Contents/MacOS/${APP_EXEC_NAME}"
 cp "$SCRIPT_DIR/Info.plist" "$APP_DIR/Contents/Info.plist"
 cp "$ICNS_PATH" "$APP_DIR/Contents/Resources/AppIcon.icns"
-cp -R "$WEB_OUT" "$APP_DIR/Contents/Resources/web"
 
-APP_VERSION="$(node -e 'const pkg = require(process.argv[1]); process.stdout.write(String(pkg.version || "0.0.0"));' "$REPO_ROOT/clients/web/package.json")"
-GIT_COMMIT="$(git -C "$REPO_ROOT" rev-parse --short HEAD 2>/dev/null || echo "")"
-BUILT_AT="$(date -u +%Y-%m-%dT%H:%M:%S.000Z)"
-node "$REPO_ROOT/scripts/build-macos-web-update.ts" \
-  --write-meta "$APP_DIR/Contents/Resources/web-meta.json" \
-  --web-dir "$APP_DIR/Contents/Resources/web" \
-  --version "$APP_VERSION" \
-  --commit "$GIT_COMMIT" \
-  --created-at "$BUILT_AT" \
-  --bridge-version 1
+PLIST="$APP_DIR/Contents/Info.plist"
+set_plist_string() {
+  local key="$1"
+  local value="$2"
+  /usr/libexec/PlistBuddy -c "Delete :${key}" "$PLIST" >/dev/null 2>&1 || true
+  /usr/libexec/PlistBuddy -c "Add :${key} string ${value}" "$PLIST"
+}
 
-if [[ -n "$RESOLVED_UPDATE_URL" ]]; then
-  echo "==> Embedding macOS Web OTA feed URL in Info.plist"
-  /usr/libexec/PlistBuddy -c "Delete :T3LiteWebUpdateURL" "$APP_DIR/Contents/Info.plist" >/dev/null 2>&1 || true
-  /usr/libexec/PlistBuddy -c "Add :T3LiteWebUpdateURL string $RESOLVED_UPDATE_URL" "$APP_DIR/Contents/Info.plist"
-  if [[ "$RESOLVED_ALLOW_LOCAL_HTTP" == "1" ]]; then
-    /usr/libexec/PlistBuddy -c "Delete :T3LiteWebUpdateAllowLocalHTTP" "$APP_DIR/Contents/Info.plist" >/dev/null 2>&1 || true
-    /usr/libexec/PlistBuddy -c "Add :T3LiteWebUpdateAllowLocalHTTP bool true" "$APP_DIR/Contents/Info.plist"
-  fi
-fi
+set_plist_string "CFBundleDisplayName" "$APP_DISPLAY_NAME"
+set_plist_string "CFBundleName" "$APP_DISPLAY_NAME"
+set_plist_string "CFBundleExecutable" "$APP_EXEC_NAME"
+set_plist_string "CFBundleIdentifier" "$APP_BUNDLE_ID"
+set_plist_string "T3LiteWebURL" "$RESOLVED_WEB_URL"
+set_plist_string "TShellStartupMode" "$STARTUP_MODE"
 
 if [[ -n "${CODESIGN_IDENTITY:-}" ]]; then
   SIGN_IDENTITY="$CODESIGN_IDENTITY"
@@ -213,24 +173,24 @@ sign_target() {
 }
 
 echo "==> Signing with identity: $SIGN_IDENTITY"
-sign_target "$APP_DIR/Contents/MacOS/t3lite-mac-helper"
 sign_target "$APP_DIR"
 codesign --verify --deep --strict --verbose=2 "$APP_DIR"
 
+INSTALL_TARGET="/Applications/${APP_EXEC_NAME}.app"
 if [[ "$INSTALL_APP" == "1" ]]; then
-  echo "==> Installing to /Applications/T3Lite.app"
-  osascript -e 'tell application "T3Lite" to quit' 2>/dev/null || true
-  rm -rf /Applications/T3Lite.app
-  ditto "$APP_DIR" /Applications/T3Lite.app
-  xattr -dr com.apple.quarantine /Applications/T3Lite.app 2>/dev/null || true
+  echo "==> Installing to ${INSTALL_TARGET}"
+  osascript -e "tell application \"${APP_DISPLAY_NAME}\" to quit" 2>/dev/null || true
+  rm -rf "$INSTALL_TARGET"
+  ditto "$APP_DIR" "$INSTALL_TARGET"
+  xattr -dr com.apple.quarantine "$INSTALL_TARGET" 2>/dev/null || true
   LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
   "$LSREGISTER" -u "$APP_DIR" 2>/dev/null || true
   rm -rf "$APP_DIR"
-  "$LSREGISTER" -f /Applications/T3Lite.app
-  codesign --verify --deep --strict --verbose=2 /Applications/T3Lite.app
-  echo "==> Done: /Applications/T3Lite.app"
-  du -sh /Applications/T3Lite.app /Applications/T3Lite.app/Contents/MacOS/T3Lite /Applications/T3Lite.app/Contents/MacOS/t3lite-mac-helper /Applications/T3Lite.app/Contents/Resources/web
+  "$LSREGISTER" -f "$INSTALL_TARGET"
+  codesign --verify --deep --strict --verbose=2 "$INSTALL_TARGET"
+  echo "==> Done: ${INSTALL_TARGET}"
+  du -sh "$INSTALL_TARGET" "$INSTALL_TARGET/Contents/MacOS/${APP_EXEC_NAME}"
 else
   echo "==> Done: $APP_DIR"
-  du -sh "$APP_DIR" "$APP_DIR/Contents/MacOS/T3Lite" "$APP_DIR/Contents/MacOS/t3lite-mac-helper" "$APP_DIR/Contents/Resources/web"
+  du -sh "$APP_DIR" "$APP_DIR/Contents/MacOS/${APP_EXEC_NAME}"
 fi

@@ -28,6 +28,10 @@
   <true/>
   <key>NSPrincipalClass</key>
   <string>NSApplication</string>
+  <key>T3LiteWebURL</key>
+  <string>https://app.example.test</string>
+  <key>TShellStartupMode</key>
+  <string>default-app</string>
   <key>CFBundleURLTypes</key>
   <array>
     <dict>
@@ -38,13 +42,29 @@
         <string>t3lite</string>
       </array>
     </dict>
+    <dict>
+      <key>CFBundleURLName</key>
+      <string>TShell Link</string>
+      <key>CFBundleURLSchemes</key>
+      <array>
+        <string>tshell</string>
+      </array>
+    </dict>
   </array>
   <key>NSAppTransportSecurity</key>
   <dict>
     <key>NSAllowsLocalNetworking</key>
     <true/>
-    <key>NSAllowsArbitraryLoads</key>
-    <true/>
+    <key>NSExceptionDomains</key>
+    <dict>
+      <key>tshell.localhost</key>
+      <dict>
+        <key>NSIncludesSubdomains</key>
+        <true/>
+        <key>NSExceptionAllowsInsecureHTTPLoads</key>
+        <true/>
+      </dict>
+    </dict>
   </dict>
 </dict>
 </plist>
