@@ -886,7 +886,17 @@ func (e *Engine) dispatch(ctx context.Context, cmd Object, launch *launchAttempt
 		case "delegated_task.request", "delegated_task.wake-policy", "delegated_task.completion-delivery.acknowledge", "delegated_task.completion-delivery.dispose":
 			return e.dispatchDelegatedCommand(tx, cmd)
 		}
-		p, err := tx.Get("thread", threadID)
+		baseOnly := false
+		var p Object
+		if canUseThreadBase(kind) {
+			p, baseOnly, err = tx.GetThreadBase(threadID)
+			if err == nil && baseOnly && needsFullThreadTurnItems(kind, p, cmd) {
+				p, err = tx.Get("thread", threadID)
+				baseOnly = false
+			}
+		} else {
+			p, err = tx.Get("thread", threadID)
+		}
 		if kind == "thread.create" {
 			existing := err == nil
 			if launch != nil {
@@ -965,7 +975,7 @@ func (e *Engine) dispatch(ctx context.Context, cmd Object, launch *launchAttempt
 		eventType := ""
 		switch kind {
 		case "message.dispatch":
-			err = e.enqueueMessage(tx, p, cmd)
+			err = e.enqueueMessageWithMode(tx, p, cmd, baseOnly)
 		case "thread.archive", "thread.unarchive", "thread.delete":
 			if kind == "thread.delete" && cmd["onlyIfUnused"] == true && (len(Arr(p["runs"])) > 0 || len(Arr(p["messages"])) > 0) {
 				return unchanged, nil
@@ -1180,13 +1190,14 @@ func (e *Engine) dispatch(ctx context.Context, cmd Object, launch *launchAttempt
 			}
 		}
 		if bumpUpdatedAt {
-			if err = persist(tx, p); err != nil {
+			p["updatedAt"] = Now()
+		}
+		if baseOnly {
+			if err = tx.PutThreadBase(threadID, p); err != nil {
 				return nil, err
 			}
-		} else {
-			if err = tx.Put("thread", threadID, p); err != nil {
-				return nil, err
-			}
+		} else if err = tx.Put("thread", threadID, p); err != nil {
+			return nil, err
 		}
 		settled = kind == "thread.settle" || kind == "thread.auto-settle"
 		return Object{"sequence": tx.Sequence()}, nil
@@ -1224,7 +1235,50 @@ func (e *Engine) dispatch(ctx context.Context, cmd Object, launch *launchAttempt
 	return result, coreCommandError(cmd, dispatchErr)
 }
 
+func needsFullThreadTurnItems(kind string, p, cmd Object) bool {
+	if kind == "message.dispatch" {
+		if activeCoreRun(p) != nil || cmd["manualContinuationOfRunId"] != nil || cmd["usageLimitContinuationOfRunId"] != nil {
+			return true
+		}
+		return hasFailedCoreRun(p)
+	}
+	if kind == "thread.settle" || kind == "thread.auto-settle" {
+		return hasFailedCoreRun(p)
+	}
+	if kind == "thread.metadata.update" && cmd["limitRecovery"] != nil {
+		return true
+	}
+	return false
+}
+
+func hasFailedCoreRun(p Object) bool {
+	runs := Arr(p["runs"])
+	for i := len(runs) - 1; i >= 0; i-- {
+		if Text(Obj(runs[i])["status"]) == "failed" {
+			return true
+		}
+	}
+	return false
+}
+
+func canUseThreadBase(kind string) bool {
+	switch kind {
+	case "message.dispatch",
+		"thread.settle", "thread.unsettle",
+		"thread.snooze", "thread.unsnooze",
+		"thread.pin", "thread.unpin",
+		"thread.tag.set", "thread.visit", "thread.mark-unread",
+		"thread.metadata.update", "thread.auto-settle.set", "thread.runtime-mode.set":
+		return true
+	}
+	return false
+}
+
 func (e *Engine) enqueueMessage(tx *store.Tx, p, cmd Object) error {
+	return e.enqueueMessageWithMode(tx, p, cmd, false)
+}
+
+func (e *Engine) enqueueMessageWithMode(tx *store.Tx, p, cmd Object, baseOnly bool) error {
 	t := Obj(p["thread"])
 	threadID := Text(t["id"])
 	if Obj(cmd["context"])["guest"] != nil || cmd["guestMessageId"] != nil {
@@ -1324,18 +1378,47 @@ func (e *Engine) enqueueMessage(tx *store.Tx, p, cmd Object) error {
 	if err := emit(tx, threadID, "message.updated", message); err != nil {
 		return err
 	}
-	item := newItem(p, "item:"+messageID, threadID, runID, nodeID, "user_message")
-	copyFields(item, message, "createdBy", "creationSource", "text", "attachments", "context")
-	item["messageId"] = messageID
-	if queuedBehind {
-		item["status"] = "pending"
-		item["inputIntent"] = "queued_turn"
+	if baseOnly {
+		nextOrd, ordErr := tx.NextSplitTurnItemOrdinal(threadID)
+		if ordErr != nil {
+			return ordErr
+		}
+		item := Object{
+			"id": "item:" + messageID, "threadId": threadID, "runId": runID, "nodeId": nodeID,
+			"providerThreadId": nil, "providerTurnId": nil, "nativeItemRef": nil, "parentItemId": nil,
+			"ordinal": nextOrd, "status": "completed", "title": nil,
+			"startedAt": now, "completedAt": nil, "updatedAt": now, "type": "user_message",
+		}
+		copyFields(item, message, "createdBy", "creationSource", "text", "attachments", "context")
+		item["messageId"] = messageID
+		if queuedBehind {
+			item["status"] = "pending"
+			item["inputIntent"] = "queued_turn"
+		} else {
+			item["inputIntent"] = "turn_start"
+			item["completedAt"] = now
+		}
+		item = store.NormalizeTurnItem(item)
+		if err := tx.UpsertSplitTurnItem(threadID, item, true); err != nil {
+			return err
+		}
+		if err := emit(tx, threadID, "turn-item.updated", item); err != nil {
+			return err
+		}
 	} else {
-		item["inputIntent"] = "turn_start"
-		item["completedAt"] = now
-	}
-	if err := putItem(tx, p, item); err != nil {
-		return err
+		item := newItem(p, "item:"+messageID, threadID, runID, nodeID, "user_message")
+		copyFields(item, message, "createdBy", "creationSource", "text", "attachments", "context")
+		item["messageId"] = messageID
+		if queuedBehind {
+			item["status"] = "pending"
+			item["inputIntent"] = "queued_turn"
+		} else {
+			item["inputIntent"] = "turn_start"
+			item["completedAt"] = now
+		}
+		if err := putItem(tx, p, item); err != nil {
+			return err
+		}
 	}
 	return tx.Enqueue(runID, "run", Object{"threadId": threadID, "runId": runID})
 }

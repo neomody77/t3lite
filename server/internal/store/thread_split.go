@@ -448,6 +448,159 @@ func (t *Tx) isThreadSplit(id string) (bool, int, int, error) {
 	return true, hasItems, hasVisible, nil
 }
 
+// GetThreadBase decodes only records.body for a thread without reassembling
+// split turnItems/visibleTurnItems rows. It returns split=true when the thread
+// stores turn items in thread_split_* tables.
+func (t *Tx) GetThreadBase(id string) (Object, bool, error) {
+	var raw string
+	err := t.tx.QueryRow("SELECT body FROM records WHERE kind='thread' AND id=?", id).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, ErrNotFound
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	v, err := decode(raw)
+	if err != nil {
+		return nil, false, err
+	}
+	split, _, _, err := t.isThreadSplit(id)
+	if err != nil {
+		return nil, false, err
+	}
+	return v, split, nil
+}
+
+// PutThreadBase updates records.body for an already-split thread without
+// scanning or rewriting thread_turn_items / thread_visible_items.
+func (t *Tx) PutThreadBase(id string, obj Object) error {
+	clean := make(Object, len(obj))
+	for k, v := range obj {
+		if k == "turnItems" || k == "visibleTurnItems" {
+			continue
+		}
+		clean[k] = v
+	}
+	raw, err := encode(clean)
+	if err != nil {
+		return err
+	}
+	if _, err = t.tx.Exec(`
+		INSERT INTO records(kind,id,body) VALUES('thread',?,?)
+		ON CONFLICT(kind,id) DO UPDATE SET body=excluded.body
+	`, id, raw); err != nil {
+		return err
+	}
+	t.touchThreadRevision(id)
+	return nil
+}
+
+// NextSplitTurnItemOrdinal computes the next turn item ordinal in O(1) using
+// the thread_turn_items_ord index without loading historical items.
+func (t *Tx) NextSplitTurnItemOrdinal(id string) (int, error) {
+	var lastBody sql.NullString
+	err := t.tx.QueryRow(
+		"SELECT body FROM thread_turn_items WHERE thread_id=? ORDER BY ord DESC LIMIT 1",
+		id,
+	).Scan(&lastBody)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	if !lastBody.Valid || lastBody.String == "" {
+		return 0, nil
+	}
+	var item Object
+	if err = json.Unmarshal([]byte(lastBody.String), &item); err != nil {
+		return 0, err
+	}
+	return NextTurnItemOrdinal(Object{"turnItems": []any{item}}), nil
+}
+
+// UpsertSplitTurnItem writes one turn item row in O(1) and optionally appends
+// its reference row to thread_visible_items.
+func (t *Tx) UpsertSplitTurnItem(id string, item Object, visible bool) error {
+	itemID, _ := item["id"].(string)
+	if itemID == "" {
+		return errors.New("turn item id is required")
+	}
+	bodyBytes, err := json.Marshal(item)
+	if err != nil {
+		return err
+	}
+	digest := sha256Hex(bodyBytes)
+
+	var existingOrd int
+	err = t.tx.QueryRow(
+		"SELECT ord FROM thread_turn_items WHERE thread_id=? AND item_id=?",
+		id, itemID,
+	).Scan(&existingOrd)
+	isNew := errors.Is(err, sql.ErrNoRows)
+	if err != nil && !isNew {
+		return err
+	}
+
+	var ord int
+	if isNew {
+		var maxOrd int
+		if err = t.tx.QueryRow(
+			"SELECT COALESCE(MAX(ord), -1) FROM thread_turn_items WHERE thread_id=?",
+			id,
+		).Scan(&maxOrd); err != nil {
+			return err
+		}
+		ord = maxOrd + 1
+	} else {
+		ord = existingOrd
+	}
+
+	if _, err = t.tx.Exec(`
+		INSERT INTO thread_turn_items(thread_id,item_id,ord,digest,body)
+		VALUES(?,?,?,?,?)
+		ON CONFLICT(thread_id,item_id) DO UPDATE SET
+			digest=excluded.digest,
+			body=excluded.body
+	`, id, itemID, ord, digest, string(bodyBytes)); err != nil {
+		return err
+	}
+
+	addedVisible := 0
+	if visible && isNew {
+		var maxPos int
+		if err = t.tx.QueryRow(
+			"SELECT COALESCE(MAX(position), -1) FROM thread_visible_items WHERE thread_id=?",
+			id,
+		).Scan(&maxPos); err != nil {
+			return err
+		}
+		pos := maxPos + 1
+		refDigest := sha256Hex([]byte(fmt.Sprintf("ref:%d:%s:%s:%s", pos, "local", id, itemID)))
+		if _, err = t.tx.Exec(`
+			INSERT INTO thread_visible_items(thread_id,position,is_ref,visibility,source_thread_id,source_item_id,digest,item_json)
+			VALUES(?,?,?,?,?,?,?,?)
+		`, id, pos, 1, "local", id, itemID, refDigest, nil); err != nil {
+			return err
+		}
+		addedVisible = 1
+	}
+
+	addedItem := 0
+	if isNew {
+		addedItem = 1
+	}
+	if _, err = t.tx.Exec(`
+		UPDATE thread_split_meta
+		SET item_count = item_count + ?, visible_count = visible_count + ?
+		WHERE thread_id = ?
+	`, addedItem, addedVisible, id); err != nil {
+		return err
+	}
+	t.touchThreadRevision(id)
+	return nil
+}
+
 func (t *Tx) attachThreadSplit(id string, obj Object) error {
 	split, hasItems, hasVisible, err := t.isThreadSplit(id)
 	if err != nil || !split {

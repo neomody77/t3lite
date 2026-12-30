@@ -956,7 +956,7 @@ func (s *Server) protect(mux *http.ServeMux, pattern, scope string, h http.Handl
 
 // Each replay item waits for a client ACK. Bound shell recovery so an old cache
 // cannot turn thousands of historical events into thousands of network round trips.
-const maxShellResumeEvents = 512
+const maxShellResumeEvents = 64
 
 func (s *Server) httpShell(w http.ResponseWriter, r *http.Request) {
 	var v Object
