@@ -1,5 +1,4 @@
 import { MessageId, ThreadId } from "@t3tools/contracts";
-import { AtomRegistry } from "effect/reactivity";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import type { ChatMessage } from "../../types";
@@ -8,7 +7,8 @@ import {
   createOptimisticBlobPreviews,
   dropOptimisticHandoff,
   emptyOptimisticUserMessages,
-  loadedHandoffMessageIdsAtom,
+  latestSavedUserMessageId,
+  optimisticThread,
   reconcileOptimisticUserMessages,
 } from "./optimisticUserMessages";
 
@@ -126,48 +126,90 @@ describe("optimistic user messages", () => {
   });
 });
 
-class FakeImage {
-  static readonly created: FakeImage[] = [];
-  src = "";
-  private readonly listeners = new Map<string, () => void>();
-  constructor() {
-    FakeImage.created.push(this);
-  }
-  addEventListener(type: string, listener: () => void) {
-    this.listeners.set(type, listener);
-  }
-  fire(type: "load" | "error") {
-    this.listeners.get(type)?.();
-  }
-}
-
-describe("handoff preloads", () => {
-  it("reports a handoff loaded, and revokes its blobs, once every server preview loads", async () => {
-    vi.stubGlobal("Image", FakeImage);
-    try {
-      using revoke = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => undefined);
-      FakeImage.created.length = 0;
-      const registry = AtomRegistry.make();
-      const atom = loadedHandoffMessageIdsAtom(
-        JSON.stringify([
-          ["m-loaded", ["https://server/a.png", "https://server/b.png"], ["blob:a", "blob:b"]],
-          ["m-failed", ["https://server/c.png"], ["blob:c"]],
-        ]),
-      );
-      const release = registry.mount(atom);
-      const image = (src: string) => FakeImage.created.find((candidate) => candidate.src === src);
-
-      image("https://server/a.png")?.fire("load");
-      image("https://server/c.png")?.fire("error");
-      await Promise.resolve();
-      expect(registry.get(atom)).toEqual([]);
-
-      image("https://server/b.png")?.fire("load");
-      await vi.waitFor(() => expect(registry.get(atom)).toEqual(["m-loaded"]));
-      expect(revoke.mock.calls.map(([url]) => url)).toEqual(["blob:a", "blob:b"]);
-      release();
-    } finally {
-      vi.unstubAllGlobals();
-    }
+describe("scoped optimistic sends", () => {
+  it("routes late ACK and failure to the sending environment and thread after switching", () => {
+    using revoke = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+    const first = optimisticThread("one/a", threadA);
+    const otherThread = optimisticThread("one/b", threadB);
+    const otherEnvironment = optimisticThread("two/a", threadA);
+    const pending = message("same", "blob:pending");
+    const leave = first.subscribe(() => {});
+    first.send(pending);
+    first.send(message("later"));
+    leave();
+    otherThread.send(message("same"));
+    otherEnvironment.send(message("same"));
+    first.accept(pending.id);
+    expect(revoke).not.toHaveBeenCalled();
+    const back = optimisticThread("one/a", threadA);
+    back.update((state) => reconcileOptimisticUserMessages(state, threadA, ids("unrelated")));
+    expect(back.snapshot().messages).toEqual([
+      { ...pending, dispatchAccepted: true },
+      message("later"),
+    ]);
+    expect(otherThread.snapshot().messages).toEqual([message("same")]);
+    expect(otherEnvironment.snapshot().messages).toEqual([message("same")]);
+    first.fail(message("later"));
+    expect(back.snapshot().messages).toHaveLength(1);
+    back.update((state) => reconcileOptimisticUserMessages(state, threadA, ids("same")));
+    expect(back.snapshot().messages).toEqual([]);
+    expect(revoke.mock.calls).toEqual([["blob:pending"]]);
+    otherThread.fail(message("same"));
+    otherEnvironment.fail(message("same"));
   });
+
+  it("never recreates an echoed row on a delayed ACK after editing or cancellation", () => {
+    const sender = optimisticThread("edit/a", threadA);
+    const row = message("edited");
+    sender.send(row);
+    const back = optimisticThread("edit/a", threadA);
+    back.update((state) => reconcileOptimisticUserMessages(state, threadA, ids("edited")));
+    expect(sender.has(row.id)).toBe(false);
+    sender.accept(row.id);
+    back.update((state) => reconcileOptimisticUserMessages(state, threadA, ids()));
+    expect(back.snapshot().messages).toEqual([]);
+  });
+
+  it("clears a deleted thread without reviving it on a late dispatch result", () => {
+    using revoke = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+    const sender = optimisticThread("deleted/a", threadA);
+    const row = message("deleted", "blob:deleted");
+    sender.send(row);
+    sender.send(row);
+    expect(sender.snapshot().messages).toHaveLength(1);
+    optimisticThread("deleted/a", threadA).clear();
+    sender.accept(row.id);
+    sender.fail(row);
+    expect(sender.snapshot().messages).toEqual([]);
+    expect(revoke.mock.calls).toEqual([["blob:deleted"]]);
+  });
+
+  it("holds previews until the last view detaches and releases failed uploads while away", () => {
+    using revoke = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+    const sender = optimisticThread("previews/a", threadA);
+    const leave = sender.subscribe(() => {});
+    const close = sender.subscribe(() => {});
+    const failed = message("failed", "blob:failed");
+    sender.send(message("echo", "blob:echo"));
+    sender.send(failed);
+    sender.update((state) => reconcileOptimisticUserMessages(state, threadA, ids("echo")));
+    leave();
+    expect(revoke).not.toHaveBeenCalled();
+    close();
+    expect(revoke.mock.calls).toEqual([["blob:echo"]]);
+    sender.fail(failed);
+    expect(revoke.mock.calls).toEqual([["blob:echo"], ["blob:failed"]]);
+    expect(sender.snapshot().messages).toEqual([]);
+  });
+});
+
+it("marks only the latest prompt on ACK or echo, independent of model replies", () => {
+  const prompt = message("prompt");
+  const rows = [message("older"), prompt, { ...message("reply"), role: "assistant" as const }];
+  expect(latestSavedUserMessageId(rows, [prompt], ids("older"))).toBeNull();
+  expect(latestSavedUserMessageId(rows, [], ids("older"))).toBeNull();
+  expect(latestSavedUserMessageId(rows, [{ ...prompt, dispatchAccepted: true }], ids())).toBe(
+    prompt.id,
+  );
+  expect(latestSavedUserMessageId(rows, [], ids("prompt"))).toBe(prompt.id);
 });

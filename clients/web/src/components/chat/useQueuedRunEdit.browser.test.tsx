@@ -82,7 +82,13 @@ vi.mock("../../state/threads", async () => {
           return {
             projection: {
               thread: { id: ref.threadId, activeProviderThreadId: null },
-              runs,
+              runs: runs.map((run) => ({
+                ...run,
+                threadId: ref.threadId,
+                userMessageId: `message:${run.id}`,
+              })),
+              attempts: [],
+              visibleTurnItems: [],
               messages: [],
               providerThreads: [],
               providerSessions: [

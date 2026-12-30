@@ -1760,6 +1760,25 @@ describe("MessagesTimeline automation prompts", () => {
     expect(screen.button(/^Automation/).textContent).toContain("Triage the inbox");
   });
 
+  it("shows Saved only on the confirmed prompt, independent of model activity", async () => {
+    setup();
+    const entries = [message("Earlier", {}, "old"), message("Check this change")];
+    await using screen = await renderTimeline(entries);
+    const saved = page.getByRole("status", { name: "Saved" });
+    await expect.element(saved).not.toBeInTheDocument();
+    await screen.rerender(
+      <MessagesTimeline
+        {...baseProps()}
+        timelineEntries={entries}
+        savedMessageId={MessageId.make("message-1")}
+      />,
+    );
+    await expect.element(saved).toBeVisible();
+    expect(saved.element().parentElement?.parentElement?.textContent).toContain(
+      "Check this change",
+    );
+  });
+
   it("leaves ordinary user messages as full bubbles", async () => {
     setup();
     await using screen = await renderTimeline([message(AUTOMATION_PROMPT)]);
@@ -1899,7 +1918,85 @@ describe("MessagesTimeline agent messages", () => {
   });
 });
 
+function stubVisibleObserver() {
+  const NativeObserver = IntersectionObserver;
+  return stubGlobal(
+    "IntersectionObserver",
+    class extends NativeObserver {
+      constructor(
+        private readonly notify: IntersectionObserverCallback,
+        options?: IntersectionObserverInit,
+      ) {
+        super(notify, options);
+      }
+      override observe(target: Element) {
+        this.notify([{ target, isIntersecting: true } as IntersectionObserverEntry], this);
+      }
+    },
+  );
+}
+
 describe("MessagesTimeline attachments", () => {
+  it("only loads signed covers until a history attachment is opened", async () => {
+    using _observer = stubVisibleObserver();
+    const src = `${location.origin}/api/assets/token/photo.png`;
+    stubbedAsset.url = src;
+    onTestFinished(() => {
+      stubbedAsset.url = "";
+    });
+    const onImageExpand = vi.fn();
+    await using screen = await renderTimeline(
+      [
+        message("", {
+          attachments: [
+            {
+              type: "image",
+              id: "photo",
+              name: "photo.png",
+              mimeType: "image/png",
+              sizeBytes: 120,
+            },
+            { type: "file", id: "clip", name: "clip.mp4", mimeType: "video/mp4", sizeBytes: 200 },
+            { type: "file", id: "track", name: "track.wav", mimeType: "audio/wav", sizeBytes: 300 },
+          ],
+        }),
+        message(
+          "![remote](https://example.invalid/photo.png)\n\n![clip](https://example.invalid/video.mp4)",
+          { role: "assistant" },
+          "reply",
+        ),
+      ],
+      { onImageExpand },
+    );
+    expect(screen.container.querySelector("video, audio[src], [srcset]")).toBeNull();
+    expect(
+      screen.container.querySelector(`img[src="${src}"], img[src^="https://example.invalid/"]`),
+    ).toBeNull();
+    expect(screen.container.querySelector(`img[src="${src}/thumbnail"]`)).not.toBeNull();
+    await click(screen.button("Preview photo.png"));
+    expect(onImageExpand.mock.calls[0]?.[0].images[0].src).toBe(src);
+    await click(screen.button("Preview clip.mp4"));
+    expect(onImageExpand.mock.calls[1]?.[0].images[0].type).toBe("video");
+    await click(screen.button("Preview remote"));
+    expect(onImageExpand.mock.calls[2]?.[0].images[0].src).toBe(
+      "https://example.invalid/photo.png",
+    );
+    await click(screen.button("Preview clip"));
+    expect(onImageExpand.mock.calls[3]?.[0].images[0].src).toBe(
+      "https://example.invalid/video.mp4",
+    );
+    const audio = await vi.waitFor(() => {
+      const element = screen.container.querySelector("audio");
+      expect(element).not.toBeNull();
+      return element!;
+    });
+    expect(audio.hasAttribute("src")).toBe(false);
+    using play = vi.spyOn(audio, "play").mockResolvedValue();
+    await click(screen.button("Play track.wav"));
+    expect(play).toHaveBeenCalledOnce();
+    expect(audio.src).toBe(src);
+  });
+
   it.each(["image", "file"] as const)(
     "copies only matching context records for a wordless %s attachment",
     async (kind) => {
@@ -2027,21 +2124,7 @@ describe("MessagesTimeline attachments", () => {
   );
 
   it.each(["pause", "error"])("unpins audio after %s", async (event) => {
-    const NativeObserver = IntersectionObserver;
-    using _observer = stubGlobal(
-      "IntersectionObserver",
-      class extends NativeObserver {
-        constructor(
-          private readonly notify: IntersectionObserverCallback,
-          options?: IntersectionObserverInit,
-        ) {
-          super(notify, options);
-        }
-        override observe(target: Element) {
-          this.notify([{ target, isIntersecting: true } as IntersectionObserverEntry], this);
-        }
-      },
-    );
+    using _observer = stubVisibleObserver();
     const src =
       "data:audio/wav;base64,UklGRiUAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQEAAACA";
     stubbedAsset.url = src;

@@ -680,6 +680,7 @@ export async function resolveFileAttachmentUrl(input: {
         attachmentId: attachment.id,
         fileName: attachment.name,
         mimeType: videoMimeType(attachment) ?? attachment.mimeType,
+        disposition: "attachment",
       },
     },
   });

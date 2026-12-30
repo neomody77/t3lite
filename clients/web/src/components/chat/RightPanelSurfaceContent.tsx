@@ -11,7 +11,9 @@ import type {
   ThreadPullRequestLink,
 } from "@t3tools/contracts";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+import { isHostPath } from "@t3tools/shared/path";
 import { lazy, Suspense } from "react";
+import { openFolderDialog } from "../files/openFolderDialogStore";
 import { LinkedThreadPane } from "./LinkedThreadPane";
 import SideThreadPane from "./SideThreadPane";
 import { ThreadSubagentsPanel } from "./ThreadSubagentsPanel";
@@ -231,6 +233,61 @@ export function RightPanelSurfaceContent(props: {
           visible={visible && props.activeSurfaceId === surface.id}
         />
       );
+    case "folder": {
+      const files = props.files;
+      const folderLabel =
+        surface.title || surface.rootPath.split(/[\\/]/).filter(Boolean).at(-1) || surface.rootPath;
+      return (
+        <Suspense fallback={null}>
+          <FilePreviewPanel
+            key={`${props.environmentId}:folder:${surface.rootPath}`}
+            environmentId={props.environmentId}
+            cwd={surface.rootPath}
+            projectWorkspaceRoot={files.workspaceRoot ?? null}
+            projectName={folderLabel}
+            projectId={files.projectId}
+            threadRef={threadRef}
+            composerDraftTarget={props.composerDraftTarget}
+            keybindings={props.keybindings}
+            availableEditors={files.availableEditors}
+            openInShortcutEnabled={visible}
+            relativePath={surface.selectedFile ?? null}
+            revealLine={surface.revealLine ?? null}
+            revealRequestId={surface.revealRequestId ?? 0}
+            onOpenFile={(relPath) =>
+              useRightPanelStore.getState().setFolderSelectedFile(threadRef, surface.id, relPath)
+            }
+            onNavigateFolder={(relPath) => {
+              if (relPath === "") {
+                useRightPanelStore.getState().setFolderSelectedFile(threadRef, surface.id, null);
+              } else if (isHostPath(relPath)) {
+                useRightPanelStore.getState().setFolderRoot(threadRef, surface.id, relPath);
+              } else {
+                useRightPanelStore
+                  .getState()
+                  .setFolderSelectedFile(threadRef, surface.id, relPath);
+              }
+            }}
+            folderTrail={surface.folderTrail}
+            onPendingChange={files.onPendingChange}
+            selectedFilePending={false}
+            workspaceMutationId={props.workspaceMutationId}
+            watchEnabled={visible && props.activeSurfaceId === surface.id}
+            folderPathBanner={surface.rootPath}
+            onSwitchFolder={() =>
+              openFolderDialog({
+                threadRef,
+                environmentId: props.environmentId,
+                mode: "switch",
+                surfaceId: surface.id,
+                initialPath: surface.rootPath,
+                workspaceRoot: files.workspaceRoot ?? null,
+              })
+            }
+          />
+        </Suspense>
+      );
+    }
     case "preview":
     case "device":
     case "diff":
@@ -268,6 +325,16 @@ export function RightPanelSurfaceContent(props: {
             onPendingChange={files.onPendingChange}
             selectedFilePending={surface.kind === "file" && files.pendingSurfaceIds.has(surface.id)}
             workspaceMutationId={props.workspaceMutationId}
+            watchEnabled={visible && props.activeSurfaceId === surface.id && !attachment}
+            onSwitchFolder={() =>
+              openFolderDialog({
+                threadRef,
+                environmentId: props.environmentId,
+                mode: "open",
+                initialPath: files.workspaceRoot ?? "",
+                workspaceRoot: files.workspaceRoot ?? null,
+              })
+            }
           />
         </Suspense>
       );

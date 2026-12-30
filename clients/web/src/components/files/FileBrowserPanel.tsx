@@ -13,7 +13,7 @@ import { serializeComposerFileLink } from "@t3tools/shared/composerTrigger";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Cause from "effect/Cause";
 import { T, useGT, useMessages } from "gt-react";
-import { ChevronsDownUpIcon, ChevronsUpDownIcon } from "lucide-react";
+import { ChevronsDownUpIcon, ChevronsUpDownIcon, FolderOpenIcon } from "lucide-react";
 import { type Ref, useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { Button } from "~/components/ui/button";
@@ -66,14 +66,28 @@ interface FileBrowserPanelProps {
   onRefreshSelectedFile?: () => void;
   workspaceMutationId: string | null;
   answersPanelFind?: boolean;
+  onExpandedDirectoriesChange?: ((dirs: readonly string[]) => void) | undefined;
+  isWatching?: boolean | undefined;
+  lastUpdatedAt?: string | null | undefined;
+  onOpenFolderPicker?: (() => void) | undefined;
+  folderPathBanner?: string | null | undefined;
 }
 
 function treePath(entry: ProjectEntry): string {
   return entry.kind === "directory" ? `${entry.path}/` : entry.path;
 }
 
-function RefreshFilesButton(props: { isPending: boolean; onRefresh: () => void }) {
+function RefreshFilesButton(props: {
+  isPending: boolean;
+  isWatching?: boolean | undefined;
+  onRefresh: () => void;
+}) {
   const gt = useGT();
+  const label = props.isPending
+    ? gt("Refreshing…")
+    : props.isWatching
+      ? gt("Watching for changes · Click to refresh")
+      : gt("Refresh files");
   return (
     <Tooltip>
       <TooltipTrigger
@@ -87,9 +101,18 @@ function RefreshFilesButton(props: { isPending: boolean; onRefresh: () => void }
           />
         }
       >
-        <RefreshIcon refreshing={props.isPending} />
+        <span className="relative inline-flex items-center justify-center">
+          <RefreshIcon refreshing={props.isPending} />
+          {props.isWatching ? (
+            <span
+              aria-hidden
+              data-directory-watch-dot="true"
+              className="absolute -top-0.5 -right-0.5 size-1.5 rounded-full bg-emerald-500"
+            />
+          ) : null}
+        </span>
       </TooltipTrigger>
-      <TooltipPopup>{props.isPending ? gt("Refreshing…") : gt("Refresh files")}</TooltipPopup>
+      <TooltipPopup>{label}</TooltipPopup>
     </Tooltip>
   );
 }
@@ -179,7 +202,15 @@ export default function FileBrowserPanel({
   workspaceMutationId,
   hostFolder = false,
   answersPanelFind = false,
+  onExpandedDirectoriesChange,
+  isWatching = false,
+  lastUpdatedAt = null,
+  onOpenFolderPicker,
+  folderPathBanner = null,
 }: FileBrowserPanelProps) {
+  const notifyExpandedDirectories = useStableCallback((dirs: readonly string[]) => {
+    onExpandedDirectoriesChange?.(dirs);
+  });
   const panelPath = (relativePath: string) =>
     hostFolder ? joinHostPath(cwd, relativePath) : relativePath;
   const gt = useGT();
@@ -436,11 +467,14 @@ export default function FileBrowserPanel({
           ...expandedPathsRef.current,
           ...pendingExpandedPaths,
         ]);
+        notifyExpandedDirectories(
+          [...expandedPathsRef.current].map((path) => path.replace(/\/$/, "")),
+        );
       }
     });
     loadExpanded();
     return model.subscribe(loadExpanded);
-  }, [directoryPaths, expansionRoot, load, model, pendingExpandedPaths]);
+  }, [directoryPaths, expansionRoot, load, model, notifyExpandedDirectories, pendingExpandedPaths]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- pushes ignored-file status into the imperative Pierre tree model
   useEffect(() => {
     model.setGitStatus(
@@ -618,7 +652,25 @@ export default function FileBrowserPanel({
         className="flex h-10 min-h-10 shrink-0 items-center gap-1 border-b border-border/60 bg-background px-2 in-data-[preview-panel-mode=inline]:mb-1 in-data-[preview-panel-mode=inline]:h-9 in-data-[preview-panel-mode=inline]:min-h-9 in-data-[preview-panel-mode=inline]:border-b-transparent"
         data-surface-subheader
       >
-        <RefreshFilesButton isPending={isPending} onRefresh={handleRefresh} />
+        <RefreshFilesButton isPending={isPending} isWatching={isWatching} onRefresh={handleRefresh} />
+        {onOpenFolderPicker ? (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label={gt("Open or switch folder")}
+                  onClick={onOpenFolderPicker}
+                />
+              }
+            >
+              <FolderOpenIcon className="size-3.5" />
+            </TooltipTrigger>
+            <TooltipPopup>{gt("Open or switch folder…")}</TooltipPopup>
+          </Tooltip>
+        ) : null}
         <FileSearchField
           ref={searchInputRef}
           name="project-files-search"
@@ -658,6 +710,21 @@ export default function FileBrowserPanel({
           </Tooltip>
         ) : null}
       </div>
+      {folderPathBanner ? (
+        <button
+          type="button"
+          title={
+            lastUpdatedAt
+              ? `${folderPathBanner} · ${gt("Updated {time}", { time: new Date(lastUpdatedAt).toLocaleTimeString() })}`
+              : folderPathBanner
+          }
+          onClick={onOpenFolderPicker}
+          className="flex shrink-0 cursor-pointer items-center gap-1.5 border-b border-border/50 bg-muted/20 px-2.5 py-1 text-left font-mono text-2xs text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground"
+        >
+          <FolderOpenIcon className="size-3 shrink-0" />
+          <span className="min-w-0 flex-1 truncate">{folderPathBanner}</span>
+        </button>
+      ) : null}
       {error || pathSearch.error ? (
         <button
           type="button"

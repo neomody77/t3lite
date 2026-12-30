@@ -341,6 +341,32 @@ describe("composer send recovery", () => {
     expect(store.getDraftThread(draftId)?.threadId).toBe(target.threadId);
     expect(matchingComposerSend(store.getComposerDraft(draftId))).toEqual(identity);
   });
+  it("retires an echoed send before a delayed response can leave a recoverable draft", async () => {
+    expect(stageComposerSend(target, identity, content)).toBe(true);
+    reconcileComposerSend(target, identity.threadKey, new Set([identity.messageId]));
+    await useComposerDraftStore.persist.rehydrate();
+    expect(draft()).toBeNull();
+  });
+  it("clears the recovered snapshot when the command succeeds after rehydration", async () => {
+    expect(stageComposerSend(target, identity, content)).toBe(true);
+    await useComposerDraftStore.persist.rehydrate();
+    settleComposerSend(target, identity, "accepted");
+    await useComposerDraftStore.persist.rehydrate();
+    expect(draft()).toBeNull();
+  });
+  it("keeps retyped text after editing a restored draft back to its original value", async () => {
+    const text = { ...content, images: [], persistedAttachments: [], files: [] };
+    expect(stageComposerSend(target, identity, text)).toBe(true);
+    await useComposerDraftStore.persist.rehydrate();
+    const store = useComposerDraftStore.getState();
+    store.setPrompt(target, "different");
+    store.setPrompt(target, text.prompt);
+    expect(matchingComposerSend(draft())).toBeUndefined();
+    reconcileComposerSend(target, identity.threadKey, new Set([identity.messageId]));
+    await useComposerDraftStore.persist.rehydrate();
+    expect(draft()?.prompt).toBe(text.prompt);
+    expect(draft()?.pendingSend).toBeUndefined();
+  });
   it("recovers an in-flight message and attachments across reload until its exact server acknowledgement", async ({
     onTestFinished,
   }) => {
@@ -391,7 +417,7 @@ describe("composer send recovery", () => {
     store.setPrompt(target, content.prompt);
     store.addImages(target, content.images);
     store.addFiles(target, content.files);
-    settleComposerSend(target, identity, false);
+    settleComposerSend(target, identity, "restored");
     expect(matchingComposerSend(draft())).toEqual(identity);
     await useComposerDraftStore.persist.rehydrate();
     expect(draft()?.images[0]?.id).toBe(image.id);
@@ -442,7 +468,7 @@ describe("composer send recovery", () => {
     const store = useComposerDraftStore.getState();
     store.setPrompt(target, "second draft");
     await store.syncPersistedAttachments(target, content.persistedAttachments);
-    settleComposerSend(target, identity, false);
+    settleComposerSend(target, identity, "preserved");
     await useComposerDraftStore.persist.rehydrate();
     expect(draft()?.prompt).toBe("second draft");
     expect(draft()?.images).toEqual([]);
@@ -454,7 +480,7 @@ describe("composer send recovery", () => {
   it("does not resurrect a confirmed send or overwrite a newer draft on completion", async () => {
     stageComposerSend(target, identity, content);
     useComposerDraftStore.getState().setPrompt(target, "another message");
-    settleComposerSend(target, identity, true);
+    settleComposerSend(target, identity, "accepted");
     await useComposerDraftStore.persist.rehydrate();
     expect(draft()?.prompt).toBe("another message");
     expect(draft()?.files).toEqual([]);

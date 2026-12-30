@@ -273,7 +273,10 @@ import {
   resolveComposerDispatchMode,
   type ComposerDispatchMode,
 } from "@t3tools/client-runtime/state/composer-dispatch";
+import { useAtomValue } from "@effect/atom-react";
+import { serverEnvironment } from "../../state/server";
 import {
+  mergeManagedSkillsWithProviderSkills,
   resolveProviderSkillsForCwd,
   resolveProviderSlashCommandsForCwd,
 } from "@t3tools/client-runtime/providerSkills";
@@ -282,6 +285,8 @@ import { Kbd } from "../ui/kbd";
 import { useSoftwareKeyboardOpen } from "../../hooks/useSoftwareKeyboardOpen";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { usePanelAnimationSettings } from "../../panelAnimations";
+import { environmentPresentations } from "../../state/presentation";
+import { canWaitForComposerReconnect, canWaitForNewMessage } from "./composerReconnect";
 import { readEnvironmentScope, readPreparedConnection } from "../../state/session";
 import type { ReviewCommentContext } from "../../reviewCommentContext";
 import { useComposerRestingTransition } from "./useComposerRestingTransition";
@@ -962,6 +967,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     supportsAttachmentUploads,
   ]);
 
+  const managedSkills = useAtomValue(serverEnvironment.configValueAtom(environmentId))?.skills;
   const {
     providerInstanceEntries,
     selectedProviderEntry,
@@ -1042,8 +1048,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const isSendDisabled = sendDisabledReason !== null;
   const selectedProviderStatus = selectedProviderEntry?.snapshot ?? null;
   const selectedProviderSkills = selectedProviderStatus
-    ? resolveProviderSkillsForCwd(selectedProviderStatus, gitCwd)
-    : NO_PROVIDER_SKILLS;
+    ? resolveProviderSkillsForCwd(selectedProviderStatus, gitCwd, managedSkills)
+    : mergeManagedSkillsWithProviderSkills(NO_PROVIDER_SKILLS, managedSkills);
   const selectedProviderSlashCommands = selectedProviderStatus
     ? resolveProviderSlashCommandsForCwd(selectedProviderStatus, gitCwd)
     : NO_PROVIDER_SLASH_COMMANDS;
@@ -1341,6 +1347,30 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     !composerDraftHasUserContent(composerDraft) &&
     !messageHasPreparingImages &&
     !isEditingQueuedMessage;
+  const reconnecting = useAtomValue(
+    environmentPresentations.presentationAtom(environmentId),
+    canWaitForComposerReconnect,
+  );
+  const connectionBlocksSubmission =
+    environmentUnavailable !== null &&
+    !(
+      reconnecting &&
+      environmentUnavailable.connection.phase === "reconnecting" &&
+      !environmentUnavailable.connection.awaitingApproval &&
+      canOperateThread &&
+      !projectSelectionRequired &&
+      canWaitForNewMessage({
+        prompt,
+        pendingSend: Boolean(composerDraft.pendingSend),
+        editing: isEditingQueuedMessage,
+        pendingRequest:
+          pendingApprovals.length > 0 ||
+          incomingPendingUserInputs.length > 0 ||
+          Boolean(activePendingProgress),
+        multipleModels: multipleModelSelections !== null,
+        preparing: messageHasPreparingImages,
+      })
+    );
   const collapsedComposerPrimaryActionDisabled =
     phase === "running" ||
     isSendBusy ||
@@ -1348,7 +1378,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     isSendDisabled ||
     noProviderAvailable ||
     projectSelectionRequired ||
-    environmentUnavailable !== null ||
+    connectionBlocksSubmission ||
     (!hasMessageToSend && !showResumeAction);
   const collapsedComposerPrimaryActionLabel = composerSendHeld
     ? gt("Sending when ready")
@@ -2032,7 +2062,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     noProviderAvailable,
     sendDisabledReason,
     attachmentBlockReason,
-    environmentUnavailable: environmentUnavailable !== null,
+    environmentUnavailable: connectionBlocksSubmission,
   });
   const submitAfterPreparingImages = useSubmitAfterPreparingImages(
     attachmentTargetKey,
@@ -2043,7 +2073,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     (activePendingProgress ? attachmentBlockReason : sendDisabledReason) ??
     (speechInput.preparing ? gt("Preparing voice input") : null);
   const primaryActionEnvironmentUnavailable =
-    environmentUnavailable !== null ||
+    connectionBlocksSubmission ||
     (!activePendingProgress && (noProviderAvailable || projectSelectionRequired));
   const dictationShortcutLabel = useDictationShortcut({
     keybindings,

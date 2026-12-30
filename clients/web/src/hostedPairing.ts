@@ -1,6 +1,7 @@
 import { DEFAULT_HOSTED_APP_URL } from "@t3tools/shared/connectAuth";
-
 import { getPairingTokenFromUrl, setPairingTokenOnUrl } from "@t3tools/shared/remote";
+
+import { getNativeMacBridge } from "./connection/nativeMacBridge";
 
 export interface HostedPairingRequest {
   readonly host: string;
@@ -37,6 +38,10 @@ export function isHostedStaticApp(url?: URL): boolean {
   }
 
   if (configuredHostedAppChannel()) {
+    return true;
+  }
+
+  if (getNativeMacBridge() !== undefined) {
     return true;
   }
 

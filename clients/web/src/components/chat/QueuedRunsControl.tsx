@@ -1,3 +1,5 @@
+import { reconcileQueuedRuns } from "./reconcileQueuedRuns";
+import { HistoryMediaCover } from "./HistoryMediaCover";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   isAtomCommandInterrupted,
@@ -24,6 +26,7 @@ import { Link } from "@tanstack/react-router";
 import {
   ArrowUpIcon,
   CalendarClockIcon,
+  CheckIcon,
   ChevronDownIcon,
   Clock3Icon,
   MessagesSquareIcon,
@@ -90,7 +93,9 @@ export function QueuedRunsControl({
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
   readonly optimisticMessages: ReadonlyArray<
-    Pick<ChatMessage, "id" | "inputIntent" | "text" | "attachments">
+    Pick<ChatMessage, "id" | "inputIntent" | "text" | "attachments"> & {
+      readonly dispatchAccepted?: boolean;
+    }
   >;
   readonly editingRunId: RunId | null;
   /** Set while something else holds the composer, such as an open question. */
@@ -103,9 +108,8 @@ export function QueuedRunsControl({
 }) {
   const gt = useGT();
   const messages = useMessages();
-  const projection = useQuietThreadProjection(
-    scopeThreadRef(props.environmentId, props.threadId),
-  )?.projection;
+  const detail = useQuietThreadProjection(scopeThreadRef(props.environmentId, props.threadId));
+  const projection = detail ? reconcileQueuedRuns(detail.projection) : undefined;
   const promote = useAtomCommand(threadEnvironment.promoteQueuedRun);
   const resume = useAtomCommand(threadEnvironment.resumeThreadQueue);
   const cancel = useAtomCommand(threadEnvironment.cancelQueuedRun);
@@ -113,8 +117,7 @@ export function QueuedRunsControl({
   const queueListId = useId();
   const [busyRunId, setBusyRunId] = useState<RunId | null>(null);
   const steerInFlightRef = useRef(false);
-  // Run-only acknowledgements can resurrect pending rows after cancellation or startup.
-  const acknowledgedMessageIds = new Set((projection?.messages ?? []).map((message) => message.id));
+  const representedMessageIds = new Set((projection?.messages ?? []).map((message) => message.id));
   const queuedImageAttachmentResources = queuedImageResources(projection);
   const queuedImageAttachmentUrls = useAssetUrls(
     props.environmentId,
@@ -122,6 +125,7 @@ export function QueuedRunsControl({
   );
   const workflow = projection ? deriveThreadQueueWorkflowState(projection, messages) : null;
   const queued = workflow?.queuedRuns ?? [];
+  for (const { run } of queued) representedMessageIds.add(run.userMessageId);
   const activeRun = workflow?.activeRun ?? null;
   // A fresh message starts its own turn: it may skip compaction, but not steer into a turn.
   const canSendRun = (freshContext: boolean, hasAttachments: boolean) =>
@@ -138,7 +142,7 @@ export function QueuedRunsControl({
     }),
   );
   const optimisticQueued = props.optimisticMessages.filter(
-    (message) => message.inputIntent === "queued_turn" && !acknowledgedMessageIds.has(message.id),
+    (message) => message.inputIntent === "queued_turn" && !representedMessageIds.has(message.id),
   );
   const items = [
     ...queued.map(({ run, text, attachments, context, message }, serverIndex) => ({
@@ -148,7 +152,9 @@ export function QueuedRunsControl({
       messageId: run.userMessageId,
       freshContext: run.freshContext === true,
       serverIndex,
-      text,
+      text: message
+        ? text
+        : (props.optimisticMessages.find((row) => row.id === run.userMessageId)?.text ?? text),
       // A guest's message keeps the guest's words; the owner can cancel it, not rewrite it.
       editable: context?.guest === undefined,
       attachments,
@@ -161,6 +167,10 @@ export function QueuedRunsControl({
         };
       }),
       pending: false,
+      saved:
+        message?.role === "user" &&
+        message.id === run.userMessageId &&
+        resolveUserMessagePresentation(message).attribution === null,
     })),
     ...optimisticQueued.map((message) => ({
       key: message.id,
@@ -173,7 +183,8 @@ export function QueuedRunsControl({
       editable: true,
       attachments: [] as ReadonlyArray<ContractChatAttachment>,
       thumbnails: (message.attachments ?? []).filter(isImageAttachment),
-      pending: true,
+      pending: !message.dispatchAccepted,
+      saved: message.dispatchAccepted === true,
     })),
   ];
 
@@ -297,10 +308,14 @@ export function QueuedRunsControl({
           return (
             <li
               key={item.key}
-              aria-label={gt("Queued message {position} of {total}, not sent", {
-                position: position + 1,
-                total: items.length,
-              })}
+              aria-label={
+                item.saved
+                  ? gt("Queued message")
+                  : gt("Queued message {position} of {total}, not sent", {
+                      position: position + 1,
+                      total: items.length,
+                    })
+              }
               aria-posinset={position + 1}
               aria-setsize={items.length}
               aria-current={isEditing ? "true" : undefined}
@@ -366,6 +381,15 @@ export function QueuedRunsControl({
                   <span className="flex items-center gap-1 px-1">
                     <Clock3Icon aria-hidden className="size-3" />
                     <T>Saving</T>
+                  </span>
+                ) : item.saved ? (
+                  <span
+                    role="status"
+                    aria-label={gt("Saved")}
+                    className="flex items-center gap-1 px-1"
+                  >
+                    <CheckIcon aria-hidden className="size-3" />
+                    {gt("Saved")}
                   </span>
                 ) : null}
                 {isEditing ? (
@@ -588,9 +612,9 @@ function QueuedMessage(props: {
                     }}
                   >
                     {thumbnail.previewUrl ? (
-                      <img
+                      <HistoryMediaCover
                         src={thumbnail.previewUrl}
-                        alt={thumbnail.name}
+                        name={thumbnail.name}
                         className="size-full object-cover"
                       />
                     ) : (

@@ -6,6 +6,8 @@ import {
   createEnvironmentThreadDetailAtoms,
   createEnvironmentThreadShellAtoms,
   createEnvironmentThreadStateAtoms,
+  createForegroundThreadSyncAtom,
+  prioritizeOpeningThread,
   EMPTY_ENVIRONMENT_THREAD_STATE,
   type EnvironmentThreadState,
   createOlderSettledThreadAtoms,
@@ -18,6 +20,7 @@ import { AsyncResult, Atom } from "effect/reactivity";
 
 import { environmentCatalog } from "../connection/catalog";
 import { connectionAtomRuntime } from "../connection/runtime";
+import { appAtomRegistry } from "../rpc/atomRegistry";
 import { serverEnvironment } from "./server";
 import { environmentShell } from "./shell";
 
@@ -84,7 +87,7 @@ export function createRunningThreadKeepAliveAtom<E>(input: {
   readonly environmentIdsAtom: Atom.Atom<ReadonlyArray<EnvironmentId>>;
   readonly threadsAtom: (
     environmentId: EnvironmentId,
-  ) => Atom.Atom<ReadonlyArray<Pick<OrchestrationV2ThreadShell, "id" | "status">>>;
+  ) => Atom.Atom<ReadonlyArray<Pick<OrchestrationV2ThreadShell, "id" | "status" | "allowDetailPrefetch">>>;
   readonly stateAtom: (
     environmentId: EnvironmentId,
     threadId: ThreadId,
@@ -94,7 +97,7 @@ export function createRunningThreadKeepAliveAtom<E>(input: {
     let previous: ReadonlyArray<ThreadId> = [];
     return Atom.make((get) => {
       const running = get(input.threadsAtom(environmentId)).flatMap((thread) =>
-        isRunning(thread.status) ? [thread.id] : [],
+        thread.allowDetailPrefetch === true && isRunning(thread.status) ? [thread.id] : [],
       );
       if (arrayElementsEqual(previous, running)) return previous;
       previous = running;
@@ -109,6 +112,9 @@ export function createRunningThreadKeepAliveAtom<E>(input: {
       const threadIds = new Set(get(runningThreadIdsAtom(environmentId)));
       for (const threadId of previous?.get(environmentId) ?? []) {
         if (threadIds.has(threadId)) continue;
+        if (!get.once(input.threadsAtom(environmentId)).some(
+          (thread) => thread.id === threadId && thread.allowDetailPrefetch === true,
+        )) continue;
         const stateAtom = input.stateAtom(environmentId, threadId);
         // A get dependency would hold stopped streams open until another change rebuilds this atom.
         if (isDetailDone(get.once(stateAtom))) continue;
@@ -131,3 +137,88 @@ export const runningThreadKeepAliveAtom = createRunningThreadKeepAliveAtom({
   threadsAtom: environmentThreadShells.environmentThreadsAtom,
   stateAtom: environmentThreads.stateAtom,
 });
+
+const isDocumentForeground = () =>
+  typeof document === "undefined" || document.visibilityState === "visible";
+
+export const documentForegroundAtom = Atom.make((get) => {
+  if (typeof document === "undefined") return true;
+  const onChange = () => get.setSelf(isDocumentForeground());
+  document.addEventListener("visibilitychange", onChange);
+  get.addFinalizer(() => document.removeEventListener("visibilitychange", onChange));
+  return isDocumentForeground();
+}).pipe(Atom.withLabel("web-document-foreground"));
+
+export const foregroundThreadSyncAtom = createForegroundThreadSyncAtom({
+  foregroundAtom: documentForegroundAtom,
+  environmentIdsAtom: Atom.map(environmentCatalog.catalogValueAtom, (catalog) => [
+    ...enabledEnvironmentIds(catalog),
+  ]),
+  threadsAtom: environmentThreadShells.environmentThreadsAtom,
+  stateAtom: environmentThreads.stateAtom,
+});
+
+const OPENING_THREAD_HOLD_MS = 3_000;
+const HOVER_OPEN_DELAY_MS = 90;
+
+const openingThreadLeases = new Map<
+  string,
+  { release: () => void; timer: ReturnType<typeof setTimeout> }
+>();
+let hoverOpenTimer: ReturnType<typeof setTimeout> | null = null;
+
+export function startOpeningEnvironmentThread(
+  environmentId: EnvironmentId,
+  threadId: ThreadId,
+  intent: "open" | "hover" = "open",
+): void {
+  let isEnabled = false;
+  for (const id of enabledEnvironmentIds(appAtomRegistry.get(environmentCatalog.catalogValueAtom))) {
+    if (id === environmentId) {
+      isEnabled = true;
+      break;
+    }
+  }
+  if (!isEnabled) return;
+  if (intent === "hover") {
+    const index = appAtomRegistry.get(environmentThreadShells.environmentThreadIndexAtom(environmentId));
+    if (index.get(threadId)?.allowDetailPrefetch !== true) return;
+  }
+  if (intent === "open") {
+    const clearPriority = prioritizeOpeningThread(appAtomRegistry, environmentId, threadId);
+    setTimeout(clearPriority, OPENING_THREAD_HOLD_MS);
+  }
+  const key = `${environmentId}:${threadId}`;
+  const existing = openingThreadLeases.get(key);
+  if (existing !== undefined) {
+    clearTimeout(existing.timer);
+    existing.timer = setTimeout(() => {
+      openingThreadLeases.delete(key);
+      existing.release();
+    }, OPENING_THREAD_HOLD_MS);
+    return;
+  }
+  const release = appAtomRegistry.mount(environmentThreads.stateAtom(environmentId, threadId));
+  const timer = setTimeout(() => {
+    openingThreadLeases.delete(key);
+    release();
+  }, OPENING_THREAD_HOLD_MS);
+  openingThreadLeases.set(key, { release, timer });
+}
+
+export function scheduleHoverOpenEnvironmentThread(
+  environmentId: EnvironmentId,
+  threadId: ThreadId,
+): void {
+  cancelHoverOpenEnvironmentThread();
+  hoverOpenTimer = setTimeout(() => {
+    hoverOpenTimer = null;
+    startOpeningEnvironmentThread(environmentId, threadId, "hover");
+  }, HOVER_OPEN_DELAY_MS);
+}
+
+export function cancelHoverOpenEnvironmentThread(): void {
+  if (hoverOpenTimer === null) return;
+  clearTimeout(hoverOpenTimer);
+  hoverOpenTimer = null;
+}

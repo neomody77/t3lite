@@ -1,3 +1,4 @@
+import { signedAssetThumbnailUrl } from "@t3tools/client-runtime/state/assets";
 import { LoaderCircleIcon, PauseIcon, PlayIcon, TriangleAlertIcon } from "lucide-react";
 import { useGT } from "gt-react";
 import { createContext, useContext, useRef, useState } from "react";
@@ -17,6 +18,7 @@ type AudioPreviewProps = {
   readonly revision?: string | null;
   readonly onError?: () => void;
   readonly compact?: boolean;
+  readonly deferLoad?: boolean;
   readonly variant?: "chip" | "bubble";
   readonly failed?: boolean;
   readonly onOpen?: (() => void) | undefined;
@@ -92,7 +94,9 @@ function AudioChip(props: AudioPreviewProps) {
         audio.current = null;
       };
   });
-  const loading = !props.failed && !ready;
+  const deferred = props.deferLoad && props.src !== "" && !/^(?:blob:|data:)/i.test(props.src);
+  const cover = deferred ? signedAssetThumbnailUrl(src) : null;
+  const loading = !props.failed && !ready && !deferred;
   const open = props.onOpen ?? (props.failed ? props.onRetry : undefined);
   const actionLabel = props.failed
     ? props.onOpen
@@ -135,6 +139,7 @@ function AudioChip(props: AudioPreviewProps) {
           }
           const element = audio.current;
           if (!element) return;
+          if (deferred && !element.hasAttribute("src")) element.src = src;
           if (!element.paused) element.pause();
           else
             void element.play().catch((error: unknown) => {
@@ -145,6 +150,18 @@ function AudioChip(props: AudioPreviewProps) {
       >
         {loading && props.src ? <Spinner aria-hidden /> : <Icon aria-hidden />}
       </ContextChipAction>
+      {cover && (
+        <img
+          key={cover}
+          src={cover}
+          alt=""
+          loading="lazy"
+          className="size-[1em] self-center rounded-sm object-cover"
+          onError={(event) => {
+            event.currentTarget.hidden = true;
+          }}
+        />
+      )}
       <ContextChipLabel className={props.variant === "bubble" ? "flex-1" : "max-w-72"}>
         {open ? (
           <button
@@ -178,8 +195,8 @@ function AudioChip(props: AudioPreviewProps) {
         <audio
           ref={audioRef}
           hidden
-          preload="metadata"
-          src={src}
+          preload={deferred ? "none" : "metadata"}
+          src={deferred ? undefined : src}
           aria-label={props.name}
           onLoadedMetadata={(event) => {
             setLoadedSource(src);

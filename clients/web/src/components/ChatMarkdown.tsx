@@ -145,6 +145,7 @@ import {
   resolveMarkdownFileHostPath,
 } from "../markdownFileHostPath";
 import { isElectron } from "../env";
+import { getNativeMacBridge } from "../connection/nativeMacBridge";
 import { readLocalApi } from "../localApi";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { hostEnvironmentIdAtom } from "../state/primaryEnvironment";
@@ -963,17 +964,48 @@ function useChatMarkdownState(
             : path,
           fileLinkMeta.line,
         );
+    const panelRef = rightPanelHostRef(threadRef);
+    const panelKey = scopedThreadKey(panelRef);
+    const canCheckDirectory =
+      fileLinkMeta.line === undefined &&
+      environmentId !== null &&
+      readEnvironmentScope(environmentId, AuthFilesystemReadScope);
+    const openResolved = async (path: string, revision: number) => {
+      if (canCheckDirectory && environmentId !== null) {
+        const absoluteTarget = cwd ? resolveWorkspaceFilePath(path, cwd) : path;
+        if (isHostPath(absoluteTarget)) {
+          const metadata = await getFilesystemMetadata({
+            environmentId,
+            input: { paths: [absoluteTarget] },
+          });
+          if (
+            scopedThreadKey(rightPanelHostRef(threadRef)) !== panelKey ||
+            useRightPanelStore.getState().getUserActionRevision(panelRef) !== revision
+          ) {
+            return;
+          }
+          if (metadata._tag === "Success" && metadata.value.entries[0]?.kind === "directory") {
+            useRightPanelStore.getState().openFolder(threadRef, absoluteTarget);
+            return;
+          }
+        }
+      }
+      openAt(path);
+    };
     if (
       fileLinkMeta.workspaceLookupPath === null ||
       !cwd ||
       workspaceLinkLookupQuery(panelPath, cwd) === null
     ) {
-      openAt(panelPath);
+      if (!canCheckDirectory) {
+        openAt(panelPath);
+        return;
+      }
+      const userActionRevision = useRightPanelStore.getState().markUserAction(panelRef);
+      void openResolved(panelPath, userActionRevision);
       return;
     }
     // Anything the user opens in this panel meanwhile, such as a file from the picker, wins.
-    const panelRef = rightPanelHostRef(threadRef);
-    const panelKey = scopedThreadKey(panelRef);
     const userActionRevision = useRightPanelStore.getState().markUserAction(panelRef);
     void (async () => {
       const match = await findWorkspaceFileMatch(fileLinkMeta);
@@ -982,7 +1014,7 @@ function useChatMarkdownState(
         useRightPanelStore.getState().getUserActionRevision(panelRef) !== userActionRevision
       )
         return;
-      openAt(match ?? panelPath);
+      await openResolved(match ?? panelPath, userActionRevision);
     })();
   };
   const fileLinkChip = (
@@ -1322,7 +1354,11 @@ const CHAT_MARKDOWN_COMPONENTS = {
     const wikiLink = href ? parseWikiLinkHref(href) : null;
     if (wikiLink) {
       const written = hastPlainTextDeep(node);
-      const fallbackLabel = wikiLink.path.split("/").pop()?.replace(/\.(md|markdown)$/i, "") || wikiLink.path;
+      const fallbackLabel =
+        wikiLink.path
+          .split("/")
+          .pop()
+          ?.replace(/\.(md|markdown)$/i, "") || wikiLink.path;
       return (
         <MarkdownWikiLink
           environmentId={environmentId ?? undefined}
@@ -1443,7 +1479,12 @@ const CHAT_MARKDOWN_COMPONENTS = {
             ) {
               // Open desktop Alt-clicks before Chromium downloads them so link routers can read the held key.
               // Editor links also go over IPC: the desktop popup handler only passes web links.
-              if (isElectron && (event.altKey || isLocalEditorFileHref(href))) {
+              if (
+                (isElectron && (event.altKey || isLocalEditorFileHref(href))) ||
+                (Boolean(getNativeMacBridge()?.shell.openExternal) &&
+                  !isSameDocumentLink &&
+                  /^(?:https?|mailto):/i.test(href))
+              ) {
                 event.preventDefault();
                 event.stopPropagation();
                 void readLocalApi()
@@ -1771,6 +1812,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
       if (kind === "video") {
         return (
           <ChatMarkdownVideo
+            onImageExpand={imageExpand}
             src={mediaSrc}
             alt={altText}
             copyMarkdown={copyMarkdown}

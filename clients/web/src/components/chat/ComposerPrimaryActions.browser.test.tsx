@@ -2,6 +2,7 @@ import "~/index.css";
 
 import type { ComponentProps } from "react";
 import { expect, it, vi } from "vite-plus/test";
+import { canWaitForComposerReconnect, canWaitForNewMessage } from "./composerReconnect";
 import { act, fakeTimers, render } from "../../../test/render";
 
 vi.mock("~/hooks/useSettings", () => ({
@@ -240,4 +241,36 @@ it("swaps the collapsed composer's send button for Stop while a turn can be stop
     .toBeDisabled();
   await screen.rerender(collapsed({ canInterrupt: false }));
   await expect.element(screen.getByRole("button", { name: "Send message" })).toBeVisible();
+});
+
+it("allows a new message during reconnect but keeps the offline and permission guards", async () => {
+  const props = setup();
+  const view = (phase: "offline" | "reconnecting", canOperateThread = true) => (
+    <ComposerPrimaryActions
+      {...props}
+      isRunning={false}
+      canOperateThread={canOperateThread}
+      hasSendableContent
+      isEnvironmentUnavailable={
+        !canWaitForComposerReconnect({ entry: { enabled: true }, connection: { phase } }) ||
+        !canWaitForNewMessage({
+          prompt: "hello",
+          pendingSend: false,
+          editing: false,
+          pendingRequest: false,
+          multipleModels: false,
+          preparing: false,
+        })
+      }
+    />
+  );
+  await using screen = await render(view("offline"));
+  const button = screen.getByRole("button");
+  await expect.element(button).toBeDisabled();
+  await screen.rerender(view("reconnecting", false));
+  await expect.element(button).toBeDisabled();
+  await screen.rerender(view("reconnecting"));
+  await expect.element(button).toBeEnabled();
+  await button.click();
+  expect(props.onSubmitMessage).toHaveBeenCalledTimes(1);
 });

@@ -187,3 +187,27 @@ it.each(["save", "copy-image", "open-file"])(
     expect(state.openFile).not.toHaveBeenCalled();
   },
 );
+
+it("orders image menu items as copy image, copy full path, then save image", () => {
+  state.sessions.set(environmentId, granted);
+  openMenu({
+    kind: "image",
+    name: "image.png",
+    src: null,
+    asset: { environmentId, resource: { _tag: "media-file", threadId, path: "/repo/image.png" } },
+    reference: { kind: "file", path: "/repo/image.png" },
+  });
+  const minimalItems = state.showMenu.mock.calls[0]?.[0] as { id: string }[];
+  expect(minimalItems.map((item) => item.id)).toEqual(["copy-image", "copy-full-path", "save"]);
+
+  state.showMenu.mockClear();
+  openMenu(hostSource());
+  const fullItems = state.showMenu.mock.calls[0]?.[0] as { id: string }[];
+  expect(fullItems.map((item) => item.id)).toEqual([
+    "copy-image",
+    "copy-full-path",
+    "copy-relative-path",
+    "open-file",
+    "save",
+  ]);
+});

@@ -846,10 +846,10 @@ export function PullRequestLinksOpenInAppSetting() {
         "Clicking a pull request link opens it in T3Lite. Turn off to open pull request links like any other link, on your git host.",
       )}
       resetAction={
-        openInApp ? null : (
+        !openInApp ? null : (
           <SettingResetButton
             ariaLabel={gt("Reset open pull requests in T3Lite to default")}
-            onClick={() => updateSettings({ pullRequestLinksOpenInApp: true })}
+            onClick={() => updateSettings({ pullRequestLinksOpenInApp: false })}
           />
         )
       }

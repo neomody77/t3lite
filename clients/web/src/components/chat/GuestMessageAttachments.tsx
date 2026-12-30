@@ -5,7 +5,7 @@ import { formatAttachmentSize } from "@t3tools/client-runtime/state/attachments"
 import { useTheme } from "~/hooks/useTheme";
 import { cn } from "~/lib/utils";
 import { type ChatFileAttachment, isFileAttachment, isImageAttachment } from "../../types";
-import { AttachmentImage } from "../media/AttachmentImage";
+import { HistoryMediaCover } from "./HistoryMediaCover";
 import { PierreEntryIcon } from "./PierreEntryIcon";
 
 const IMAGE_FRAME =
@@ -47,12 +47,9 @@ export function GuestMessageAttachments(props: {
                     onClick={() => props.onOpenImage(image)}
                   >
                     {/* Isolate the thumbnail raster from nearby activity repaints in Chromium. */}
-                    <AttachmentImage
+                    <HistoryMediaCover
                       name={image.name}
-                      mimeType={image.mimeType}
                       src={src}
-                      alt={image.name}
-                      decoding="async"
                       className="block size-full transform-gpu object-cover"
                     />
                   </button>

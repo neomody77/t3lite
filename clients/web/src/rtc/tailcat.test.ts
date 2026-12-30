@@ -64,6 +64,25 @@ describe("Tailcat stream framing", () => {
     socket.push(Uint8Array.from(bytes));
     await expect(new FrameReader(socket).frame()).rejects.toThrow();
   });
+  it("decodes gzip RPC type-3 frames only when negotiated", async () => {
+    const text = "hello-compressed-rpc-".repeat(100);
+    const cs = new CompressionStream("gzip");
+    const writer = cs.writable.getWriter();
+    void writer.write(new TextEncoder().encode(text)).then(() => writer.close());
+    const gz = new Uint8Array(await new Response(cs.readable).arrayBuffer());
+    const frame = new Uint8Array(5 + gz.byteLength);
+    new DataView(frame.buffer).setUint32(0, 1 + gz.byteLength);
+    frame[4] = 3;
+    frame.set(gz, 5);
+
+    const allowed = new Socket();
+    allowed.push(frame);
+    expect(await new FrameReader(allowed).rpcText(true)).toBe(text);
+
+    const disallowed = new Socket();
+    disallowed.push(frame);
+    await expect(new FrameReader(disallowed).rpcText(false)).rejects.toThrow();
+  });
 });
 
 describe("Tailcat transport", () => {

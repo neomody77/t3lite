@@ -10,6 +10,7 @@ const state = vi.hoisted(() => ({
   canWriteSettings: true,
   settings: { hideTaggedThreads: true, hiddenThreadTags: ["Missing saved label"] },
   saveSettings: vi.fn(),
+  renameLabel: vi.fn(),
   shell: { source: { tags: ["Existing"] as string[] } },
   listeners: new Set<() => void>(),
   save: vi.fn(),
@@ -68,6 +69,7 @@ vi.mock(
       serverEnvironment: {
         settingsValueAtom: () => "settings",
         updateSettings: "settings-command",
+        renameThreadLabel: "rename-label-command",
       },
     }) as never,
 );
@@ -78,7 +80,11 @@ vi.mock(
 vi.mock(import("../state/threads"), () => ({ threadEnvironment: { setTag: {} } }) as never);
 vi.mock(import("../state/use-atom-command"), () => ({
   useAtomCommand: (command) =>
-    (command as unknown) === "settings-command" ? state.saveSettings : state.save,
+    (command as unknown) === "settings-command"
+      ? state.saveSettings
+      : (command as unknown) === "rename-label-command"
+        ? state.renameLabel
+        : state.save,
 }));
 
 vi.mock(
@@ -112,6 +118,29 @@ function setup() {
     state.settings = { ...state.settings, ...input.patch };
     for (const listener of state.listeners) listener();
     return { _tag: "Success", value: state.settings };
+  });
+  state.renameLabel.mockReset().mockImplementation(async ({ input }) => {
+    state.settings = {
+      ...state.settings,
+      hiddenThreadTags: state.settings.hiddenThreadTags.map((tag) =>
+        tag === input.oldTag ? input.newTag : tag,
+      ),
+    };
+    state.shell = {
+      source: {
+        tags: state.shell.source.tags.map((tag) => (tag === input.oldTag ? input.newTag : tag)),
+      },
+    };
+    for (const listener of state.listeners) listener();
+    return {
+      _tag: "Success",
+      value: {
+        oldTag: input.oldTag,
+        newTag: input.newTag,
+        renamedThreadCount: 1,
+        settings: state.settings,
+      },
+    };
   });
   state.shell = { source: { tags: ["Existing"] } };
   state.save.mockReset().mockResolvedValue({ _tag: "Success", value: { sequence: 1 } });
@@ -273,5 +302,20 @@ it("gates settings writes separately, blocks pending duplicates, and preserves f
     .toBeDisabled();
   await page.getByRole("checkbox", { name: "Existing", exact: true }).click();
   expect(state.save).toHaveBeenCalledOnce();
+  await page.getByRole("button", { name: "Done", exact: true }).click();
+});
+
+it("renames a label inline through server.renameThreadLabel", async () => {
+  setup();
+  await using screen = await render(<ThreadLabelsDialogHost />);
+  await page.getByRole("button", { name: "Manage folders & filters" }).click();
+  await page.getByRole("button", { name: "Rename Existing", exact: true }).click();
+  const input = page.getByRole("textbox", { name: "Rename Existing", exact: true });
+  await input.fill("Renamed");
+  await page.getByRole("button", { name: "Save label name", exact: true }).click();
+  expect(state.renameLabel).toHaveBeenCalledWith({
+    environmentId: "remote",
+    input: { oldTag: "Existing", newTag: "Renamed" },
+  });
   await page.getByRole("button", { name: "Done", exact: true }).click();
 });

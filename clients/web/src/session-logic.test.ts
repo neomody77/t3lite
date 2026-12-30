@@ -790,6 +790,39 @@ describe("V2 session presentation", () => {
         }),
       ).toHaveLength(inputIntent === "queued_turn" ? 0 : 1);
     }
+    const savedEcho = {
+      position: 0,
+      visibility: "local" as const,
+      sourceThreadId: projection.thread.id,
+      sourceItemId: dispatchedItem.id,
+      item: { ...dispatchedItem, inputIntent: "queued_turn" as const },
+    };
+    const queuedInput = {
+      visibleTurnItems: [savedEcho],
+      optimisticMessages: [optimisticMessage],
+      queuedRuns: [{ id: runId, userMessageId: messageId, threadId: projection.thread.id }],
+    };
+    const oldSteer = {
+      ...savedEcho,
+      item: { ...savedEcho.item, inputIntent: "steer" as const, runId: RunId.make("previous-run") },
+    };
+    const otherId = MessageId.make("same-text");
+    const fallback = deriveTimelineEntriesFromVisibleTurnItems({
+      ...queuedInput,
+      visibleTurnItems: [oldSteer, { ...oldSteer, item: { ...oldSteer.item, messageId: otherId } }],
+      optimisticMessages: [{ ...optimisticMessage, inputIntent: "steer" }],
+    });
+    expect(fallback.map((entry) => entry.id)).toEqual([otherId]);
+    const waiting = deriveTimelineEntriesFromVisibleTurnItemsWithState(queuedInput);
+    expect(waiting.entries).toEqual([]);
+    const started = deriveTimelineEntriesFromVisibleTurnItemsWithState(
+      { ...queuedInput, queuedRuns: [] },
+      waiting,
+    );
+    expect(started.entries.map((entry) => entry.id)).toEqual([messageId]);
+    expect(
+      deriveTimelineEntriesFromVisibleTurnItemsWithState(queuedInput, started).entries,
+    ).toEqual([]);
     const promotedEntries = deriveTimelineEntriesFromVisibleTurnItems({
       visibleTurnItems: [
         {

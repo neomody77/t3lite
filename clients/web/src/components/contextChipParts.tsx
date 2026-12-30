@@ -1,3 +1,4 @@
+import { signedAssetThumbnailUrl } from "@t3tools/client-runtime/state/assets";
 import type { EnvironmentId, PullRequestContextMetadata } from "@t3tools/contracts";
 import { useGT } from "gt-react";
 import { CircleDashedIcon, FilmIcon, ImageIcon } from "lucide-react";
@@ -290,9 +291,12 @@ function SvgFileChip(props: ComponentProps<typeof FileChip>) {
       ? local.url
       : undefined
     : asset._tag === "Success"
-      ? asset.url
+      ? (signedAssetThumbnailUrl(asset.url) ?? undefined)
       : undefined;
-  if (url !== undefined && failedPreviewUrl === url) {
+  if (
+    (!preview?.file && asset._tag === "Success" && !url) ||
+    (url !== undefined && failedPreviewUrl === url)
+  ) {
     return <FileChip {...props} svgPreview={undefined} />;
   }
   return (

@@ -49,6 +49,7 @@ import {
   ChevronRight,
   FileDiff,
   Files,
+  FolderOpen,
   Globe2,
   MessagesSquare,
   Plus,
@@ -155,6 +156,7 @@ export interface RightPanelTabsProps {
   onAddTerminal: () => void;
   onAddDiff: () => void;
   onAddFiles: () => void;
+  onAddFolder?: (() => void) | undefined;
   onAddPullRequest: () => void;
   onAddPullRequests: () => void;
   onAddDevice: () => void;
@@ -166,6 +168,7 @@ export interface RightPanelTabsProps {
   terminalAvailable: boolean;
   diffAvailable: boolean;
   filesAvailable: boolean;
+  folderAvailable?: boolean | undefined;
   pullRequestAvailable: boolean;
   pullRequestsAvailable: boolean;
   deviceAvailable: boolean;
@@ -196,6 +199,7 @@ const SURFACE_DISABLED_REASONS = {
   browser: msg("Browser previews are only available in the T3Lite desktop app."),
   terminal: msg("Terminal surfaces are only available from a project thread."),
   files: msg("Files are only available when a project is open."),
+  folder: msg("This connection cannot read host files."),
   diff: msg("Diff is only available for server threads in Git repositories."),
   pullRequest: msg("This thread's branch has no pull request yet."),
   pullRequests: msg("This thread has no linked items."),
@@ -222,6 +226,7 @@ const SURFACE_UNAVAILABLE_HINTS = {
   browser: msg("Only available in the desktop app."),
   terminal: msg("Available when a project is open."),
   files: msg("Available when a project is open."),
+  folder: msg("Requires filesystem read access."),
   diff: msg("Available for Git repositories."),
   pullRequest: msg("No pull request on this branch yet."),
   pullRequests: msg("No linked items available."),
@@ -347,6 +352,7 @@ function RightPanelEmptyState(props: {
   onAddTerminal: () => void;
   onAddDiff: () => void;
   onAddFiles: () => void;
+  onAddFolder?: (() => void) | undefined;
   onAddPullRequest: () => void;
   onAddPullRequests: () => void;
   onAddDevice: () => void;
@@ -358,6 +364,7 @@ function RightPanelEmptyState(props: {
   terminalAvailable: boolean;
   diffAvailable: boolean;
   filesAvailable: boolean;
+  folderAvailable?: boolean | undefined;
   pullRequestAvailable: boolean;
   pullRequestsAvailable: boolean;
   deviceAvailable: boolean;
@@ -386,22 +393,30 @@ function RightPanelEmptyState(props: {
       disabledReason: messages(SURFACE_UNAVAILABLE_HINTS.files),
       onClick: props.onAddFiles,
     },
-    {
-      label: msg("Pull request"),
-      icon: PullRequestGlyph.pullRequest,
-      shortcut: "P",
-      available: props.pullRequestAvailable,
-      disabledReason: messages(SURFACE_UNAVAILABLE_HINTS.pullRequest),
-      onClick: props.onAddPullRequest,
-    },
-    {
-      label: msg("Linked items"),
-      icon: PullRequestGlyph.link,
-      shortcut: "L",
-      available: props.pullRequestsAvailable,
-      disabledReason: messages(SURFACE_UNAVAILABLE_HINTS.pullRequests),
-      onClick: props.onAddPullRequests,
-    },
+    ...(props.onAddFolder
+      ? [
+          {
+            label: msg("Open folder…"),
+            icon: FolderOpen,
+            shortcut: "O",
+            available: props.folderAvailable === true,
+            disabledReason: messages(SURFACE_UNAVAILABLE_HINTS.folder),
+            onClick: props.onAddFolder,
+          },
+        ]
+      : []),
+    ...(props.pullRequestsAvailable
+      ? [
+          {
+            label: msg("Linked items"),
+            icon: PullRequestGlyph.link,
+            shortcut: "L",
+            available: props.pullRequestsAvailable,
+            disabledReason: messages(SURFACE_UNAVAILABLE_HINTS.pullRequests),
+            onClick: props.onAddPullRequests,
+          },
+        ]
+      : []),
     ...(props.onAddSubagents
       ? [
           {
@@ -604,6 +619,12 @@ function surfaceTitle(
       return resolve(msg("Diff"));
     case "files":
       return resolve(msg("Files"));
+    case "folder":
+      return (
+        surface.title ||
+        surface.rootPath.split(/[\\/]/).filter(Boolean).at(-1) ||
+        surface.rootPath
+      );
     case "file":
       return surface.relativePath.slice(
         Math.max(surface.relativePath.lastIndexOf("/"), surface.relativePath.lastIndexOf("\\")) + 1,
@@ -701,6 +722,8 @@ function SurfaceIcon({
       return <FileDiff className="size-3 shrink-0" />;
     case "files":
       return <Files className="size-3 shrink-0" />;
+    case "folder":
+      return <FolderOpen className="size-3 shrink-0" />;
     case "file":
       return (
         <PierreEntryIcon
@@ -1251,22 +1274,30 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
       disabledReason: messages(SURFACE_DISABLED_REASONS.files),
       onClick: props.onAddFiles,
     },
-    {
-      label: msg("Pull request"),
-      icon: PullRequestGlyph.pullRequest,
-      shortcut: "P",
-      available: props.pullRequestAvailable,
-      disabledReason: messages(SURFACE_DISABLED_REASONS.pullRequest),
-      onClick: props.onAddPullRequest,
-    },
-    {
-      label: msg("Linked items"),
-      icon: PullRequestGlyph.link,
-      shortcut: "L",
-      available: props.pullRequestsAvailable,
-      disabledReason: messages(SURFACE_DISABLED_REASONS.pullRequests),
-      onClick: props.onAddPullRequests,
-    },
+    ...(props.onAddFolder
+      ? [
+          {
+            label: msg("Open folder…"),
+            icon: FolderOpen,
+            shortcut: "O",
+            available: props.folderAvailable === true,
+            disabledReason: messages(SURFACE_DISABLED_REASONS.folder),
+            onClick: props.onAddFolder,
+          },
+        ]
+      : []),
+    ...(props.pullRequestsAvailable
+      ? [
+          {
+            label: msg("Linked items"),
+            icon: PullRequestGlyph.link,
+            shortcut: "L",
+            available: props.pullRequestsAvailable,
+            disabledReason: messages(SURFACE_DISABLED_REASONS.pullRequests),
+            onClick: props.onAddPullRequests,
+          },
+        ]
+      : []),
     ...(props.onAddSubagents
       ? [
           {
@@ -1319,7 +1350,10 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
     }
     if (surface.kind === "device" && props.onRenameDevice)
       items.push({ id: "rename", label: gt("Rename") });
-    if (surface.kind === "file" && surface.attachment === undefined) {
+    if (
+      (surface.kind === "file" && surface.attachment === undefined) ||
+      surface.kind === "folder"
+    ) {
       items.push({ id: "copy-path", label: gt("Copy path") });
     }
     const menuPreviewTabId = previewTabIdOf(surface, props.previewSessions);
@@ -1378,6 +1412,8 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
       case "copy-path":
         if (surface.kind === "file" && surface.attachment === undefined) {
           props.onCopyFilePath(surface.relativePath);
+        } else if (surface.kind === "folder") {
+          props.onCopyFilePath(surface.rootPath);
         }
         break;
       case "duplicate":
@@ -1724,6 +1760,7 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
             onAddTerminal={props.onAddTerminal}
             onAddDiff={props.onAddDiff}
             onAddFiles={props.onAddFiles}
+            onAddFolder={props.onAddFolder}
             onAddPullRequest={props.onAddPullRequest}
             onAddPullRequests={props.onAddPullRequests}
             onAddDevice={props.onAddDevice}
@@ -1733,6 +1770,7 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
             terminalAvailable={props.terminalAvailable}
             diffAvailable={props.diffAvailable}
             filesAvailable={props.filesAvailable}
+            folderAvailable={props.folderAvailable}
             pullRequestAvailable={props.pullRequestAvailable}
             pullRequestsAvailable={props.pullRequestsAvailable}
             deviceAvailable={props.deviceAvailable}

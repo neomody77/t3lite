@@ -59,11 +59,14 @@ export function workspaceAssetResource(input: {
   readonly draft: boolean;
   readonly workspaceRoot: string;
   readonly absolutePath: string;
+  readonly forceMediaFile?: boolean;
 }): AssetResource {
   if (input.draft) {
     return { _tag: "draft-workspace-file", cwd: input.workspaceRoot, path: input.absolutePath };
   }
   const insideWorkspace =
+    !input.forceMediaFile &&
+    input.workspaceRoot.length > 0 &&
     mediaFileReference(input.absolutePath, input.workspaceRoot).relativePath !== undefined;
   return {
     _tag: insideWorkspace ? input.kind : "media-file",

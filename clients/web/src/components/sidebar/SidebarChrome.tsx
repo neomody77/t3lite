@@ -1,6 +1,7 @@
 import {
   ArrowLeftIcon,
   ArrowRightIcon,
+  LayoutDashboardIcon,
   SearchIcon,
   SettingsIcon,
   SlidersHorizontalIcon,
@@ -23,6 +24,7 @@ import {
   type HistoryDirection,
 } from "../../navigationHistory";
 import { environmentServerConfigsAtom, primaryServerKeybindingsAtom } from "../../state/server";
+import { resolveActiveDashboardTarget } from "../../lib/dashboardTarget";
 import { resolvePluginIcon } from "../plugins/pluginIcons";
 import { cn } from "../../lib/utils";
 import { T3AppIcon } from "../T3AppIcon";
@@ -73,6 +75,15 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
   const stageLabel = useEnvironmentStageLabel();
   const environmentIdentificationMode = useEnvironmentIdentificationMode();
   const gt = useGT();
+  const navigate = useNavigate();
+  const serverConfigs = useAtomValue(environmentServerConfigsAtom);
+  const dashboardTarget = resolveActiveDashboardTarget(serverConfigs);
+  const isDashboardActive = useLocation({
+    select: (loc) =>
+      (loc.pathname === "/" && dashboardTarget !== null) ||
+      (loc.pathname === "/plugins/wiki" &&
+        new URLSearchParams(loc.searchStr).get("page") === "dashboard"),
+  });
   const backdropVariant = resolveSidebarStageBackdropVariant(
     stageLabel,
     environmentIdentificationMode,
@@ -131,6 +142,32 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
                 <TooltipPopup side="bottom">{gt("Search threads")}</TooltipPopup>
               </Tooltip>
             ) : null}
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    aria-label={gt("Dashboard")}
+                    aria-pressed={isDashboardActive}
+                    className={cn(
+                      "[-webkit-app-region:no-drag]",
+                      isDashboardActive &&
+                        (backdropVariant
+                          ? "bg-white/20 text-white"
+                          : "bg-sidebar-row-active text-sidebar-foreground"),
+                      backdropVariant && "relative top-auto translate-y-0",
+                    )}
+                    onClick={() => {
+                      void navigate({ to: "/" });
+                    }}
+                    size="icon-sm"
+                    variant={backdropVariant ? "media-navigation" : "ghost"}
+                  />
+                }
+              >
+                <LayoutDashboardIcon className="size-3.5" />
+              </TooltipTrigger>
+              <TooltipPopup side="bottom">{gt("Dashboard")}</TooltipPopup>
+            </Tooltip>
           </div>
         </div>
         {pillLabel ? (
@@ -165,7 +202,7 @@ export function SidebarBrandWidthProbe({
       ref={observeWidth}
     >
       <div className="ml-[var(--workspace-titlebar-content-left)] flex gap-0.5">
-        <div className="w-[calc(3*var(--workspace-titlebar-control-size))]" />
+        <div className="w-[calc(4*var(--workspace-titlebar-control-size))]" />
       </div>
     </div>
   );
@@ -253,10 +290,12 @@ export function SidebarBrandMark({ onBackdrop }: { onBackdrop: boolean }) {
 function SidebarUtilityItem({
   icon,
   label,
+  isActive = false,
   onClick,
 }: {
   icon: ReactNode;
   label: string;
+  isActive?: boolean;
   onClick: () => void;
 }) {
   return (
@@ -264,7 +303,12 @@ function SidebarUtilityItem({
       <Tooltip>
         <TooltipTrigger
           render={
-            <SidebarMenuButton aria-label={label} onClick={onClick} size="icon">
+            <SidebarMenuButton
+              aria-label={label}
+              isActive={isActive}
+              onClick={onClick}
+              size="icon"
+            >
               {icon}
             </SidebarMenuButton>
           }
@@ -280,9 +324,10 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
   const navigateToMainApp = useNavigateToMainApp();
   const gt = useGT();
   const { isMobile, setOpenMobile } = useSidebar();
-  const isOnUtilityPage = useLocation({
-    select: (location) => isSidebarUtilityPage(location.pathname),
+  const pathname = useLocation({
+    select: (location) => location.pathname,
   });
+  const isOnUtilityPage = isSidebarUtilityPage(pathname);
   const serverConfigs = useAtomValue(environmentServerConfigsAtom);
   const hiddenSidebarPluginIds = useClientSettings((s) => s.hiddenSidebarPluginIds);
   const hiddenPluginSet = new Set(hiddenSidebarPluginIds);
@@ -291,15 +336,17 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
       (config.plugins ?? [])
         .filter((plugin) => plugin.enabled)
         .flatMap((plugin) =>
-          plugin.sidebarPages.map((page) => ({
-            environmentId,
-            pluginId: plugin.id,
-            pluginName: plugin.name,
-            pageId: page.id,
-            title: page.title,
-            icon: page.icon,
-            order: page.order ?? 100,
-          })),
+          plugin.sidebarPages
+            .filter((page) => !(plugin.id === "wiki" && page.id === "dashboard"))
+            .map((page) => ({
+              environmentId,
+              pluginId: plugin.id,
+              pluginName: plugin.name,
+              pageId: page.id,
+              title: page.title,
+              icon: page.icon,
+              order: page.order ?? 100,
+            })),
         ),
     )
     .toSorted((a, b) => a.order - b.order || a.title.localeCompare(b.title));
@@ -331,97 +378,99 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
   return (
     <SidebarMenu className="flex-row items-center">
       {isOnUtilityPage ? (
-        <SidebarMenuItem className="min-w-0 flex-1">
-          <SidebarMenuButton onClick={handleBackClick}>
-            <ArrowLeftIcon />
-            <span>
-              <T>Back</T>
-            </span>
-          </SidebarMenuButton>
-        </SidebarMenuItem>
-      ) : (
-        <>
+        <SidebarUtilityItem
+          icon={<ArrowLeftIcon />}
+          label={gt("Back")}
+          onClick={handleBackClick}
+        />
+      ) : null}
+      <SidebarUtilityItem
+        icon={<SettingsIcon />}
+        label={gt("Settings")}
+        onClick={handleSettingsClick}
+      />
+      {pluginPages.map((item) => {
+        const Icon = resolvePluginIcon(item.icon);
+        const multipleEnvs =
+          new Set(
+            allPluginPages
+              .filter((candidate) => candidate.pluginId === item.pluginId)
+              .map((candidate) => candidate.environmentId),
+          ).size > 1;
+        const search: Record<string, string> = {
+          ...(multipleEnvs ? { env: item.environmentId } : {}),
+          ...(item.pageId === item.pluginId ? {} : { page: item.pageId }),
+        };
+        const isActive =
+          pathname === `/plugins/${item.pluginId}` ||
+          pathname.startsWith(`/plugins/${item.pluginId}/`);
+        return (
           <SidebarUtilityItem
-            icon={<SettingsIcon />}
-            label={gt("Settings")}
-            onClick={handleSettingsClick}
+            key={`${item.environmentId}:${item.pluginId}:${item.pageId}`}
+            icon={<Icon />}
+            label={item.title}
+            isActive={isActive}
+            onClick={() => {
+              closeMobileSidebar();
+              void navigate({
+                to: "/plugins/$pluginId",
+                params: { pluginId: item.pluginId },
+                search,
+              });
+            }}
           />
-          {pluginPages.map((item) => {
-            const Icon = resolvePluginIcon(item.icon);
-            const multipleEnvs =
-              allPluginPages.filter((candidate) => candidate.pluginId === item.pluginId).length > 1;
-            const search: Record<string, string> = {
-              ...(multipleEnvs ? { env: item.environmentId } : {}),
-              ...(item.pageId === item.pluginId ? {} : { page: item.pageId }),
-            };
-            return (
-              <SidebarUtilityItem
-                key={`${item.environmentId}:${item.pluginId}:${item.pageId}`}
-                icon={<Icon />}
-                label={item.title}
-                onClick={() => {
-                  closeMobileSidebar();
-                  void navigate({
-                    to: "/plugins/$pluginId",
-                    params: { pluginId: item.pluginId },
-                    search,
-                  });
-                }}
-              />
-            );
-          })}
-          {pluginShortcutOptions.length > 0 ? (
-            <SidebarMenuItem className="shrink-0">
-              <Menu>
-                <Tooltip>
-                  <TooltipTrigger
+        );
+      })}
+      {pluginShortcutOptions.length > 0 ? (
+        <SidebarMenuItem className="shrink-0">
+          <Menu>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <MenuTrigger
                     render={
-                      <MenuTrigger
-                        render={
-                          <SidebarMenuButton
-                            aria-label={gt("Customize plugin shortcuts")}
-                            size="icon"
-                          >
-                            <SlidersHorizontalIcon />
-                          </SidebarMenuButton>
-                        }
-                      />
+                      <SidebarMenuButton
+                        aria-label={gt("Customize plugin shortcuts")}
+                        size="icon"
+                      >
+                        <SlidersHorizontalIcon />
+                      </SidebarMenuButton>
                     }
                   />
-                  <TooltipPopup side="top">{gt("Customize plugin shortcuts")}</TooltipPopup>
-                </Tooltip>
-                <MenuPopup side="top" align="start" sideOffset={8}>
-                  <MenuGroup>
-                    <MenuGroupLabel>{gt("Bottom-left shortcuts")}</MenuGroupLabel>
-                    {pluginShortcutOptions.map((item) => {
-                      const checked = !hiddenPluginSet.has(item.pluginId);
-                      return (
-                        <MenuCheckboxItem
-                          key={item.pluginId}
-                          variant="switch"
-                          checked={checked}
-                          onCheckedChange={(next) => togglePluginShortcut(item.pluginId, next)}
-                        >
-                          {item.title}
-                        </MenuCheckboxItem>
-                      );
-                    })}
-                  </MenuGroup>
-                  <MenuSeparator />
-                  <MenuItem
-                    onClick={() => {
-                      closeMobileSidebar();
-                      void navigate({ to: "/settings/plugins" });
-                    }}
-                  >
-                    <T>Manage plugins</T>
-                  </MenuItem>
-                </MenuPopup>
-              </Menu>
-            </SidebarMenuItem>
-          ) : null}
-        </>
-      )}
+                }
+              />
+              <TooltipPopup side="top">{gt("Customize plugin shortcuts")}</TooltipPopup>
+            </Tooltip>
+            <MenuPopup side="top" align="start" sideOffset={8}>
+              <MenuGroup>
+                <MenuGroupLabel>{gt("Bottom-left shortcuts")}</MenuGroupLabel>
+                {pluginShortcutOptions.map((item) => {
+                  const checked = !hiddenPluginSet.has(item.pluginId);
+                  return (
+                    <MenuCheckboxItem
+                      key={item.pluginId}
+                      variant="switch"
+                      checked={checked}
+                      onCheckedChange={(next) => togglePluginShortcut(item.pluginId, next)}
+                    >
+                      {item.title}
+                    </MenuCheckboxItem>
+                  );
+                })}
+              </MenuGroup>
+              <MenuSeparator />
+              <MenuItem
+                onClick={() => {
+                  closeMobileSidebar();
+                  void navigate({ to: "/settings/plugins" });
+                }}
+              >
+                <T>Manage plugins</T>
+              </MenuItem>
+            </MenuPopup>
+          </Menu>
+        </SidebarMenuItem>
+      ) : null}
       <SidebarThreadUndoNotice />
       <NativeMacUpdatePill />
       <SidebarUpdatePill />

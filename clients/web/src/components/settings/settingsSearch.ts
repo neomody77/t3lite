@@ -42,6 +42,7 @@ export type SettingsPath =
   | "/settings/labs"
   | "/settings/about"
   | "/settings/plugins"
+  | "/settings/skills"
   | "/settings/archived";
 
 export type SettingsSearchScope =
@@ -121,6 +122,7 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
   "/settings/labs": msg("Labs"),
   "/settings/about": msg("About"),
   "/settings/plugins": msg("Plugins"),
+  "/settings/skills": msg("Skills"),
   "/settings/voice": msg("Voice"),
   "/settings/archived": msg("Archive"),
 };
@@ -150,6 +152,7 @@ const ALL_SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
       "/settings/providers",
       "/settings/projects",
       "/settings/plugins",
+      "/settings/skills",
     ],
   },
   {
@@ -503,12 +506,6 @@ export const SETTINGS_SEARCH_ITEMS = [
     title: msg("Resume after usage limits"),
     to: "/settings/general",
     searchTerms: [msg("usage quota rate limit reset recover continue")],
-  },
-  {
-    id: "working-shelf",
-    title: msg("Working section"),
-    to: "/settings/general",
-    searchTerms: [msg("hide fold running monitoring threads inbox sidebar shelf")],
   },
   {
     id: "boring-sidebar",
@@ -1509,6 +1506,12 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("extensions wiki mcp addons")],
   },
   {
+    id: "skills",
+    title: msg("Skills"),
+    to: "/settings/skills",
+    searchTerms: [msg("skill md prompts instructions install refresh")],
+  },
+  {
     id: "archive",
     title: msg("Archived threads"),
     to: "/settings/archived",
@@ -1544,6 +1547,7 @@ const SETTINGS_CATEGORY_SCOPES: Readonly<Record<SettingsPath, SettingsSearchScop
   "/settings/labs": null,
   "/settings/about": null,
   "/settings/plugins": "environment",
+  "/settings/skills": "environment",
   "/settings/archived": "project-defaults",
 };
 

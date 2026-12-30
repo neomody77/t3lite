@@ -41,12 +41,21 @@ export function ThreadTimeline({
     visibleTurnItems,
   });
   const entries = draftEntries ?? serverEntries;
-  const displayedEntries = resolveThreadSwitchTimeline({
+  const resolvedEntries = resolveThreadSwitchTimeline({
     loading: entries.length === 0 && syncing,
     activeThreadKey,
     nextEntries: entries,
     rememberedForActive: peekRememberedThreadTimeline<typeof entries>(activeThreadKey),
   });
+  const displayedEntries =
+    resolvedEntries !== entries && entriesInput.queuedRuns?.length
+      ? resolvedEntries.filter(
+          (entry) =>
+            entry.kind !== "message" ||
+            entry.message.role !== "user" ||
+            !entriesInput.queuedRuns?.some((run) => run.userMessageId === entry.message.id),
+        )
+      : resolvedEntries;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- stores the committed ready timeline in the module-level cache used during thread switches
   useLayoutEffect(() => {
     if (detailLoading || entries.length === 0 || timelineHasEphemeralPreviewUrls(entries)) {

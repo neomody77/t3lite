@@ -1,3 +1,4 @@
+import { isSnapshotPath } from "../connection/snapshotChannel";
 import type { MessageStream } from "../connection/streamSocket";
 import { BulkPacer } from "./bulkPacer";
 import { managePaths } from "./path";
@@ -72,6 +73,42 @@ export function encodeFrame(value: string | ArrayBuffer, limit = MAX_FRAME) {
 
 // One reader per TCP stream. Preserve any bytes following ready, including
 // the beginning of a raw path negotiation in the same Go read.
+async function gunzipBytes(payload: Uint8Array, maxBytes: number): Promise<Uint8Array> {
+  if (typeof DecompressionStream !== "function") invalid();
+  const ds = new DecompressionStream("gzip");
+  const writer = ds.writable.getWriter();
+  const copy = new Uint8Array(payload.byteLength);
+  copy.set(payload);
+  const writePromise = writer.write(copy).then(() => writer.close());
+  const reader = ds.readable.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        invalid();
+      }
+      chunks.push(value);
+    }
+    await writePromise;
+  } catch (error) {
+    await reader.cancel().catch(() => {});
+    await writePromise.catch(() => {});
+    throw error;
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
+}
+
 export class FrameReader {
   private pending: Uint8Array = new Uint8Array();
   constructor(private readonly stream: Stream) {}
@@ -96,11 +133,18 @@ export class FrameReader {
     return bytes;
   }
 
-  async rpcText() {
+  async rpcText(allowGzip = false) {
     const header = await this.exact(5);
     const length = new DataView(header.buffer).getUint32(0);
-    if (header[4] !== 1 || length < 2 || length > MAX_RPC_BYTES + 1) invalid();
-    return decoder.decode(await this.exact(length - 1));
+    if (length < 2 || length > MAX_RPC_BYTES + 1) invalid();
+    if (header[4] === 1) {
+      return decoder.decode(await this.exact(length - 1));
+    }
+    if (allowGzip && header[4] === 3) {
+      const payload = await this.exact(length - 1);
+      return decoder.decode(await gunzipBytes(payload, MAX_RPC_BYTES));
+    }
+    invalid();
   }
 
   async frame() {
@@ -120,6 +164,7 @@ async function authenticate(
   role: "business" | "control" | "rpc",
   token: string,
   environmentId: string,
+  compression?: "gzip",
 ) {
   const reader = new FrameReader(stream);
   await stream.write(
@@ -131,6 +176,7 @@ async function authenticate(
         token,
         environmentId,
         ...(role === "rpc" ? { orchestrationProtocol: 2 } : {}),
+        ...(role === "rpc" && compression === "gzip" ? { compression: "gzip" } : {}),
       }),
     ),
   );
@@ -142,7 +188,9 @@ async function authenticate(
     ready.environmentId !== environmentId
   )
     invalid();
-  return reader;
+  return Object.assign(reader, {
+    negotiatedCompression: ready.compression === "gzip" ? ("gzip" as const) : undefined,
+  });
 }
 
 // Transfers grants four 256 KiB windows. Bound both memory and the number of
@@ -218,6 +266,7 @@ async function openRpcStream(
   environmentId: string,
   signal: AbortSignal,
   pacer: BulkPacer,
+  useGzip: boolean,
 ): Promise<MessageStream> {
   signal.throwIfAborted();
   const { stream, detach } = await own(dial(), signal);
@@ -229,12 +278,19 @@ async function openRpcStream(
     if (!signal.aborted) stream.close();
   };
   try {
-    const reader = await authenticate(stream, "rpc", token, environmentId);
+    const reader = await authenticate(
+      stream,
+      "rpc",
+      token,
+      environmentId,
+      useGzip ? "gzip" : undefined,
+    );
+    const allowGzip = reader.negotiatedCompression === "gzip";
     signal.throwIfAborted();
     return {
       async read() {
         signal.throwIfAborted();
-        const text = await reader.rpcText();
+        const text = await reader.rpcText(allowGzip);
         pacer.interactive();
         signal.throwIfAborted();
         return text;
@@ -375,8 +431,12 @@ export class TailcatTransport {
     return !!this.transfers && !this.paused;
   }
   request(input: AssetRequest) {
+    const req =
+      this.supportsSnapshotGzip && input.method === "GET" && isSnapshotPath(input.path)
+        ? { ...input, headers: { ...input.headers, "accept-encoding": "gzip" } }
+        : input;
     return (
-      (this.paused ? undefined : this.transfers?.request(input)) ??
+      (this.paused ? undefined : this.transfers?.request(req)) ??
       Promise.reject(new Error("Direct connection unavailable"))
     );
   }
@@ -439,6 +499,7 @@ export class TailcatTransport {
     this.offline();
   }
   private supportsSnapshots = false;
+  private supportsSnapshotGzip = false;
   canReadSnapshots() {
     return this.supportsSnapshots && this.isReady();
   }
@@ -454,6 +515,7 @@ export class TailcatTransport {
   private drop() {
     if (this.transfers) this.trace("retired");
     this.paused = false;
+    this.supportsSnapshotGzip = false;
     this.pacer?.close();
     this.pacer = undefined;
     this.rpcLifetime?.abort();
@@ -593,7 +655,16 @@ export class TailcatTransport {
     signal.throwIfAborted();
     const raw = await authenticate(control, "control", config.token, environmentId);
     const rpcToken: string | undefined = config.rpcVersion === 1 ? config.token : undefined;
+    const supportsGzip = typeof DecompressionStream === "function";
+    const rpcGzip =
+      supportsGzip &&
+      Array.isArray(config.rpcCompression) &&
+      config.rpcCompression.includes("gzip");
     this.supportsSnapshots = config.snapshotVersion === 1;
+    this.supportsSnapshotGzip =
+      supportsGzip &&
+      Array.isArray(config.snapshotCompression) &&
+      config.snapshotCompression.includes("gzip");
     config.token = undefined;
     signal.throwIfAborted();
     mark("controlMs");
@@ -677,6 +748,7 @@ export class TailcatTransport {
                 environmentId,
                 AbortSignal.any([signal, generation.signal, socket]),
                 pacer,
+                rpcGzip,
               ).catch((error) => {
                 // A healthy asset channel does not prove the RPC port is usable.
                 // Let the supervisor's next attempt use native WS, never replay here.

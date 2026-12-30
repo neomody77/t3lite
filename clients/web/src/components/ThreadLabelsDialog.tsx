@@ -1,7 +1,7 @@
 import { useId, useRef, useState } from "react";
 import { useAtomValue } from "@effect/atom-react";
 import { T, useGT, useMessages } from "gt-react";
-import { FolderIcon, Settings2Icon } from "lucide-react";
+import { CheckIcon, FolderIcon, PencilIcon, Settings2Icon, XIcon } from "lucide-react";
 import { create } from "zustand";
 import {
   AuthOrchestrationOperateScope,
@@ -20,6 +20,7 @@ import { serverEnvironment } from "../state/server";
 import { threadEnvironment } from "../state/threads";
 import { useAtomCommand } from "../state/use-atom-command";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
+import { notifyThreadLabelRenamed } from "../lib/threadLabelRenameEvents";
 import { Button } from "./ui/button";
 import { Checkbox } from "./ui/checkbox";
 import { Input } from "./ui/input";
@@ -75,6 +76,9 @@ function ThreadLabelsDialog({ target }: { target: LabelsTarget }) {
   const canWriteSettings = useEnvironmentScope(target.environmentId, AuthSettingsWriteScope);
   const setTag = useOrchestrationCommand(threadEnvironment.setTag, { reportFailure: false });
   const updateSettings = useAtomCommand(serverEnvironment.updateSettings, { reportFailure: false });
+  const renameThreadLabel = useAtomCommand(serverEnvironment.renameThreadLabel, {
+    reportFailure: false,
+  });
   const [input, setInput] = useState("");
   const [foldNewLabel, setFoldNewLabel] = useState(true);
   const [showManagement, setShowManagement] = useState(threadRef === null);
@@ -83,6 +87,10 @@ function ThreadLabelsDialog({ target }: { target: LabelsTarget }) {
   const [filterPending, setFilterPending] = useState(false);
   const filterInFlight = useRef(false);
   const [filterError, setFilterError] = useState<string | null>(null);
+  const [renamingTag, setRenamingTag] = useState<string | null>(null);
+  const [renameInput, setRenameInput] = useState("");
+  const [renamePending, setRenamePending] = useState(false);
+  const [renameError, setRenameError] = useState<string | null>(null);
   const tags = thread?.source.tags ?? [];
   const knownTags = knownThreadTags(
     threads.map((candidate) => ({
@@ -96,9 +104,57 @@ function ThreadLabelsDialog({ target }: { target: LabelsTarget }) {
   const folderChoices = [...new Set([...folderTags, ...knownTags])];
   const excludedTags = settings?.hiddenThreadTags ?? [];
   const filterChoices = [...new Set([...excludedTags, ...knownTags])];
-  const disabled = pending || !canOperate || thread === null;
-  const filtersDisabled = filterPending || !canWriteSettings || settings === null;
-  const saving = pending || filterPending;
+  const disabled = pending || renamePending || !canOperate || thread === null;
+  const filtersDisabled = filterPending || renamePending || !canWriteSettings || settings === null;
+  const canRenameLabels = canWriteSettings && canOperate && settings !== null && !savingOrRenamePending();
+  const saving = pending || filterPending || renamePending;
+
+  function savingOrRenamePending() {
+    return pending || filterPending || renamePending;
+  }
+
+  function startRename(tag: string) {
+    setRenamingTag(tag);
+    setRenameInput(tag);
+    setRenameError(null);
+  }
+
+  function cancelRename() {
+    if (renamePending) return;
+    setRenamingTag(null);
+    setRenameInput("");
+    setRenameError(null);
+  }
+
+  async function submitRename(oldTag: string) {
+    if (renamePending) return;
+    const nextTag = parseThreadTag(renameInput);
+    if (nextTag === null) {
+      setRenameError(gt("Enter a label of 1–64 characters without control characters."));
+      return;
+    }
+    if (nextTag === oldTag) {
+      cancelRename();
+      return;
+    }
+    setRenamePending(true);
+    setRenameError(null);
+    const result = await renameThreadLabel({
+      environmentId: target.environmentId,
+      input: { oldTag, newTag: nextTag },
+    });
+    setRenamePending(false);
+    if (result._tag === "Failure") {
+      setRenameError(
+        thrownErrorMessage(squashAtomCommandFailure(result), m) ?? gt("Could not rename label."),
+      );
+      return;
+    }
+    notifyThreadLabelRenamed(oldTag, nextTag);
+    setRenamingTag(null);
+    setRenameInput("");
+    setRenameError(null);
+  }
 
   async function changeTag(tag: string, tagged: boolean, options?: { foldIfNew?: boolean }) {
     if (disabled || threadRef === null) return;
@@ -315,19 +371,86 @@ function ThreadLabelsDialog({ target }: { target: LabelsTarget }) {
                   )}
                 </p>
                 <div className="flex max-h-60 flex-col gap-2 overflow-y-auto">
-                  {folderChoices.map((tag) => (
-                    <Label key={tag} className="flex items-start">
-                      <Checkbox
-                        aria-label={gt("Fold {label}", { label: tag })}
-                        checked={folderTags.includes(tag)}
-                        disabled={filtersDisabled}
-                        onCheckedChange={(folded) => {
-                          void changeFilter({ folderTag: tag, folded });
-                        }}
-                      />
-                      <span className="min-w-0 break-words [overflow-wrap:anywhere]">{tag}</span>
-                    </Label>
-                  ))}
+                  {folderChoices.map((tag) =>
+                    renamingTag === tag ? (
+                      <div key={tag} className="flex flex-col gap-1.5">
+                        <div className="flex items-center gap-1.5">
+                          <Input
+                            aria-label={gt("Rename {label}", { label: tag })}
+                            value={renameInput}
+                            disabled={renamePending}
+                            autoFocus
+                            onChange={(event) => {
+                              setRenameInput(event.target.value);
+                              setRenameError(null);
+                            }}
+                            onKeyDown={(event) => {
+                              if (event.key === "Enter") {
+                                event.preventDefault();
+                                event.stopPropagation();
+                                void submitRename(tag);
+                              } else if (event.key === "Escape") {
+                                event.preventDefault();
+                                event.stopPropagation();
+                                cancelRename();
+                              }
+                            }}
+                          />
+                          <Button
+                            type="button"
+                            size="icon-xs"
+                            variant="outline"
+                            aria-label={gt("Save label name")}
+                            disabled={renamePending || renameInput.trim().length === 0}
+                            onClick={() => void submitRename(tag)}
+                          >
+                            <CheckIcon className="size-3.5" />
+                          </Button>
+                          <Button
+                            type="button"
+                            size="icon-xs"
+                            variant="ghost-muted"
+                            aria-label={gt("Cancel rename")}
+                            disabled={renamePending}
+                            onClick={cancelRename}
+                          >
+                            <XIcon className="size-3.5" />
+                          </Button>
+                        </div>
+                        {renameError ? (
+                          <p role="alert" className="text-xs text-destructive">
+                            {renameError}
+                          </p>
+                        ) : null}
+                      </div>
+                    ) : (
+                      <div key={tag} className="flex items-center justify-between gap-2">
+                        <Label className="flex min-w-0 flex-1 items-start">
+                          <Checkbox
+                            aria-label={gt("Fold {label}", { label: tag })}
+                            checked={folderTags.includes(tag)}
+                            disabled={filtersDisabled}
+                            onCheckedChange={(folded) => {
+                              void changeFilter({ folderTag: tag, folded });
+                            }}
+                          />
+                          <span className="min-w-0 break-words [overflow-wrap:anywhere]">{tag}</span>
+                        </Label>
+                        {canWriteSettings && canOperate && settings !== null ? (
+                          <Button
+                            type="button"
+                            size="icon-xs"
+                            variant="ghost-muted"
+                            aria-label={gt("Rename {label}", { label: tag })}
+                            disabled={!canRenameLabels}
+                            onClick={() => startRename(tag)}
+                          >
+                            <PencilIcon className="size-3" />
+                          </Button>
+                        ) : null}
+                      </div>
+                    ),
+                  )}
                 </div>
                 {folderChoices.length === 0 ? (
                   <p className="text-xs text-muted-foreground">

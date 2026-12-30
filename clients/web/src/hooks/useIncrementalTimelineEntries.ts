@@ -1,5 +1,6 @@
 import { useLocale, useMessages } from "gt-react";
 import { useState } from "react";
+import { shallow } from "zustand/vanilla/shallow";
 import {
   deriveTimelineEntriesFromVisibleTurnItemsWithState,
   type TimelineEntriesInput,
@@ -8,10 +9,11 @@ import {
 
 function sameInput(left: TimelineEntriesInput, right: TimelineEntriesInput): boolean {
   return (
-    left.visibleTurnItems === right.visibleTurnItems &&
-    left.optimisticMessages === right.optimisticMessages &&
-    left.anchoredMessages === right.anchoredMessages &&
-    left.attachmentUrlById === right.attachmentUrlById &&
+    shallow(left.visibleTurnItems, right.visibleTurnItems) &&
+    shallow(left.queuedRuns, right.queuedRuns) &&
+    shallow(left.optimisticMessages, right.optimisticMessages) &&
+    shallow(left.anchoredMessages, right.anchoredMessages) &&
+    shallow(left.attachmentUrlById, right.attachmentUrlById) &&
     left.attempts === right.attempts &&
     left.nodes === right.nodes &&
     left.plans === right.plans

@@ -35,6 +35,7 @@ import { DesktopWebLinkCoordinator } from "../components/desktop/DesktopWebLinkC
 import { NativeMacLinkCoordinator } from "../components/desktop/NativeMacLinkCoordinator";
 import { NativeMacUpdateCoordinator } from "../components/desktop/NativeMacUpdateCoordinator";
 import { RunningThreadKeepAlive } from "../components/desktop/RunningThreadKeepAlive";
+import { ForegroundThreadSync } from "../components/ForegroundThreadSync";
 import { ReopenClosedViewShortcut } from "../components/ReopenClosedViewShortcut";
 import { ConnectDeviceApprovalCoordinator } from "../components/ConnectDeviceApprovalCoordinator";
 import { ChatGptWelcomeCoordinator } from "../components/settings/ChatGptWelcomeCoordinator";
@@ -58,8 +59,13 @@ import { hasHostedPairingRequest, isHostedStaticApp } from "../hostedPairing";
 import { useHostedPromptLinkLanding } from "../components/promptLinks/HostedPromptLinkLanding";
 import { isLocalEnvironmentDisabled } from "../localEnvironment";
 import { useAtomValue } from "@effect/atom-react";
-import { primaryServerConfigAtom, primaryServerWelcomeAtom } from "../state/server";
+import {
+  environmentServerConfigsAtom,
+  primaryServerConfigAtom,
+  primaryServerWelcomeAtom,
+} from "../state/server";
 import { readProject } from "../state/entities";
+import { resolveActiveDashboardTarget } from "../lib/dashboardTarget";
 
 import { getDesktopSnapShotBridge } from "../lib/desktopSnapShot";
 import { isChunkLoadError } from "../lib/chunkReloadGuard";
@@ -197,6 +203,7 @@ function RootRouteBranch() {
       ) : null}
       <NativeMacLinkCoordinator />
       <NativeMacUpdateCoordinator />
+      <ForegroundThreadSync />
       {isElectron ? <RunningThreadKeepAlive /> : null}
       <RelayClientInstallDialog />
       <ConnectOnboardingDialog />
@@ -365,6 +372,7 @@ function EventRouter({
   const pathname = useLocation({ select: (loc) => loc.pathname });
   const projectGroupingSettings = useClientSettings(selectProjectGroupingSettings);
   const serverConfig = useAtomValue(primaryServerConfigAtom);
+  const serverConfigs = useAtomValue(environmentServerConfigsAtom);
   const serverWelcome = useAtomValue(primaryServerWelcomeAtom);
   const readPathname = useEffectEvent(() => pathname);
   const handledBootstrapThreadIdRef = useRef<string | null>(null);
@@ -393,6 +401,9 @@ function EventRouter({
       useUiStateStore.getState().setProjectExpanded(bootstrapProjectKey, true);
 
       if (readPathname() !== "/") {
+        return;
+      }
+      if (resolveActiveDashboardTarget(serverConfigs) !== null) {
         return;
       }
       if (skipInitialBootstrapNavigationRef.current) {

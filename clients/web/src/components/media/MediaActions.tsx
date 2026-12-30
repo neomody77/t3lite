@@ -147,6 +147,13 @@ export function MediaActions({
         Boolean(navigator.clipboard?.write) &&
         typeof ClipboardItem !== "undefined";
       const items: ContextMenuItem<MediaActionId>[] = [];
+      if (source.kind === "image") {
+        items.push({
+          id: "copy-image",
+          label: m(msg("Copy image")),
+          disabled: unavailable || !canCopyImage,
+        });
+      }
       if (reference?.kind === "file") {
         items.push({ id: "copy-full-path", label: m(msg("Copy full path")) });
         if (reference.relativePath)
@@ -165,13 +172,6 @@ export function MediaActions({
         label: isImage ? m(msg("Save image")) : m(msg("Save video")),
         disabled: unavailable,
       });
-      if (source.kind === "image") {
-        items.push({
-          id: "copy-image",
-          label: m(msg("Copy image")),
-          disabled: unavailable || !canCopyImage,
-        });
-      }
 
       const action = await api.contextMenu.show(items, position, menuSource);
       if (!action) return;

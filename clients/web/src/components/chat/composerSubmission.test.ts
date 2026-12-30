@@ -235,3 +235,18 @@ describe("isComposerSubmissionBlocked", () => {
     expect(isComposerSubmissionBlocked({ ...answer, environmentUnavailable: true })).toBe(true);
   });
 });
+
+it("blocks keyboard turns on an unavailable connection even with a provider", () => {
+  const input = {
+    submissionTarget: "provider-turn",
+    noProviderAvailable: false,
+    sendDisabledReason: null,
+    attachmentBlockReason: null,
+    environmentUnavailable: false,
+  } as const;
+  expect(isComposerSubmissionBlocked(input)).toBe(false);
+  expect(isComposerSubmissionBlocked({ ...input, environmentUnavailable: true })).toBe(true);
+  expect(isComposerSubmissionBlocked({ ...input, sendDisabledReason: "Messages loading" })).toBe(
+    true,
+  );
+});

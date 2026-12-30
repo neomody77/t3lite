@@ -1,3 +1,4 @@
+import { reconcileQueuedRuns } from "./reconcileQueuedRuns";
 import { msg } from "gt-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { m } from "~/i18n/messages";
@@ -338,10 +339,10 @@ export function useQueuedRunEdit(input: {
           threadId: activeThreadId,
           snapshot: threadEnvironment.snapshotAtom(environmentId),
           detailStatus: environmentThreadDetails.statusAtom(threadRef),
-          runs: Atom.make(
-            (get) =>
-              get(environmentThreadDetails.quietThreadAtom(threadRef))?.projection.runs ?? null,
-          ),
+          runs: Atom.make((get) => {
+            const detail = get(environmentThreadDetails.quietThreadAtom(threadRef));
+            return detail ? reconcileQueuedRuns(detail.projection).runs : null;
+          }),
         }),
         // The run started or was cancelled from another client. A changed
         // edit moves into the thread's own draft when that draft is empty;
@@ -435,7 +436,7 @@ export function useQueuedRunEdit(input: {
       environmentThreadDetails.quietThreadAtom({ environmentId, threadId: edited.threadId }),
     )?.projection;
     if (!projection) return;
-    const workflow = deriveThreadQueueWorkflowState(projection);
+    const workflow = deriveThreadQueueWorkflowState(reconcileQueuedRuns(projection));
     const queued = workflow.queuedRuns.find(({ run }) => run.id === edited.runId);
     if (
       queued === undefined ||

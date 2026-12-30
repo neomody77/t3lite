@@ -13,9 +13,11 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useHandleNewThread } from "../../hooks/useHandleNewThread";
 import { useHtmlRenderTheme } from "../../hooks/useHtmlRenderTheme";
 import { isElectron } from "../../env";
-import { cn } from "../../lib/utils";
-import { useProjects } from "../../state/entities";
+import { cn, newProjectId } from "../../lib/utils";
+import { ensureLocalApi } from "../../localApi";
+import { useProjects, useVisibleThreadShells } from "../../state/entities";
 import { useEnvironments } from "../../state/environments";
+import { projectEnvironment } from "../../state/projects";
 import { environmentServerConfigsAtom, serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { buildThreadRouteParams } from "../../threadRoutes";
@@ -195,6 +197,11 @@ export function PluginPageView(props: {
   const configs = useAtomValue(environmentServerConfigsAtom);
   const { environments } = useEnvironments();
   const projects = useProjects();
+  const visibleThreads = useVisibleThreadShells();
+  const visibleThreadsRef = useRef(visibleThreads);
+  visibleThreadsRef.current = visibleThreads;
+  const projectsRef = useRef(projects);
+  projectsRef.current = projects;
   const theme = useHtmlRenderTheme();
   const { state: sidebarState, isMobile } = useSidebar();
   const needsSidebarTitlebarInset = isMobile;
@@ -205,6 +212,10 @@ export function PluginPageView(props: {
   const { handleNewThread, defaultProjectRef } = useHandleNewThread();
   const readPage = useAtomCommand(serverEnvironment.readPluginPage, { reportFailure: false });
   const callPlugin = useAtomCommand(serverEnvironment.callPlugin, { reportFailure: false });
+  const createProject = useAtomCommand(projectEnvironment.create, { reportFailure: false });
+  const updatePluginConfig = useAtomCommand(serverEnvironment.updatePluginConfig, {
+    reportFailure: false,
+  });
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const lastReportedRouteKeyRef = useRef<string | null>(null);
   const originalDocumentTitleRef = useRef<string | null>(null);
@@ -509,17 +520,189 @@ export function PluginPageView(props: {
             });
             return;
           }
+          const envIdRaw =
+            typeof payload.environmentId === "string" && payload.environmentId.trim()
+              ? (payload.environmentId.trim() as EnvironmentId)
+              : target.environmentId;
           void navigate({
             to: "/$environmentId/$threadId",
-            params: buildThreadRouteParams(
-              scopeThreadRef(target.environmentId, ThreadId.make(threadId)),
-            ),
+            params: buildThreadRouteParams(scopeThreadRef(envIdRaw, ThreadId.make(threadId))),
           });
           postToFrame({
             __t3Plugin: 1,
             type: "hostActionResult",
             id: msg.id,
             result: { ok: true },
+          });
+          return;
+        }
+        if (action === "openPlugin") {
+          const nextPluginId =
+            typeof payload.pluginId === "string" && payload.pluginId.trim()
+              ? payload.pluginId.trim()
+              : "";
+          if (!nextPluginId) {
+            postToFrame({
+              __t3Plugin: 1,
+              type: "hostActionResult",
+              id: msg.id,
+              error: "pluginId is required",
+            });
+            return;
+          }
+          const nextPageId =
+            typeof payload.pageId === "string" && payload.pageId.trim()
+              ? payload.pageId.trim()
+              : undefined;
+          const nextPath = normalizeRoutePath(payload.path);
+          const nextParams = normalizeRouteParams(payload.params);
+          const search: Record<string, string> = {
+            ...(nextPageId && nextPageId !== nextPluginId ? { page: nextPageId } : {}),
+            ...nextParams,
+          };
+          if (nextPath) {
+            void navigate({
+              to: "/plugins/$pluginId/$",
+              params: { pluginId: nextPluginId, _splat: nextPath },
+              search,
+            });
+          } else {
+            void navigate({
+              to: "/plugins/$pluginId",
+              params: { pluginId: nextPluginId },
+              search,
+            });
+          }
+          postToFrame({
+            __t3Plugin: 1,
+            type: "hostActionResult",
+            id: msg.id,
+            result: { ok: true },
+          });
+          return;
+        }
+        if (action === "setDashboard") {
+          const dashboardPage =
+            typeof payload.dashboardPage === "string" ? payload.dashboardPage.trim() : "";
+          const wikiPlugin = configs.get(target.environmentId)?.plugins?.find((p) => p.id === "wiki");
+          const nextConfig = { ...(wikiPlugin?.config ?? {}), dashboardPage };
+          void updatePluginConfig({
+            environmentId: target.environmentId,
+            input: { pluginId: PluginId.make("wiki"), config: nextConfig },
+          }).then((res) => {
+            if (res._tag === "Success") {
+              postToFrame({
+                __t3Plugin: 1,
+                type: "hostActionResult",
+                id: msg.id,
+                result: { ok: true, dashboardPage },
+              });
+            } else {
+              postToFrame({
+                __t3Plugin: 1,
+                type: "hostActionResult",
+                id: msg.id,
+                error: errorTextOf(res),
+              });
+            }
+          });
+          return;
+        }
+        if (action === "listWorkingSessions") {
+          const limit = Math.max(10, Math.min(200, Number(payload.limit) || 60));
+          const projTitles = new Map(
+            projectsRef.current.map((p) => [`${p.environmentId}:${p.id}`, p.title]),
+          );
+          const activeSet = new Set(["preparing", "queued", "starting", "running", "waiting"]);
+          let running = 0;
+          let waiting = 0;
+          const sessions = visibleThreadsRef.current
+            .filter((t) => t.archivedAt == null)
+            .map((t) => {
+              const status = String(t.latestRun?.status ?? t.source.status ?? "idle");
+              const hasPendingApproval = Boolean(t.hasPendingApprovals || t.hasPendingUserInput);
+              const isWorking = activeSet.has(status) || hasPendingApproval;
+              if (status === "waiting" || hasPendingApproval) waiting += 1;
+              else if (isWorking) running += 1;
+              const updatedAtIso =
+                typeof t.updatedAt === "string"
+                  ? t.updatedAt
+                  : t.updatedAt && typeof t.updatedAt === "object" && "toJSON" in t.updatedAt
+                    ? String((t.updatedAt as { toJSON: () => string }).toJSON())
+                    : "";
+              return {
+                id: t.id,
+                environmentId: t.environmentId,
+                projectId: t.projectId,
+                projectTitle: projTitles.get(`${t.environmentId}:${t.projectId}`) ?? "",
+                title: t.title,
+                status,
+                hasPendingApproval,
+                model: t.modelSelection?.model ?? "",
+                branch: t.branch ?? "",
+                updatedAt: updatedAtIso,
+                isWorking,
+              };
+            })
+            .toSorted((a, b) => {
+              if (a.isWorking !== b.isWorking) return a.isWorking ? -1 : 1;
+              return (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0);
+            })
+            .slice(0, limit);
+          postToFrame({
+            __t3Plugin: 1,
+            type: "hostActionResult",
+            id: msg.id,
+            result: { available: true, sessions, counts: { running, waiting, total: sessions.length } },
+          });
+          return;
+        }
+        if (action === "addProject") {
+          const workspaceRoot =
+            typeof payload.workspaceRoot === "string" ? payload.workspaceRoot.trim() : "";
+          if (!workspaceRoot) {
+            postToFrame({
+              __t3Plugin: 1,
+              type: "hostActionResult",
+              id: msg.id,
+              error: "workspaceRoot is required",
+            });
+            return;
+          }
+          const existing = envProjects.find((p) => p.workspaceRoot === workspaceRoot);
+          if (existing) {
+            postToFrame({
+              __t3Plugin: 1,
+              type: "hostActionResult",
+              id: msg.id,
+              result: { ok: true, project: existing, created: false },
+            });
+            return;
+          }
+          const title =
+            (typeof payload.title === "string" && payload.title.trim()) ||
+            workspaceRoot.split(/[\\/]/).filter(Boolean).pop() ||
+            "Project";
+          const projectId = newProjectId();
+          void createProject({
+            environmentId: target.environmentId,
+            input: { projectId, title, workspaceRoot },
+          }).then((res) => {
+            if (res._tag === "Success") {
+              postToFrame({
+                __t3Plugin: 1,
+                type: "hostActionResult",
+                id: msg.id,
+                result: { ok: true, projectId, created: true },
+              });
+            } else {
+              postToFrame({
+                __t3Plugin: 1,
+                type: "hostActionResult",
+                id: msg.id,
+                error: errorTextOf(res),
+              });
+            }
           });
           return;
         }
@@ -568,6 +751,78 @@ export function PluginPageView(props: {
           });
           return;
         }
+        if (action === "openExternal") {
+          const url = typeof payload.url === "string" ? payload.url.trim() : "";
+          if (!/^(?:https?|mailto):/i.test(url)) {
+            postToFrame({
+              __t3Plugin: 1,
+              type: "hostActionResult",
+              id: msg.id,
+              error: gt("Only http, https, and mailto URLs can be opened externally."),
+            });
+            return;
+          }
+          void ensureLocalApi().shell.openExternal(url);
+          postToFrame({
+            __t3Plugin: 1,
+            type: "hostActionResult",
+            id: msg.id,
+            result: { ok: true },
+          });
+          return;
+        }
+        if (action === "saveFile") {
+          const base64 = typeof payload.base64 === "string" ? payload.base64.replace(/\s+/g, "") : "";
+          if (!base64 || base64.length > 20_000_000) {
+            postToFrame({
+              __t3Plugin: 1,
+              type: "hostActionResult",
+              id: msg.id,
+              error: gt("Invalid or oversized file payload."),
+            });
+            return;
+          }
+          const rawName = typeof payload.filename === "string" ? payload.filename : "attachment";
+          const safeName =
+            rawName
+              .split(/[\\/]/)
+              .pop()
+              ?.replace(/[\x00-\x1f\x7f<>:"|?*]/g, "_")
+              .trim() || "attachment";
+          const mimeType =
+            typeof payload.mimeType === "string" && payload.mimeType.trim()
+              ? payload.mimeType.trim()
+              : "application/octet-stream";
+          try {
+            const binary = atob(base64);
+            const bytes = new Uint8Array(binary.length);
+            for (let i = 0; i < binary.length; i += 1) {
+              bytes[i] = binary.charCodeAt(i);
+            }
+            const blobUrl = URL.createObjectURL(new Blob([bytes], { type: mimeType }));
+            const anchor = document.createElement("a");
+            anchor.href = blobUrl;
+            anchor.download = safeName;
+            document.body.appendChild(anchor);
+            anchor.click();
+            anchor.remove();
+            setTimeout(() => URL.revokeObjectURL(blobUrl), 30_000);
+            postToFrame({
+              __t3Plugin: 1,
+              type: "hostActionResult",
+              id: msg.id,
+              result: { ok: true },
+            });
+          } catch {
+            postToFrame({
+              __t3Plugin: 1,
+              type: "hostActionResult",
+              id: msg.id,
+              error: gt("Could not decode file payload."),
+            });
+          }
+          return;
+        }
         if (action === "cacheGet") {
           const cacheKey = typeof payload.key === "string" ? payload.key.trim() : "";
           const fullKey = `${target.environmentId}:${target.plugin.id}:${cacheKey}`;
@@ -593,7 +848,7 @@ export function PluginPageView(props: {
           });
           return;
         }
-        if (action === "setHeader") {
+        if (action === "setHeader" || action === "setBackState") {
           postToFrame({
             __t3Plugin: 1,
             type: "hostActionResult",
@@ -744,7 +999,7 @@ export function PluginPageView(props: {
       <iframe
         ref={iframeRef}
         title={target.page.title}
-        sandbox="allow-scripts allow-forms allow-modals"
+        sandbox="allow-scripts allow-forms allow-modals allow-downloads"
         srcDoc={html}
         className="h-full w-full flex-1 border-0 bg-background"
       />

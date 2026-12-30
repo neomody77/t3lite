@@ -1,5 +1,10 @@
 import { msg } from "gt-react";
 
+import {
+  downloadBlobResponseQueued,
+  readQueuedResponseBlob,
+  tryNativeShellDownload,
+} from "~/lib/chunkedDownload";
 import { m } from "~/i18n/messages";
 
 /** Resolves web references without inheriting the desktop renderer's custom app scheme. */
@@ -46,7 +51,7 @@ function readDataUrlBlob(src: string): Blob {
 
 async function fetchMediaBlob(src: string): Promise<Blob> {
   const response = await fetch(src).catch(() => null);
-  if (response?.ok) return response.blob();
+  if (response?.ok) return readQueuedResponseBlob(response);
   // An <img> can show media that fetch() may not read (CORS, CSP, cookies); desktop reads it natively.
   const desktop = typeof window === "undefined" ? undefined : window.desktopBridge;
   const native =
@@ -80,15 +85,38 @@ async function readMediaBlob(src: string): Promise<Blob> {
 }
 
 export async function downloadMedia(src: string, name: string): Promise<void> {
-  const url = URL.createObjectURL(await readMediaBlob(src));
-  try {
-    const anchor = document.createElement("a");
-    anchor.href = url;
-    anchor.download = name;
-    anchor.click();
-  } finally {
-    setTimeout(() => URL.revokeObjectURL(url), 30_000);
+  if (!/^data:/i.test(src) && (await tryNativeShellDownload(src, name))) {
+    return;
   }
+  if (/^data:/i.test(src)) {
+    const url = URL.createObjectURL(readDataUrlBlob(src));
+    try {
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = name;
+      anchor.click();
+    } finally {
+      setTimeout(() => URL.revokeObjectURL(url), 30_000);
+    }
+    return;
+  }
+  await downloadBlobResponseQueued(src, name, async (target) => {
+    const desktop = typeof window === "undefined" ? undefined : window.desktopBridge;
+    const native =
+      desktop && /^https?:/i.test(target) ? await desktop.readMedia(target).catch(() => null) : null;
+    if (native && native.status >= 200 && native.status < 300) {
+      return new Blob([new Uint8Array(native.data)], { type: native.mimeType });
+    }
+    throw new Error(
+      desktop
+        ? m(msg("The file could not be fetched. Check the connection and try again."))
+        : m(
+            msg(
+              "The file could not be fetched. The host may block browser access (CORS), or the connection may be unavailable.",
+            ),
+          ),
+    );
+  });
 }
 
 export async function readMediaPng(src: string): Promise<Blob> {

@@ -33,6 +33,7 @@ import {
 import ChatMarkdown from "../ChatMarkdown";
 import {
   CalendarClockIcon,
+  CheckIcon,
   ChevronDownIcon,
   DownloadIcon,
   EyeIcon,
@@ -44,9 +45,8 @@ import {
 } from "lucide-react";
 import { Button, InlineButton } from "../ui/button";
 import { FreshSessionRow, ModelSwitchRow } from "./V2LifecycleRow";
-import { useAssetUrlRefresh, useAssetUrls, useAssetUrlState } from "../../assets/assetUrls";
-import { AttachmentImage } from "../media/AttachmentImage";
-import { MediaVideoPlayer } from "../media/MediaVideoPlayer";
+import { useAssetUrls, useAssetUrlState } from "../../assets/assetUrls";
+import { HistoryMediaCover } from "./HistoryMediaCover";
 import {
   buildAttachmentVideoAsset,
   buildAttachmentVideoPreview,
@@ -212,10 +212,8 @@ function UserVideoAttachment({
       : buildAttachmentVideoAsset(environmentId, { id, mimeType, name });
   const resource = asset?.resource ?? null;
   const assetUrl = useAssetUrlState(ctx.activeThreadEnvironmentId, resource);
-  const refreshAssetUrl = useAssetUrlRefresh(ctx.activeThreadEnvironmentId, resource);
-  const src = assetUrl._tag === "Success" ? assetUrl.url : (file.previewUrl ?? null);
-
-  if (asset === null && src === null) {
+  const gt = useGT();
+  if (asset === null && !file.previewUrl) {
     return (
       <div
         className={cn(
@@ -230,37 +228,30 @@ function UserVideoAttachment({
     );
   }
 
-  const player = (
-    <MediaVideoPlayer
-      src={src}
-      sourceFailed={
-        file.previewUrl === undefined && resource !== null && assetUrl._tag === "Failure"
-      }
-      label={file.name}
-      preload="visible"
-      onOpen={() => {
+  const cover = (
+    <button
+      type="button"
+      className="relative block aspect-[4/3] w-full cursor-pointer overflow-hidden rounded-lg bg-black"
+      aria-label={gt("Preview {label}", { label: file.name })}
+      onClick={() => {
         const preview = buildAttachmentVideoPreview(ctx.activeThreadEnvironmentId, file);
         if (preview) ctx.onImageExpand(preview);
       }}
-      className="block aspect-[4/3] w-full"
-      videoClassName={cn(
-        "aspect-auto size-full",
-        !standalone && "rounded-lg border border-border/80",
-      )}
-      stateClassName={cn(
-        "aspect-auto min-h-full bg-black text-white",
-        !standalone && "rounded-lg border border-border/80",
-      )}
-      onRetry={asset ? refreshAssetUrl : undefined}
-      actionsSource={asset ? { kind: "video", name: file.name, src, asset } : undefined}
-    />
+    >
+      <HistoryMediaCover
+        src={assetUrl._tag === "Success" ? assetUrl.url : null}
+        name={file.name}
+        video
+        className="size-full object-contain"
+      />
+    </button>
   );
   return standalone ? (
     <div className={cn(MEDIA_EDGE_CLASS_NAME, "overflow-hidden rounded-2xl", cornerClassName)}>
-      {player}
+      {cover}
     </div>
   ) : (
-    player
+    cover
   );
 }
 
@@ -791,13 +782,9 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
                 }}
               >
                 {/* Isolate the thumbnail raster from nearby activity repaints in Chromium. */}
-                <AttachmentImage
+                <HistoryMediaCover
                   name={image.name}
-                  mimeType={image.mimeType}
                   src={image.previewUrl}
-                  alt={image.name}
-                  decoding="async"
-                  loading="lazy"
                   className={cn(
                     "block transform-gpu",
                     standaloneMedia && image.source?.kind === "snap-shot"
@@ -1128,12 +1115,21 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
       {!folded || expanded ? (
         <div
           className={cn(
-            "flex w-full max-w-[80%] justify-end pe-1",
+            "flex w-full max-w-[80%] items-center justify-end gap-2 pe-1",
             floatActions && "@min-[37rem]:hidden",
-            ACTIONS_REVEAL_CLASS_NAME,
           )}
         >
-          {messageActions}
+          <div className={cn("flex justify-end", ACTIONS_REVEAL_CLASS_NAME)}>{messageActions}</div>
+          {ctx.savedMessageId === row.message.id && userMessage.attribution === null ? (
+            <span
+              role="status"
+              aria-label={gt("Saved")}
+              className="flex shrink-0 items-center gap-1 text-xs text-muted-foreground"
+            >
+              <CheckIcon aria-hidden className="size-3" />
+              {gt("Saved")}
+            </span>
+          ) : null}
         </div>
       ) : null}
     </div>

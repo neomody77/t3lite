@@ -4,7 +4,7 @@ import { resolveEnvironmentMachineKind, type ScopedProjectRef } from "@t3tools/c
 import { scopedProjectKey, scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import { T, useGT, Var } from "gt-react";
-import { FolderPlusIcon } from "lucide-react";
+import { FolderIcon, FolderPlusIcon, XIcon } from "lucide-react";
 import { useAtomValue } from "@effect/atom-react";
 import { useRef, useState } from "react";
 
@@ -74,6 +74,10 @@ export function DraftHeroHeadline({
   const projectGroupingSettings = useClientSettings(selectProjectGroupingSettings);
   const setLogicalProjectDraftThreadId = useComposerDraftStore(
     (store) => store.setLogicalProjectDraftThreadId,
+  );
+  const setDraftThreadContext = useComposerDraftStore((store) => store.setDraftThreadContext);
+  const draftInitialTags = useComposerDraftStore((store) =>
+    draftId ? store.getDraftSession(draftId)?.initialTags : undefined,
   );
   const getComposerDraft = useComposerDraftStore((store) => store.getComposerDraft);
   // A boolean, so typing in a draft does not re-render the hero.
@@ -376,6 +380,32 @@ export function DraftHeroHeadline({
           )}
         </h1>
       )}
+      {draftId && draftInitialTags && draftInitialTags.length > 0 ? (
+        <div className="mt-2 flex flex-wrap items-center justify-center gap-1.5">
+          {draftInitialTags.map((tag) => (
+            <span
+              key={tag}
+              className="pointer-events-auto inline-flex items-center gap-1 rounded-full bg-muted px-2 py-0.5 text-xs text-muted-foreground"
+            >
+              <FolderIcon aria-hidden className="size-3 shrink-0" />
+              <span>{tag}</span>
+              <button
+                type="button"
+                aria-label={gt('Remove from "{folder}"', { folder: tag })}
+                onClick={() => {
+                  const remaining = draftInitialTags.filter((item) => item !== tag);
+                  setDraftThreadContext(draftId, {
+                    initialTags: remaining.length > 0 ? remaining : null,
+                  });
+                }}
+                className="ml-0.5 inline-flex cursor-pointer items-center rounded-full p-0.5 text-muted-foreground transition-colors hover:bg-background/70 hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+              >
+                <XIcon aria-hidden className="size-2.5" />
+              </button>
+            </span>
+          ))}
+        </div>
+      ) : null}
       {scratchWorkspaceRoot === null ? null : (
         <p className="mt-2 flex h-6 w-full items-center justify-center text-sm">
           {isScratchDraft ? projectSelector : orStartWithoutProject}

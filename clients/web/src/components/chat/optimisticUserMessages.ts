@@ -1,21 +1,30 @@
 import type { MessageId, ThreadId } from "@t3tools/contracts";
-import { parseUrl } from "@t3tools/shared/url";
-import * as Effect from "effect/Effect";
-import * as Schema from "effect/Schema";
-import { AsyncResult, Atom } from "effect/reactivity";
-import type { SetStateAction } from "react";
+import { type SetStateAction, useLayoutEffect, useMemo, useSyncExternalStore } from "react";
 import type { ChatMessage } from "../../types";
 import { collectUserMessageBlobPreviewUrls } from "../ChatView.logic";
 
 /**
- * Messages shown before the server echoes them. An acknowledged message leaves `messages` in the
- * render its ack arrives, so it never reappears even if the server later drops its row. Its blob
- * previews stay in `handoff` until the server's copies load (see useAttachmentPreviewHandoff).
+ * Messages shown before the server echoes them. An echoed message leaves `messages` in the
+ * render its echo arrives, so it never reappears even if the server later drops its row. Its blob
+ * previews stay in `handoff` until the server URLs are ready (see useAttachmentPreviewHandoff).
  */
 export interface OptimisticUserMessages {
   readonly threadId: ThreadId;
-  readonly messages: ChatMessage[];
+  readonly messages: (ChatMessage & { readonly dispatchAccepted?: boolean })[];
   readonly handoff: Readonly<Record<string, ReadonlyArray<string>>>;
+}
+
+export function latestSavedUserMessageId(
+  timeline: ReadonlyArray<Pick<ChatMessage, "id" | "role">>,
+  optimistic: OptimisticUserMessages["messages"],
+  echoed: ReadonlySet<MessageId>,
+) {
+  const latest = timeline.findLast((message) => message.role === "user");
+  if (!latest) return null;
+  return echoed.has(latest.id) ||
+    optimistic.some((message) => message.id === latest.id && message.dispatchAccepted)
+    ? latest.id
+    : null;
 }
 
 export function emptyOptimisticUserMessages(threadId: ThreadId): OptimisticUserMessages {
@@ -33,7 +42,7 @@ export function reconcileOptimisticUserMessages(
 ): OptimisticUserMessages {
   if (state.threadId !== threadId) return emptyOptimisticUserMessages(threadId);
   if (!state.messages.some((message) => acknowledgedIds.has(message.id))) return state;
-  const messages: ChatMessage[] = [];
+  const messages: OptimisticUserMessages["messages"] = [];
   const handoff: Record<string, ReadonlyArray<string>> = { ...state.handoff };
   for (const message of state.messages) {
     if (!acknowledgedIds.has(message.id)) {
@@ -120,62 +129,105 @@ export function createOptimisticBlobPreviews(): OptimisticBlobPreviews {
   };
 }
 
-// Server asset URLs carry a signed token, so the error keeps only where the image was loaded from.
-class ImagePreloadError extends Schema.TaggedError<ImagePreloadError>()("ImagePreloadError", {
-  protocol: Schema.String,
-  host: Schema.String,
-}) {
-  static fromUrl(url: string) {
-    const parsed = parseUrl(url, globalThis.location?.href);
-    return new ImagePreloadError({ protocol: parsed?.protocol ?? "", host: parsed?.host ?? "" });
-  }
+// Only live views and sends awaiting a server echo retain a thread. Async send handlers
+// resolve the current entry by scoped key even if the initiating view has since gone away.
+type Entry = {
+  state: OptimisticUserMessages;
+  listeners: Set<() => void>;
+  previews: OptimisticBlobPreviews;
+};
+const threads = new Map<string, Entry>();
+
+export function optimisticThread(key: string, threadId: ThreadId) {
+  const empty = emptyOptimisticUserMessages(threadId);
+  const snapshot = () => threads.get(key)?.state ?? empty;
+  const entry = (): Entry => {
+    const existing = threads.get(key);
+    if (existing) return existing;
+    const created = {
+      state: empty,
+      listeners: new Set<() => void>(),
+      previews: createOptimisticBlobPreviews(),
+    };
+    threads.set(key, created);
+    return created;
+  };
+  const clean = (current: Entry) => {
+    if (current.listeners.size) return;
+    for (const urls of Object.values(current.state.handoff))
+      current.previews.revoke(threadId, urls);
+    if (current.state.messages.length === 0) {
+      current.previews.revokeThread(threadId);
+      threads.delete(key);
+    } else if (Object.keys(current.state.handoff).length) {
+      current.state = { ...current.state, handoff: {} };
+    }
+  };
+  const update = (action: SetStateAction<OptimisticUserMessages>) => {
+    const before = snapshot();
+    const next = typeof action === "function" ? action(before) : action;
+    if (before === next) return;
+    const current = entry();
+    current.state = next;
+    current.previews.handOff(next);
+    clean(current);
+    for (const notify of current.listeners) notify();
+  };
+  const setMessages = (action: SetStateAction<ChatMessage[]>) =>
+    update((state) => applyOptimisticUserMessagesAction(state, threadId, action));
+  return {
+    snapshot,
+    update,
+    setMessages,
+    subscribe(notify: () => void) {
+      const current = entry();
+      current.listeners.add(notify);
+      return () => {
+        current.listeners.delete(notify);
+        clean(current);
+      };
+    },
+    clear() {
+      const current = threads.get(key);
+      if (!current) return;
+      current.previews.revokeThread(threadId);
+      update(empty);
+    },
+    send(message: ChatMessage) {
+      if (snapshot().messages.some((row) => row.id === message.id)) return;
+      entry().previews.track(threadId, message);
+      setMessages((messages) => [...messages, message]);
+    },
+    has(id: MessageId) {
+      return snapshot().messages.some((row) => row.id === id);
+    },
+    accept(id: MessageId) {
+      setMessages((messages) =>
+        messages.map((row) => (row.id === id ? { ...row, dispatchAccepted: true } : row)),
+      );
+    },
+    fail(message: ChatMessage) {
+      if (!snapshot().messages.some((row) => row.id === message.id)) return;
+      threads.get(key)?.previews.release(threadId, message);
+      setMessages((messages) => messages.filter((row) => row.id !== message.id));
+    },
+    revoke: (id: ThreadId, urls: readonly string[]) => threads.get(key)?.previews.revoke(id, urls),
+  };
 }
 
-const preloadImage = Effect.fn("optimisticUserMessages.preloadImage")(function* (url: string) {
-  yield* Effect.callback<void, ImagePreloadError>((resume) => {
-    const image = new Image();
-    image.addEventListener("load", () => resume(Effect.void), { once: true });
-    image.addEventListener("error", () => resume(Effect.fail(ImagePreloadError.fromUrl(url))), {
-      once: true,
-    });
-    image.src = url;
-    return Effect.sync(() => {
-      image.src = "";
-    });
-  });
-});
-
-/**
- * Loads one handoff's server previews, keyed by `[serverUrls, blobUrls]`. Once they have all
- * loaded the blobs are no longer shown, so they are revoked here, once per load. A failed load
- * keeps the handoff, and its blobs, until the thread is left.
- */
-const handoffPreloadAtom = Atom.family((key: string) => {
-  const [serverUrls, blobUrls] = JSON.parse(key) as [string[], string[]];
-  return Atom.make(
-    typeof Image === "undefined"
-      ? Effect.never
-      : Effect.forEach(serverUrls, preloadImage, { concurrency: "unbounded", discard: true }).pipe(
-          Effect.tap(() =>
-            Effect.sync(() => {
-              for (const blobUrl of blobUrls) URL.revokeObjectURL(blobUrl);
-            }),
-          ),
-        ),
-  );
-});
-
-/**
- * The message ids, among `[messageId, serverUrls, blobUrls]` entries, whose server previews have
- * loaded. Each handoff preloads in its own atom, so a change to the set does not restart the rest.
- */
-export const loadedHandoffMessageIdsAtom = Atom.family((key: string) => {
-  const preloads = JSON.parse(key) as Array<[MessageId, string[], string[]]>;
-  return Atom.make((get) =>
-    preloads.flatMap(([messageId, serverUrls, blobUrls]) =>
-      AsyncResult.isSuccess(get(handoffPreloadAtom(JSON.stringify([serverUrls, blobUrls]))))
-        ? [messageId]
-        : [],
-    ),
-  );
-});
+export function useOptimisticUserMessages(
+  key: string,
+  threadId: ThreadId,
+  echoed: ReadonlySet<MessageId>,
+) {
+  // oxlint-disable-next-line t3code/no-manual-memo -- resubscribing on each render would release the last view's attachment handoff
+  const thread = useMemo(() => optimisticThread(key, threadId), [key, threadId]);
+  const held = useSyncExternalStore(thread.subscribe, thread.snapshot);
+  const state = reconcileOptimisticUserMessages(held, threadId, echoed);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- retire echoes only after the server projection commits
+  useLayoutEffect(() => {
+    if (state !== held)
+      thread.update((latest) => reconcileOptimisticUserMessages(latest, threadId, echoed));
+  }, [state, held, thread, threadId, echoed]);
+  return { thread, state };
+}

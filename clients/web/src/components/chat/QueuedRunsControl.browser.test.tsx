@@ -4,6 +4,7 @@ import {
   CommandId,
   EnvironmentId,
   MessageId,
+  RunId,
   OrchestrationV2DispatchCommandError,
   ThreadId,
 } from "@t3tools/contracts";
@@ -27,10 +28,18 @@ const state = vi.hoisted(() => ({
   dispatched: vi.fn(),
 }));
 
-vi.mock(import("@t3tools/client-runtime/state/thread-workflows"), async (importOriginal) => ({
-  ...(await importOriginal()),
-  deriveThreadQueueWorkflowState: (() => state.workflow) as never,
-}));
+vi.mock(import("@t3tools/client-runtime/state/thread-workflows"), async (importOriginal) => {
+  const original = await importOriginal();
+  return {
+    ...original,
+    deriveThreadQueueWorkflowState: (
+      ...args: Parameters<typeof original.deriveThreadQueueWorkflowState>
+    ) =>
+      state.workflow == null
+        ? original.deriveThreadQueueWorkflowState(...args)
+        : (state.workflow as ReturnType<typeof original.deriveThreadQueueWorkflowState>),
+  };
+});
 
 vi.mock(import("../../state/entities"), async (importOriginal) => ({
   ...(await importOriginal()),
@@ -93,6 +102,7 @@ import { EMPTY_ENVIRONMENT_THREAD_STATE } from "@t3tools/client-runtime/state/th
 import { act, render as renderUi } from "../../../test/render";
 import { makeStreamingTimelineFixture, makeThreadProjectionFixture } from "../../test-fixtures";
 import { ToastProvider } from "../ui/toast";
+import { optimisticThread, useOptimisticUserMessages } from "./optimisticUserMessages";
 import { QueuedRunsControl } from "./QueuedRunsControl";
 import { ExpandedImageDialog } from "./ExpandedImageDialog";
 import type { ExpandedImagePreview } from "./ExpandedImagePreview";
@@ -457,4 +467,145 @@ it("tells the user why Send now was rejected", async () => {
       messageId: "message:queued",
     },
   });
+});
+
+it("shows Saved for a matching queued echo before the dispatch returns, never a run alone", async () => {
+  setup();
+  const id = MessageId.make("queued-echo");
+  const run = { id: "run:echo", userMessageId: id };
+  const row = { run, text: "Queued echo", attachments: [] };
+  state.workflow = { activeRun: null, queuedRuns: [row] };
+  await using screen = await renderQueue();
+  const saved = page.getByRole("status", { name: "Saved" });
+  await expect.element(saved).not.toBeInTheDocument();
+  state.workflow = {
+    activeRun: null,
+    queuedRuns: [
+      {
+        ...row,
+        message: {
+          id,
+          role: "user",
+          text: row.text,
+          createdAt: DateTime.makeUnsafe("2026-01-01T00:00:00Z"),
+        },
+      },
+    ],
+  };
+  await screen.rerender(<QueuedRunsControl {...baseProps} optimisticMessages={[]} />);
+  await expect.element(saved).toBeVisible();
+});
+
+it("retains queued sends across unmount, shows Saved on dispatch and retires only on echo", async () => {
+  setup();
+  state.workflow = { activeRun: null, queuedRuns: [] };
+  const id = MessageId.make("queued-switch");
+  const key = "env:queued-switch";
+  const sender = optimisticThread(key, baseProps.threadId);
+  function Queue({ echoed = false }: { echoed?: boolean }) {
+    const { state } = useOptimisticUserMessages(
+      key,
+      baseProps.threadId,
+      new Set(echoed ? [id] : []),
+    );
+    return <QueuedRunsControl {...baseProps} optimisticMessages={state.messages} />;
+  }
+  await using screen = await renderUi(<Queue />);
+  await act(() =>
+    sender.send({
+      id,
+      role: "user",
+      inputIntent: "queued_turn",
+      text: "After switch",
+      runId: null,
+      createdAt: "2026-01-01T00:00:00Z",
+      updatedAt: "2026-01-01T00:00:00Z",
+      streaming: false,
+    }),
+  );
+  await screen.rerender(null);
+  await screen.rerender(<Queue />);
+  await expect.element(page.getByText("Saving", { exact: true })).toBeVisible();
+  const saved = page.getByRole("status", { name: "Saved" });
+  await expect.element(saved).not.toBeInTheDocument();
+  await act(() => sender.accept(id));
+  await expect.element(saved).toBeVisible();
+  await expect.element(page.getByText("Saving", { exact: true })).not.toBeInTheDocument();
+  await screen.rerender(null);
+  await screen.rerender(<Queue />);
+  await expect.element(page.getByText("After switch", { exact: true })).toBeVisible();
+  await expect.element(saved).toBeVisible();
+  await screen.rerender(<Queue echoed />);
+  await expect.element(saved).not.toBeInTheDocument();
+  await screen.rerender(<Queue />);
+  await expect.element(page.getByText("After switch", { exact: true })).not.toBeInTheDocument();
+});
+
+it("keeps a saved queue item editable only until its execution starts", async () => {
+  setup();
+  const base = makeThreadProjectionFixture();
+  const id = MessageId.make("queued-then-started");
+  const runId = RunId.make("run:queued-then-started");
+  const threadId = base.thread.id;
+  const time = base.updatedAt;
+  const snapshot = (started: boolean) =>
+    AsyncResult.success<EnvironmentThreadState>({
+      ...EMPTY_ENVIRONMENT_THREAD_STATE,
+      data: Option.some({
+        ...base,
+        messages: [
+          {
+            id,
+            threadId,
+            runId,
+            nodeId: null,
+            role: "user" as const,
+            text: "Run once",
+            attachments: [],
+            streaming: false,
+            createdAt: time,
+            updatedAt: time,
+            createdBy: "user" as const,
+            creationSource: "web" as const,
+          },
+        ],
+        runs: [
+          {
+            id: runId,
+            threadId,
+            ordinal: 1,
+            providerInstanceId: base.thread.providerInstanceId,
+            modelSelection: base.thread.modelSelection,
+            providerThreadId: null,
+            userMessageId: id,
+            rootNodeId: null,
+            activeAttemptId: null,
+            status: "queued" as const,
+            requestedAt: time,
+            startedAt: started ? time : null,
+            completedAt: null,
+            checkpointId: null,
+            contextHandoffId: null,
+          },
+        ],
+      }),
+    });
+  const registry = AtomRegistry.make();
+  await using stack = new AsyncDisposableStack();
+  stack.defer(() => registry.dispose());
+  registry.set(state.threadState, snapshot(false));
+  await using _screen = await renderUi(
+    <RegistryContext.Provider value={registry}>
+      <QueuedRunsControl {...baseProps} threadId={threadId} />
+    </RegistryContext.Provider>,
+  );
+  const send = page.getByRole("button", { name: "Send now" });
+  const edit = page.getByRole("button", { name: "Edit queued message" });
+  await expect.element(send).toBeEnabled();
+  await expect.element(edit).toBeEnabled();
+  await expect.element(page.getByRole("status", { name: "Saved" })).toBeVisible();
+  await act(() => registry.set(state.threadState, snapshot(true)));
+  await expect.element(send).not.toBeInTheDocument();
+  await expect.element(edit).not.toBeInTheDocument();
+  expect(state.dispatched).not.toHaveBeenCalled();
 });

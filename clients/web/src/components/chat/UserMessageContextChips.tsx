@@ -1,3 +1,4 @@
+import { HistoryMediaCover, historyCoverUrl } from "./HistoryMediaCover";
 import { msg, T, useGT, useMessages } from "gt-react";
 import type { MessageResolver } from "~/i18n/messages";
 import { useNativeFileDrag } from "../../useNativeFileDrag";
@@ -175,9 +176,9 @@ function UserMessagePreviewAnnotationDetails(props: {
             if (preview) ctx.onImageExpand(preview);
           }}
         >
-          <img
+          <HistoryMediaCover
             src={props.image.previewUrl}
-            alt={gt("Annotated preview crop")}
+            name={gt("Annotated preview crop")}
             className="max-h-64 w-full object-contain"
           />
         </button>
@@ -382,7 +383,7 @@ const userMessageContextPresentationRegistry = createContextPresentationRegistry
         return (
           <ImageChipButton
             name={record.name}
-            previewUrl={attachment.previewUrl}
+            previewUrl={historyCoverUrl(attachment.previewUrl)}
             size={formatAttachmentSize(record.sizeBytes, context.m)}
             data-markdown-copy={context.copyMarkdown}
             onClick={() => context.onExpandImage(attachment)}

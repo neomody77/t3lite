@@ -24,6 +24,7 @@ const RIGHT_PANEL_KINDS = [
   "diff",
   "files",
   "file",
+  "folder",
   "preview",
   "device",
   "terminal",
@@ -72,6 +73,16 @@ export type RightPanelSurface =
       revealRequestId: number;
       attachment?: ChatFileAttachment;
       /** Deepest workspace path retained for navigating back down after moving up. */
+      folderTrail?: string;
+    }
+  | {
+      id: `folder:${string}`;
+      kind: "folder";
+      rootPath: string;
+      title?: string;
+      selectedFile?: string | null;
+      revealLine?: number | null;
+      revealRequestId?: number;
       folderTrail?: string;
     }
   | {
@@ -191,7 +202,7 @@ interface RightPanelStoreState {
     ref: ScopedThreadRef,
     kind: Exclude<
       RightPanelKind,
-      "file" | "terminal" | "pull-request" | "issue" | "thread" | "linked-thread"
+      "file" | "folder" | "terminal" | "pull-request" | "issue" | "thread" | "linked-thread"
     >,
   ) => void;
   /** Opens a side chat or subagent of `ref`'s environment as a tab; `ref` itself has no tab. */
@@ -203,6 +214,28 @@ interface RightPanelStoreState {
   renameDevice: (ref: ScopedThreadRef, surfaceId: string, title: string) => void;
   openBrowser: (ref: ScopedThreadRef, tabId: string | null) => void;
   openFile: (ref: ScopedThreadRef, relativePath: string, line?: number) => void;
+  openFolder: (
+    ref: ScopedThreadRef,
+    rootPath: string,
+    options?: {
+      title?: string;
+      selectedFile?: string | null;
+      focus?: boolean;
+      automatic?: boolean;
+    },
+  ) => void;
+  setFolderSelectedFile: (
+    ref: ScopedThreadRef,
+    surfaceId: string,
+    relativePath: string | null,
+    line?: number,
+  ) => void;
+  setFolderRoot: (
+    ref: ScopedThreadRef,
+    surfaceId: string,
+    nextRootPath: string,
+    title?: string,
+  ) => void;
   /** Moves in place; "" opens the root explorer. folderTrail keeps the return path; keepSource opens beside the source. */
   navigateFolder: (
     ref: ScopedThreadRef,
@@ -265,7 +298,7 @@ interface RightPanelStoreState {
     ref: ScopedThreadRef,
     kind: Exclude<
       RightPanelKind,
-      "file" | "terminal" | "pull-request" | "issue" | "thread" | "linked-thread"
+      "file" | "folder" | "terminal" | "pull-request" | "issue" | "thread" | "linked-thread"
     >,
   ) => void;
   setThreadPanelOpen: (
@@ -291,7 +324,7 @@ const DEFAULT_THREAD_PANEL_VISIBILITY: ThreadPanelVisibility = {
 const singletonSurface = (
   kind: Exclude<
     RightPanelKind,
-    "file" | "preview" | "terminal" | "pull-request" | "issue" | "thread" | "linked-thread"
+    "file" | "folder" | "preview" | "terminal" | "pull-request" | "issue" | "thread" | "linked-thread"
   >,
 ): RightPanelSurface => {
   switch (kind) {
@@ -324,6 +357,35 @@ const fileSurface = (
   revealLine,
   revealRequestId,
 });
+
+const normalizeFolderRoot = (rawPath: string): string => {
+  const trimmed = rawPath.trim();
+  if (trimmed === "/" || /^[A-Za-z]:[\\/]+$/.test(trimmed)) return trimmed;
+  return trimmed.replace(/[\\/]+$/, "") || trimmed;
+};
+
+const folderSurface = (
+  rootPath: string,
+  options?: {
+    title?: string;
+    selectedFile?: string | null;
+    revealLine?: number | null;
+    revealRequestId?: number;
+  },
+): Extract<RightPanelSurface, { kind: "folder" }> => {
+  const normalized = normalizeFolderRoot(rootPath);
+  return {
+    id: `folder:${normalized}`,
+    kind: "folder",
+    rootPath: normalized,
+    ...(options?.title ? { title: options.title } : {}),
+    ...(options?.selectedFile !== undefined ? { selectedFile: options.selectedFile } : {}),
+    ...(options?.revealLine !== undefined ? { revealLine: options.revealLine } : {}),
+    ...(options?.revealRequestId !== undefined
+      ? { revealRequestId: options.revealRequestId }
+      : {}),
+  };
+};
 
 const attachmentSurface = (attachment: ChatFileAttachment): RightPanelSurface => ({
   id: `attachment:${attachment.id}`,
@@ -649,6 +711,45 @@ export function migratePersistedRightPanelState(persistedState: unknown): {
                           ? surface.revealRequestId
                           : 0;
                       return [{ ...surface, revealLine, revealRequestId }];
+                    }
+                    if (surface.kind === "folder") {
+                      if (
+                        typeof surface.rootPath !== "string" ||
+                        surface.rootPath.trim().length === 0
+                      ) {
+                        return [];
+                      }
+                      const normalized = normalizeFolderRoot(surface.rootPath);
+                      const revealLine =
+                        typeof surface.revealLine === "number" &&
+                        Number.isFinite(surface.revealLine)
+                          ? Math.max(1, Math.trunc(surface.revealLine))
+                          : null;
+                      const revealRequestId =
+                        typeof surface.revealRequestId === "number" &&
+                        Number.isSafeInteger(surface.revealRequestId) &&
+                        surface.revealRequestId >= 0
+                          ? surface.revealRequestId
+                          : 0;
+                      return [
+                        {
+                          id: `folder:${normalized}`,
+                          kind: "folder",
+                          rootPath: normalized,
+                          ...(typeof surface.title === "string" && surface.title.trim()
+                            ? { title: surface.title }
+                            : {}),
+                          ...(typeof surface.selectedFile === "string" ||
+                          surface.selectedFile === null
+                            ? { selectedFile: surface.selectedFile }
+                            : {}),
+                          revealLine,
+                          revealRequestId,
+                          ...(typeof surface.folderTrail === "string"
+                            ? { folderTrail: surface.folderTrail }
+                            : {}),
+                        },
+                      ];
                     }
                     if (surface.kind === "pull-request") {
                       if (
@@ -1084,15 +1185,98 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
               normalizeRevealLine(line),
               (existing?.revealRequestId ?? 0) + 1,
             );
+              return {
+                ...current,
+                isOpen: true,
+                activeSurfaceId: surface.id,
+                surfaces: existing
+                  ? withoutStandaloneExplorer.map((entry) =>
+                      entry.id === surface.id ? surface : entry,
+                    )
+                  : [...withoutStandaloneExplorer, surface],
+              };
+            }),
+        ),
+      openFolder: (ref, rootPath, options) =>
+        set((state) => {
+          const normalized = normalizeFolderRoot(rootPath);
+          if (!normalized) return state;
+          const apply = options?.automatic ? automaticUpdate : userAction;
+          return apply(state, scopedThreadKey(ref), (current) => {
+            const surfaceId = `folder:${normalized}` as const;
+            const existing = current.surfaces.find(
+              (surface): surface is Extract<RightPanelSurface, { kind: "folder" }> =>
+                surface.id === surfaceId && surface.kind === "folder",
+            );
+            const nextTitle = options?.title?.trim() || existing?.title;
+            const nextSelectedFile =
+              options?.selectedFile !== undefined
+                ? options.selectedFile
+                : (existing?.selectedFile ?? null);
+            const nextSurface = folderSurface(normalized, {
+              ...(nextTitle ? { title: nextTitle } : {}),
+              selectedFile: nextSelectedFile,
+              revealLine: existing?.revealLine ?? null,
+              revealRequestId: (existing?.revealRequestId ?? 0) + (options?.selectedFile ? 1 : 0),
+            });
+            const surfaces = existing
+              ? current.surfaces.map((entry) => (entry.id === surfaceId ? nextSurface : entry))
+              : [...current.surfaces, nextSurface];
+            const shouldFocus = options?.focus !== false || current.activeSurfaceId === null;
+            return {
+              ...current,
+              isOpen: shouldFocus ? true : current.isOpen,
+              activeSurfaceId: shouldFocus ? surfaceId : current.activeSurfaceId,
+              surfaces,
+            };
+          });
+        }),
+      setFolderSelectedFile: (ref, surfaceId, relativePath, line) =>
+        set((state) =>
+          userAction(state, scopedThreadKey(ref), (current) => ({
+            ...current,
+            isOpen: true,
+            activeSurfaceId: surfaceId,
+            surfaces: current.surfaces.map((surface) => {
+              if (surface.id !== surfaceId || surface.kind !== "folder") return surface;
+              return {
+                ...surface,
+                selectedFile: relativePath,
+                revealLine: relativePath === null ? null : normalizeRevealLine(line),
+                revealRequestId:
+                  relativePath === null ? 0 : (surface.revealRequestId ?? 0) + 1,
+              };
+            }),
+          })),
+        ),
+      setFolderRoot: (ref, surfaceId, nextRootPath, title) =>
+        set((state) =>
+          userAction(state, scopedThreadKey(ref), (current) => {
+            const normalized = normalizeFolderRoot(nextRootPath);
+            if (!normalized) return current;
+            const index = current.surfaces.findIndex(
+              (surface) => surface.id === surfaceId && surface.kind === "folder",
+            );
+            if (index < 0) return current;
+            const targetId = `folder:${normalized}` as const;
+            const duplicate = current.surfaces.some(
+              (surface, i) => i !== index && surface.id === targetId,
+            );
+            const nextSurface = folderSurface(normalized, {
+              ...(title?.trim() ? { title: title.trim() } : {}),
+              selectedFile: null,
+              revealLine: null,
+              revealRequestId: 0,
+            });
+            const surfaces = current.surfaces.flatMap((surface, i) => {
+              if (i !== index) return [surface];
+              return duplicate ? [] : [nextSurface];
+            });
             return {
               ...current,
               isOpen: true,
-              activeSurfaceId: surface.id,
-              surfaces: existing
-                ? withoutStandaloneExplorer.map((entry) =>
-                    entry.id === surface.id ? surface : entry,
-                  )
-                : [...withoutStandaloneExplorer, surface],
+              activeSurfaceId: targetId,
+              surfaces,
             };
           }),
         ),

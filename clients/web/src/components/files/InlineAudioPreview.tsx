@@ -1,5 +1,6 @@
+import { HistoryMediaContext } from "../chat/HistoryMediaCover";
 import type { AssetResource, EnvironmentId } from "@t3tools/contracts";
-import { useEffect, useRef, useState } from "react";
+import { use, useEffect, useRef, useState } from "react";
 
 import { useAssetUrlState } from "~/assets/assetUrls";
 
@@ -41,6 +42,7 @@ export function InlineAudioPreview(props: {
   return (
     <span ref={container} data-markdown-copy={props.copyMarkdown}>
       <AudioPreview
+        deferLoad={use(HistoryMediaContext)}
         compact
         variant={props.variant ?? "chip"}
         name={props.name}

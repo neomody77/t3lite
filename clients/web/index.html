@@ -435,14 +435,128 @@
         display: flex;
         align-items: center;
         justify-content: center;
-        width: 96px;
-        height: 96px;
+        width: 112px;
+        height: 112px;
+      }
+
+      .boot-shell-halo {
+        position: absolute;
+        width: 68px;
+        height: 68px;
+        border-radius: 15px;
+        border: 1.5px solid rgba(111, 227, 184, 0.55);
+        pointer-events: none;
+        animation: boot-shell-halo-pulse 1.8s ease-out infinite;
+      }
+
+      .boot-shell-orbit {
+        position: absolute;
+        width: 102px;
+        height: 102px;
+        pointer-events: none;
+        animation: boot-shell-orbit-spin 1.35s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+      }
+
+      .boot-shell-orbit-track {
+        stroke: color-mix(in srgb, currentColor 7%, transparent);
+      }
+
+      .boot-shell-orbit-arc {
+        stroke: #6fe3b8;
       }
 
       #boot-shell-logo {
-        width: 64px;
-        height: 64px;
-        object-fit: contain;
+        position: relative;
+        width: 68px;
+        height: 68px;
+        display: block;
+        border-radius: 15px;
+        overflow: hidden;
+        box-shadow: 0 8px 22px rgba(15, 28, 46, 0.14);
+      }
+
+      html.dark #boot-shell-logo {
+        box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+      }
+
+      .boot-logo-left {
+        animation: boot-logo-breathe 1.6s ease-in-out infinite;
+      }
+
+      .boot-logo-dot {
+        transform-origin: 56.5px 50px;
+        animation: boot-logo-dot-pulse 1.4s ease-in-out infinite;
+      }
+
+      .boot-logo-right {
+        animation: boot-logo-glide 1.4s ease-in-out infinite;
+      }
+
+      @keyframes boot-shell-orbit-spin {
+        from {
+          transform: rotate(0deg);
+        }
+        to {
+          transform: rotate(360deg);
+        }
+      }
+
+      @keyframes boot-shell-halo-pulse {
+        0% {
+          transform: scale(0.94);
+          opacity: 0.36;
+        }
+        100% {
+          transform: scale(1.36);
+          opacity: 0;
+        }
+      }
+
+      @keyframes boot-logo-breathe {
+        0%,
+        100% {
+          opacity: 0.88;
+        }
+        50% {
+          opacity: 1;
+        }
+      }
+
+      @keyframes boot-logo-dot-pulse {
+        0%,
+        100% {
+          transform: scale(0.84);
+          opacity: 0.82;
+        }
+        50% {
+          transform: scale(1.16);
+          opacity: 1;
+        }
+      }
+
+      @keyframes boot-logo-glide {
+        0%,
+        100% {
+          transform: translateX(-2.2px);
+          opacity: 0.78;
+        }
+        50% {
+          transform: translateX(3px);
+          opacity: 1;
+        }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        .boot-shell-halo,
+        .boot-shell-orbit,
+        .boot-logo-left,
+        .boot-logo-dot,
+        .boot-logo-right {
+          animation: none;
+        }
+        .boot-shell-halo {
+          opacity: 0;
+        }
       }
 
       /* App CSS locks body and #root scrolling once main loads, so the error screen scrolls itself. */
@@ -687,7 +801,46 @@
     <div id="root">
       <div id="boot-shell">
         <div id="boot-shell-card" aria-label="t3lite splash screen">
-          <img id="boot-shell-logo" src="/apple-touch-icon.png" alt="t3lite" />
+          <span class="boot-shell-halo" aria-hidden="true"></span>
+          <svg
+            class="boot-shell-orbit"
+            viewBox="0 0 100 100"
+            fill="none"
+            aria-hidden="true"
+          >
+            <circle class="boot-shell-orbit-track" cx="50" cy="50" r="46" stroke-width="2.2" />
+            <path
+              class="boot-shell-orbit-arc"
+              d="M 50 4 A 46 46 0 0 1 92.6 32.8"
+              stroke-width="2.6"
+              stroke-linecap="round"
+            />
+          </svg>
+          <svg
+            id="boot-shell-logo"
+            viewBox="0 0 100 100"
+            fill="none"
+            role="img"
+            aria-label="t3lite"
+          >
+            <defs>
+              <clipPath id="boot-left-clip">
+                <path d="M 20 29 L 36 29 C 43 29 48.5 33.2 52.8 40 L 47 44.2 C 43.8 39 40 36 35.6 36 L 31.6 36 L 41.2 50 L 31.6 64 L 35.6 64 C 40 64 43.8 61 47 55.8 L 52.8 60 C 48.5 66.8 43 71 36 71 L 20 71 L 34.4 50 Z" />
+              </clipPath>
+            </defs>
+            <rect x="0" y="0" width="100" height="100" rx="22" fill="#0f1c2e" />
+            <g class="boot-logo-left" clip-path="url(#boot-left-clip)">
+              <rect x="18" y="27" width="38" height="46" fill="#f5f0dc" />
+              <circle cx="56.5" cy="50" r="11.2" fill="none" stroke="#6fe3b8" stroke-width="5.6" />
+            </g>
+            <circle cx="56.5" cy="50" r="8.6" fill="#0f1c2e" />
+            <circle class="boot-logo-dot" cx="56.5" cy="50" r="5" fill="#6fe3b8" />
+            <path
+              class="boot-logo-right"
+              d="M 54 29 L 63.5 29 C 66.5 29 69.2 30.2 71 32.6 L 80.2 45.8 C 82.2 48.3 82.2 51.7 80.2 54.2 L 71 67.4 C 69.2 69.8 66.5 71 63.5 71 L 54 71 L 68.4 50 Z"
+              fill="#f5f0dc"
+            />
+          </svg>
         </div>
       </div>
     </div>

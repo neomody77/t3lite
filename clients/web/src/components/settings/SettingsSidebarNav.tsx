@@ -31,6 +31,7 @@ import {
   Settings2Icon,
   ShieldCheckIcon,
   SmartphoneIcon,
+  BookOpenIcon,
   WrenchIcon,
   XIcon,
 } from "lucide-react";
@@ -116,6 +117,7 @@ const SETTINGS_SECTION_ICONS: Readonly<
   "/settings/labs": FlaskConicalIcon,
   "/settings/about": InfoIcon,
   "/settings/plugins": PuzzleIcon,
+  "/settings/skills": BookOpenIcon,
   "/settings/archived": ArchiveIcon,
 };
 

@@ -13,12 +13,14 @@ import { discardComposerDraft } from "../lib/discardComposerDraft";
 import { exportThreadArchive } from "../lib/exportThread";
 import { requestCustomSnooze } from "./CustomSnoozeDialog";
 import { openThreadLabelsDialog } from "./ThreadLabelsDialog";
+import { subscribeThreadLabelRenamed } from "../lib/threadLabelRenameEvents";
 import { SidebarLabelFilters } from "./sidebar/SidebarLabelFilters";
 import {
   buildEnvironmentLabelCatalog,
   buildThreadLabelMenuChoices,
   knownThreadTags,
   normalizeFolderTags,
+  parseThreadTag,
   partitionThreadsByLabelFolders,
   summarizeThreadLabels,
   threadTagSearchQuery,
@@ -165,11 +167,13 @@ import {
 import {
   readThreadShell,
   useAllEnvironmentProjectSnapshotsReady,
+  useAllEnvironmentShellsBootstrapped,
   useDelegatedUnderParent,
   useProjects,
   useServerConfigs,
   useQuietThreadShells,
 } from "../state/entities";
+import { Spinner } from "./ui/spinner";
 import { environmentPresentations } from "../state/presentation";
 import { primaryServerKeybindingsAtom, serverEnvironment } from "../state/server";
 import { environmentProjects } from "../state/projects";
@@ -482,9 +486,8 @@ function useSidebarThreads(input: {
     keepEmptyFolders: keepEmpty,
   } = input;
   const shelfRouteThreadKey = routeRowThreadKey === departingThreadKey ? null : routeRowThreadKey;
-  // Folders already separate the work, so boring mode has no Working shelf.
-  const workingShelfEnabled =
-    useClientSettings((s) => s.sidebarWorkingShelfEnabled) && folderGroups === null;
+  // Folders organize threads now, so the Working shelf is retired and sessions stay in place.
+  const workingShelfEnabled = false;
   const inboxReturnsVersion = useSyncExternalStore(
     inboxReturns.subscribe,
     inboxReturns.getSnapshot,
@@ -514,7 +517,7 @@ function useSidebarThreads(input: {
   );
   const folderTagsByEnvironment = new Map<EnvironmentId, ReadonlySet<string>>();
   for (const [environmentId, config] of serverConfigs) {
-    const normalized = normalizeFolderTags(config.settings.folderThreadTags);
+    const normalized = normalizeFolderTags(config.settings?.folderThreadTags);
     if (normalized.size > 0) folderTagsByEnvironment.set(environmentId, normalized);
   }
   // Shared with the old per-project sidebar, so folders keep their open state.
@@ -651,6 +654,7 @@ function useSidebarThreads(input: {
   for (const [list, section] of [
     [pinnedThreads, "pinned"],
     [activeThreads, "active"],
+    [foldedThreads, "active"],
     [workingThreads, "working"],
     [snoozedThreads, "snoozed"],
     [settledThreads, "settled"],
@@ -695,6 +699,13 @@ function useSidebarThreads(input: {
     toggleLabelFolder: (tag: string) => {
       setExpandedLabelFolders((current) =>
         current.includes(tag) ? current.filter((item) => item !== tag) : [...current, tag],
+      );
+    },
+    renameLabelFolder: (oldTag: string, newTag: string) => {
+      setExpandedLabelFolders((current) =>
+        current.includes(oldTag)
+          ? [...new Set(current.map((item) => (item === oldTag ? newTag : item)))]
+          : current,
       );
     },
     renderedSettledThreads,
@@ -1074,6 +1085,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const updateServerSettings = useAtomCommand(serverEnvironment.updateSettings, {
     reportFailure: false,
   });
+  const renameThreadLabel = useAtomCommand(serverEnvironment.renameThreadLabel, {
+    reportFailure: false,
+  });
   const regenerateThreadTitle = useOrchestrationCommand(threadEnvironment.regenerateTitle, {
     reportFailure: false,
   });
@@ -1153,6 +1167,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   );
   const projectScopeFilter = useComboboxFilter();
   const allProjectSnapshotsReady = useAllEnvironmentProjectSnapshotsReady();
+  const shellsBootstrapped = useAllEnvironmentShellsBootstrapped();
   const allProjectConfigsReady = useAtomValue(environmentProjects.projectConfigsReadyAtom);
   // Safari may click after Ctrl+click opens settings; suppress that selection until the picker reopens.
   const suppressNextScopeChangeRef = useRef(false);
@@ -1180,6 +1195,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       : null;
   const [renamingTitle, setRenamingTitle] = useState("");
   const renamingOriginalTitleRef = useRef("");
+  const [renamingLabelFolderTag, setRenamingLabelFolderTag] = useState<string | null>(null);
+  const [renamingLabelFolderName, setRenamingLabelFolderName] = useState("");
   const settlingThreadKeysRef = useRef(new Set<string>());
   const threadListRef = useRef<HTMLUListElement | null>(null);
   const searchResultsListRef = useRef<HTMLUListElement | null>(null);
@@ -1479,6 +1496,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     expandedLabelFolders,
     folderTagsByEnvironment,
     toggleLabelFolder,
+    renameLabelFolder,
     renderedSettledThreads,
     visibleSnoozedThreads,
     visibleWorkingThreads,
@@ -1917,6 +1935,110 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     projectFolders !== null ||
     dragState?.contextDrag === true ||
     dragState?.activeSection === "working";
+  const startThreadInLabelFolder = useStableCallback((tag: string) => {
+    if (!expandedLabelFolders.includes(tag)) toggleLabelFolder(tag);
+    if (isMobile) setOpenMobile(false);
+    const folder = labelFolders.find((item) => item.tag === tag);
+    const folderThreads = folder ? [...folder.threads, ...folder.hiddenThreads] : [];
+    const activeMatch =
+      routeTarget?.kind === "server"
+        ? folderThreads.find(
+            (thread) =>
+              thread.environmentId === routeTarget.threadRef.environmentId &&
+              thread.id === routeTarget.threadRef.threadId,
+          )
+        : undefined;
+    const candidate = activeMatch ?? folderThreads[0];
+    const targetRef =
+      (candidate ? scopeProjectRef(candidate.environmentId, candidate.projectId) : null) ??
+      resolveThreadActionProjectRef({
+        ...newThreadContext,
+        activeThread: newThreadContext.activeThread ?? undefined,
+      }) ??
+      (projectGroups[0]
+        ? scopeProjectRef(projectGroups[0].environmentId, projectGroups[0].id)
+        : null);
+    if (!targetRef) return;
+    void handleNewThread(targetRef, { initialTags: [tag] });
+  });
+  const applyLocalLabelRename = useStableCallback((oldTag: string, newTag: string) => {
+    renameLabelFolder(oldTag, newTag);
+    setThreadSearchQuery((current) => {
+      const trimmed = current.trim();
+      if (trimmed === `#${oldTag}`) return `#${newTag}`;
+      if (trimmed === `-#${oldTag}`) return `-#${newTag}`;
+      return current;
+    });
+    useComposerDraftStore.setState((draftState) => {
+      let changed = false;
+      const nextDraftThreads = { ...draftState.draftThreadsByThreadKey };
+      for (const [key, session] of Object.entries(nextDraftThreads)) {
+        if (!session.initialTags || !session.initialTags.includes(oldTag)) continue;
+        changed = true;
+        nextDraftThreads[key] = {
+          ...session,
+          initialTags: [
+            ...new Set(session.initialTags.map((item) => (item === oldTag ? newTag : item))),
+          ],
+        };
+      }
+      return changed ? { draftThreadsByThreadKey: nextDraftThreads } : draftState;
+    });
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to label rename events emitted by ThreadLabelsDialog
+  useEffect(() => subscribeThreadLabelRenamed(applyLocalLabelRename), [applyLocalLabelRename]);
+  const cancelLabelFolderRename = useStableCallback(() => {
+    setRenamingLabelFolderTag(null);
+    setRenamingLabelFolderName("");
+  });
+  const commitLabelFolderRename = useStableCallback((oldTag: string, rawNewTag: string) => {
+    const newTag = parseThreadTag(rawNewTag);
+    if (newTag === null) {
+      toastManager.add({
+        type: "warning",
+        title: gt("Enter a label of 1–64 characters without control characters."),
+      });
+      return;
+    }
+    setRenamingLabelFolderTag(null);
+    setRenamingLabelFolderName("");
+    if (newTag === oldTag) return;
+    void (async () => {
+      const matchingEnvs = [...serverConfigs.entries()].filter(
+        ([environmentId, config]) =>
+          readEnvironmentScope(environmentId, AuthSettingsWriteScope) &&
+          readEnvironmentScope(environmentId, AuthOrchestrationOperateScope) &&
+          ((config.settings.folderThreadTags ?? []).includes(oldTag) ||
+            (config.settings.hiddenThreadTags ?? []).includes(oldTag) ||
+            searchableThreads.some(
+              (thread) =>
+                thread.environmentId === environmentId &&
+                (thread.source.tags ?? []).includes(oldTag),
+            )),
+      );
+      let renamedAny = false;
+      for (const [environmentId] of matchingEnvs) {
+        const result = await renameThreadLabel({
+          environmentId,
+          input: { oldTag, newTag },
+        });
+        if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+          toastManager.add({
+            type: "error",
+            title: gt("Could not rename label"),
+            description:
+              thrownErrorMessage(squashAtomCommandFailure(result), m) ??
+              gt("An error occurred."),
+          });
+        } else if (result._tag === "Success") {
+          renamedAny = true;
+        }
+      }
+      if (renamedAny) {
+        applyLocalLabelRename(oldTag, newTag);
+      }
+    })();
+  });
   const handleLabelFolderContextMenu = useStableCallback(
     (tag: string, position: { x: number; y: number }, source: ContextMenuSource) => {
       const api = readLocalApi();
@@ -1924,6 +2046,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       void (async () => {
         const writableEnvs = [...serverConfigs.entries()].filter(([environmentId]) =>
           readEnvironmentScope(environmentId, AuthSettingsWriteScope),
+        );
+        const canRename = [...serverConfigs.entries()].some(
+          ([environmentId]) =>
+            readEnvironmentScope(environmentId, AuthSettingsWriteScope) &&
+            readEnvironmentScope(environmentId, AuthOrchestrationOperateScope),
         );
         const canUnfold = writableEnvs.some(([, config]) =>
           (config.settings.folderThreadTags ?? []).includes(tag),
@@ -1933,9 +2060,21 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           api.contextMenu.show(
             [
               {
+                id: "new-thread",
+                label: gt("New thread"),
+                icon: "square-pen",
+              },
+              {
+                id: "rename",
+                label: gt("Rename label"),
+                icon: "pencil",
+                disabled: !canRename,
+              },
+              {
                 id: "filter",
                 label: gt("Filter by #{label}", { label: tag }),
                 icon: "hash",
+                separatorBefore: true,
               },
               {
                 id: "unfold",
@@ -1955,6 +2094,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           ),
         );
         if (clicked._tag === "Failure" || clicked.value === null) return;
+        if (clicked.value === "new-thread") {
+          startThreadInLabelFolder(tag);
+          return;
+        }
+        if (clicked.value === "rename") {
+          setRenamingLabelFolderTag(tag);
+          setRenamingLabelFolderName(tag);
+          return;
+        }
         if (clicked.value === "filter") {
           setThreadSearchQuery(`#${tag}`);
           return;
@@ -3973,19 +4121,26 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           (settledCount === 0 || scopedProjectGroups.length > 0) ? (
             <div className="flex flex-col items-center gap-2 px-2 py-6 text-center text-xs text-muted-foreground/60">
               {projects.length === 0 ? (
-                <>
-                  <span>
-                    <T>No projects yet</T>
+                !shellsBootstrapped && environmentLabelById.size > 0 ? (
+                  <span className="inline-flex items-center gap-1.5" role="status">
+                    <Spinner size="xs" tone="muted" />
+                    <T>Loading projects…</T>
                   </span>
-                  <button
-                    type="button"
-                    onClick={openAddProjectCommandPalette}
-                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-sidebar-border px-2.5 py-1 text-2xs font-medium text-sidebar-muted-foreground transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
-                  >
-                    <PlusIcon className="-mx-0.5 size-3" />
-                    <T>Add project</T>
-                  </button>
-                </>
+                ) : (
+                  <>
+                    <span>
+                      <T>No projects yet</T>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={openAddProjectCommandPalette}
+                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-sidebar-border px-2.5 py-1 text-2xs font-medium text-sidebar-muted-foreground transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
+                    >
+                      <PlusIcon className="-mx-0.5 size-3" />
+                      <T>Add project</T>
+                    </button>
+                  </>
+                )
               ) : scopedProjectGroups.length > 0 ? (
                 <>
                   <span>
@@ -4197,7 +4352,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                             thread={thread}
                             variant={folderRowsMultiline ? "folder-multiline" : "folder"}
                             navigationParent={sidebarLabelFolderRowId(folderTag)}
-                            variantAction="unfold"
+                            variantAction="settle"
                             folderTag={folderTag}
                             envLabelCatalog={envLabelCatalogByEnv.get(thread.environmentId)}
                             onToggleLabel={handleToggleThreadLabel}
@@ -4274,7 +4429,17 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               hiddenThreads={folder.hiddenThreads}
                               className={folderIndex === 0 ? "mt-auto" : undefined}
                               isDropTarget={dragState?.targetLabelFolder === folder.tag}
+                              isRenaming={renamingLabelFolderTag === folder.tag}
+                              renamingName={
+                                renamingLabelFolderTag === folder.tag
+                                  ? renamingLabelFolderName
+                                  : undefined
+                              }
+                              onRenamingNameChange={setRenamingLabelFolderName}
+                              onCommitRename={commitLabelFolderRename}
+                              onCancelRename={cancelLabelFolderRename}
                               onToggle={toggleLabelFolder}
+                              onNewThread={startThreadInLabelFolder}
                               onContextMenu={handleLabelFolderContextMenu}
                             />,
                           );

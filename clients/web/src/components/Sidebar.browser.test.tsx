@@ -24,8 +24,17 @@ import { useHandleNewThread } from "../hooks/useHandleNewThread";
 import { useNowMinute } from "../hooks/useNowMinute";
 import { __setClientSettingsForTests, getClientSettings } from "../hooks/useSettings";
 import { useThreadRouteTarget } from "../hooks/useThreadRouteTarget";
-import { useProjects, useServerConfigs, useQuietThreadShells } from "../state/entities";
-import { useConnectedEnvironmentIds, usePrimaryEnvironmentId } from "../state/environments";
+import {
+  useAllEnvironmentShellsBootstrapped,
+  useProjects,
+  useServerConfigs,
+  useQuietThreadShells,
+} from "../state/entities";
+import {
+  useConnectedEnvironmentIds,
+  useEnvironmentIdentities,
+  usePrimaryEnvironmentId,
+} from "../state/environments";
 import { readEnvironmentScope, useEnvironmentScope } from "../state/session";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
 import { useTerminalUiStateStore } from "../terminalUiStateStore";
@@ -33,7 +42,7 @@ import { readLocalApi } from "../localApi";
 import type { Project } from "../types";
 import Sidebar from "./Sidebar";
 import { THREAD_JUMP_HINT_SHOW_DELAY_MS } from "./Sidebar.logic";
-import { SortableThreadRow } from "./sidebar/SidebarThreadRow";
+import { LabelFolderThreadRow, SortableThreadRow } from "./sidebar/SidebarThreadRow";
 import { SidebarProvider } from "./ui/sidebar";
 
 vi.mock(import("../state/olderSettledShelf"), async (original) => {
@@ -572,5 +581,224 @@ describe("sidebar settled pagination", () => {
     const loadedRows = screen.container.querySelectorAll("[data-thread-item]").length;
     await act(() => moreButton.click());
     expect(screen.container.querySelectorAll("[data-thread-item]")).toHaveLength(loadedRows);
+  });
+});
+
+describe("label folder row action buttons", () => {
+  it("clicks both remove-from-folder and settle on a hovered unread Done row", async () => {
+    const style = document.createElement("style");
+    style.textContent = appCss;
+    document.head.append(style);
+    using _style = { [Symbol.dispose]: () => style.remove() };
+
+    const activeProject = project("p1");
+    vi.mocked(readEnvironmentScope).mockReturnValue(true);
+    vi.mocked(useEnvironmentScope).mockReturnValue(true);
+    const onToggleLabel = vi.fn();
+    const onSettle = vi.fn();
+    const thread = {
+      ...makeThreadFixture({
+        environmentId: activeProject.environmentId,
+        projectId: activeProject.id,
+        id: ThreadId.make("folder-done-row"),
+        title: "#816",
+      }),
+      source: { tags: ["SSP"] },
+      lastVisitedAt: "2026-01-01T00:00:00.000Z",
+      latestRun: {
+        id: "run-1",
+        status: "completed",
+        requestedAt: "2026-01-02T00:00:00.000Z",
+        startedAt: "2026-01-02T00:00:01.000Z",
+        completedAt: "2026-01-02T00:00:05.000Z",
+      },
+      latestResponse: { completedAt: "2026-01-02T00:00:05.000Z" },
+      hasPendingApproval: false,
+      hasPendingInput: false,
+      hasPendingGuestRequest: false,
+    } as unknown as EnvironmentThreadShell;
+
+    await using screen = await render(
+      <ul style={{ width: 260, listStyle: "none", padding: 0, margin: 0 }}>
+        <LabelFolderThreadRow
+          thread={thread}
+          variant="folder"
+          variantAction="settle"
+          folderTag="SSP"
+          envLabelCatalog={[]}
+          settlementSupported
+          snoozeSupported={false}
+          pinningSupported={false}
+          isPinned={false}
+          dropVerb={null}
+          dragOverPinned={false}
+          sweepAction={null}
+          snoozeWakeLabelText={null}
+          wokeAt={null}
+          isActive={false}
+          isRouteThread={false}
+          readOpensPullRequestsInRightPanel={() => false}
+          jumpLabel={null}
+          environmentLabel={null}
+          environmentMachine="server"
+          project={activeProject}
+          projectDisplayName={activeProject.title}
+          providerEntryByInstanceId={new Map()}
+          timestampFormat="24-hour"
+          onThreadClick={() => {}}
+          onThreadActivate={() => {}}
+          onStartRename={() => {}}
+          onRenameTitleChange={() => {}}
+          onCommitRename={() => {}}
+          onCancelRename={() => {}}
+          isRenaming={false}
+          renamingTitle=""
+          onContextMenu={() => {}}
+          onSettle={onSettle}
+          onActionSweepStart={() => {}}
+          onUnsettle={() => {}}
+          onSnooze={() => {}}
+          onUnsnooze={() => {}}
+          onUnpin={() => {}}
+          onAcknowledgeWoke={() => {}}
+          onToggleLabel={onToggleLabel}
+          onOpenLabels={() => {}}
+        />
+      </ul>,
+    );
+
+    const row = screen.getByTestId("sidebar-row-folder");
+    await expect.element(screen.getByText("Done", { exact: true })).toBeVisible();
+    await userEvent.hover(row);
+
+    const removeButton = screen.getByRole("button", { name: 'Remove from "SSP"' });
+    const settleButton = screen.getByRole("button", { name: "Settle thread" });
+    await expect.element(removeButton).toBeVisible();
+    await expect.element(settleButton).toBeVisible();
+
+    await userEvent.click(removeButton);
+    expect(onToggleLabel).toHaveBeenCalledWith(
+      { environmentId: activeProject.environmentId, threadId: thread.id },
+      "SSP",
+      false,
+    );
+    await userEvent.click(settleButton);
+    expect(onSettle).toHaveBeenCalledWith({
+      environmentId: activeProject.environmentId,
+      threadId: thread.id,
+    });
+  });
+
+  it("shows a bright loading spinner instead of relative time for a running folder row", async () => {
+    const activeProject = project("running-folder-proj");
+    const runningThread = {
+      ...threadShell(activeProject.id, 1),
+      source: { tags: ["SSP"] },
+      runtime: { status: "running", startedAt: "2026-01-02T00:00:00.000Z" },
+      latestRun: {
+        id: "run-2",
+        status: "running",
+        requestedAt: "2026-01-02T00:00:00.000Z",
+        startedAt: "2026-01-02T00:00:01.000Z",
+        completedAt: null,
+      },
+      hasPendingApproval: false,
+      hasPendingInput: false,
+      hasPendingGuestRequest: false,
+    } as unknown as EnvironmentThreadShell;
+
+    await using screen = await render(
+      <ul style={{ width: 260, listStyle: "none", padding: 0, margin: 0 }}>
+        <LabelFolderThreadRow
+          thread={runningThread}
+          variant="folder"
+          variantAction="settle"
+          folderTag="SSP"
+          envLabelCatalog={[]}
+          settlementSupported
+          snoozeSupported={false}
+          pinningSupported={false}
+          isPinned={false}
+          dropVerb={null}
+          dragOverPinned={false}
+          sweepAction={null}
+          snoozeWakeLabelText={null}
+          wokeAt={null}
+          isActive={false}
+          isRouteThread={false}
+          readOpensPullRequestsInRightPanel={() => false}
+          jumpLabel={null}
+          environmentLabel={null}
+          environmentMachine="server"
+          project={activeProject}
+          projectDisplayName={activeProject.title}
+          providerEntryByInstanceId={new Map()}
+          timestampFormat="24-hour"
+          onThreadClick={() => {}}
+          onThreadActivate={() => {}}
+          onStartRename={() => {}}
+          onRenameTitleChange={() => {}}
+          onCommitRename={() => {}}
+          onCancelRename={() => {}}
+          isRenaming={false}
+          renamingTitle=""
+          onContextMenu={() => {}}
+          onSettle={() => {}}
+          onActionSweepStart={() => {}}
+          onUnsettle={() => {}}
+          onSnooze={() => {}}
+          onUnsnooze={() => {}}
+          onUnpin={() => {}}
+          onAcknowledgeWoke={() => {}}
+          onToggleLabel={() => {}}
+          onOpenLabels={() => {}}
+        />
+      </ul>,
+    );
+
+    const spinner = screen.getByTestId("sidebar-running-spinner");
+    await expect.element(spinner).toBeVisible();
+    await expect.element(spinner).toHaveClass(/text-sky-500/);
+    await expect.element(screen.getByText("Working", { exact: true })).toBeInTheDocument();
+  });
+});
+
+describe("sidebar empty projects while bootstrapping", () => {
+  it("shows Loading projects while environments are bootstrapping, then No projects yet once settled", async () => {
+    using stack = new DisposableStack();
+    const envSpy = vi
+      .mocked(useEnvironmentIdentities)
+      .mockReturnValue([{ environmentId: EnvironmentId.make("studio"), label: "studio" }]);
+    const projectsSpy = vi.mocked(useProjects).mockReturnValue([]);
+    const threadsSpy = vi.mocked(useQuietThreadShells).mockReturnValue([]);
+    const bootstrappedSpy = vi.mocked(useAllEnvironmentShellsBootstrapped).mockReturnValue(false);
+    stack.defer(() => {
+      envSpy.mockRestore();
+      projectsSpy.mockRestore();
+      threadsSpy.mockRestore();
+      bootstrappedSpy.mockRestore();
+    });
+
+    await using screen = await render(
+      <SidebarProvider>
+        <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+      </SidebarProvider>,
+    );
+
+    await expect.element(screen.getByText("Loading projects…")).toBeVisible();
+    expect(document.body.textContent).not.toContain("No projects yet");
+    expect(document.body.textContent).not.toContain("Add project");
+
+    bootstrappedSpy.mockReturnValue(true);
+    await act(async () => {
+      await screen.rerender(
+        <SidebarProvider>
+          <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+        </SidebarProvider>,
+      );
+    });
+
+    await expect.element(screen.getByText("No projects yet")).toBeVisible();
+    await expect.element(screen.getByRole("button", { name: "Add project" })).toBeVisible();
   });
 });

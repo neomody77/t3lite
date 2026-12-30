@@ -5,6 +5,7 @@ import { threadErrorText } from "@t3tools/client-runtime/state/threads";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import type { ToolCallDiffTarget } from "../../diffPanelStore";
+import { HistoryMediaContext } from "./HistoryMediaCover";
 import { AudioPreviewUnmountContext } from "../files/AudioPreview";
 import { ThreadFindTimelineContext } from "./ThreadFindProvider";
 import { MarkdownFindContext } from "./markdownFindContext";
@@ -261,6 +262,7 @@ interface MessagesTimelineProps {
   footer?: ReactNode;
 
   listRef: React.RefObject<LegendListRef | null>;
+  savedMessageId?: MessageId | null;
   timelineEntries: ReadonlyArray<TimelineEntry>;
   latestRun: TimelineLatestRun | null;
   usageLimitRunId?: RunId | null;
@@ -385,6 +387,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   awaitingUser = null,
   awaitingRequestId = null,
   listRef,
+  savedMessageId = null,
   timelineEntries,
   findOpen = false,
   findExpanded = false,
@@ -1054,11 +1057,42 @@ const ConversationTimeline = memo(function ConversationTimeline({
     }
   };
 
+  const lastScrollTopRef = useRef<{ threadKey: string; top: number; triggered: boolean }>({
+    threadKey: listIdentityKey,
+    top: Infinity,
+    triggered: false,
+  });
   const handleScroll = () => {
     if (restoringThreadPosition || listRef.current?.getState?.().data !== rows) return;
     const isAtEnd = rememberPosition(liveFollowEnabled && !anchoredEndSpace);
     if (isAtEnd !== undefined && !citationPositioning) {
       onIsAtEndChange(isAtEnd);
+    }
+    const element = listRef.current?.getScrollableNode();
+    if (element) {
+      const tracker = lastScrollTopRef.current;
+      if (tracker.threadKey !== listIdentityKey) {
+        tracker.threadKey = listIdentityKey;
+        tracker.top = element.scrollTop;
+        tracker.triggered = false;
+      }
+      const movingUp = element.scrollTop < tracker.top;
+      tracker.top = element.scrollTop;
+      if (element.scrollTop > 240) {
+        tracker.triggered = false;
+      } else if (
+        movingUp &&
+        element.scrollTop <= 160 &&
+        !tracker.triggered &&
+        historyControls?.hasMoreHistory &&
+        !historyControls.loading &&
+        historyControls.error === null &&
+        !syncing &&
+        !restoringThreadPosition
+      ) {
+        tracker.triggered = true;
+        historyControls.onLoadEarlier();
+      }
     }
     scheduleMinimapRefresh();
   };
@@ -1157,6 +1191,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     citationRequest: readyCitationRequest,
     onReplyToResponse,
     listRef,
+    savedMessageId,
     timestampFormat,
     routeThreadKey,
     threadRef: citationThreadRef,
@@ -1441,7 +1476,9 @@ const ConversationTimeline = memo(function ConversationTimeline({
           data-timeline-root="true"
         >
           <AudioPreviewUnmountContext value={onAudioUnmount}>
-            <TimelineRowContent row={item} />
+            <HistoryMediaContext value={true}>
+              <TimelineRowContent row={item} />
+            </HistoryMediaContext>
           </AudioPreviewUnmountContext>
         </div>
       </div>

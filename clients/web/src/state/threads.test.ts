@@ -20,10 +20,10 @@ const LOCAL = EnvironmentId.make("local");
 const REMOTE = EnvironmentId.make("remote");
 
 type Status = "running" | "starting" | "preparing" | "queued" | "waiting" | "idle";
-function shell(id: string, status: Status | null) {
-  return { id: ThreadId.make(id), status: status ?? "idle" } satisfies Pick<
+function shell(id: string, status: Status | null, allowDetailPrefetch = true) {
+  return { id: ThreadId.make(id), status: status ?? "idle", allowDetailPrefetch } satisfies Pick<
     OrchestrationV2ThreadShell,
-    "id" | "status"
+    "id" | "status" | "allowDetailPrefetch"
   >;
 }
 function detail(id: string, status: Status, overrides: Partial<EnvironmentThreadState> = {}) {
@@ -148,6 +148,16 @@ describe("createRunningThreadKeepAliveAtom", () => {
     h.registry.set(h.stateAtom(LOCAL, "b"), detail("b", "idle", { status: "synchronizing" }));
     expect(h.openStreams()).toEqual(["local:b"]);
     h.registry.set(h.stateAtom(LOCAL, "b"), detail("b", "idle"));
+    expect(h.openStreams()).toEqual([]);
+  });
+
+  it("releases a running thread as soon as the server disables prefetch", () => {
+    const h = makeHarness();
+    const row = shell("a", "running");
+    h.registry.set(h.threads(LOCAL), [row]);
+    h.registry.set(h.stateAtom(LOCAL, "a"), detail("a", "running"));
+    expect(h.openStreams()).toEqual(["local:a"]);
+    h.registry.set(h.threads(LOCAL), [{ ...row, allowDetailPrefetch: false }]);
     expect(h.openStreams()).toEqual([]);
   });
 

@@ -270,7 +270,18 @@ class Transfer {
               },
               { highWaterMark: 0 },
             );
-        this.resolve(new Response(stream, { status, headers: headers(frame.headers) }));
+        const responseHeaders = headers(frame.headers);
+        if (stream !== null && responseHeaders["content-encoding"] === "gzip") {
+          if (typeof DecompressionStream !== "function") invalid();
+          const decompressed = stream.pipeThrough(
+            new DecompressionStream("gzip") as unknown as TransformStream<Uint8Array, Uint8Array>,
+          );
+          delete responseHeaders["content-encoding"];
+          delete responseHeaders["content-length"];
+          this.resolve(new Response(decompressed, { status, headers: responseHeaders }));
+        } else {
+          this.resolve(new Response(stream, { status, headers: responseHeaders }));
+        }
         break;
       }
       case "end":

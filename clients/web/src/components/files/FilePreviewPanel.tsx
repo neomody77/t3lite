@@ -62,6 +62,7 @@ import {
 } from "react";
 
 import { isBrowserPreviewFile, openFileInPreview } from "~/browser/openFileInPreview";
+import { downloadBlobResponseQueued } from "~/lib/chunkedDownload";
 import { useAssetUrlRefresh, useAssetUrlState } from "~/assets/assetUrls";
 import { OpenInPicker } from "~/components/chat/OpenInPicker";
 import { fileManagerActionForPath } from "~/components/chat/OpenInPicker.logic";
@@ -139,6 +140,7 @@ import {
 import { setMarkdownTaskChecked } from "@t3tools/shared/markdownTaskEdits";
 import { changeFileSaveSession, useFileSaveSession } from "./fileSaveSessions";
 import { revisionedQuery } from "~/state/revisionedQuery";
+import { useDirectoryWatch } from "./useDirectoryWatch";
 import {
   getOptimisticProjectFileQueryData,
   getProjectFileContents,
@@ -170,6 +172,10 @@ interface FilePreviewPanelProps {
   onPendingChange: (relativePath: string, pending: boolean) => void;
   selectedFilePending: boolean;
   workspaceMutationId: string | null;
+  projectWorkspaceRoot?: string | null | undefined;
+  watchEnabled?: boolean | undefined;
+  onSwitchFolder?: (() => void) | undefined;
+  folderPathBanner?: string | null | undefined;
 }
 
 const MermaidFilePreview = lazy(() =>
@@ -194,9 +200,12 @@ function WorkspaceImagePreview(props: {
   readonly workspaceRoot: string;
   readonly alt: string;
   readonly workspaceMutationId: string | null;
+  readonly forceMediaFile?: boolean;
 }) {
   const resource = workspaceAssetResource({
     kind:
+      !props.forceMediaFile &&
+      props.workspaceRoot.length > 0 &&
       mediaFileReference(props.absolutePath, props.workspaceRoot).relativePath !== undefined
         ? "workspace-file"
         : "media-file",
@@ -204,8 +213,13 @@ function WorkspaceImagePreview(props: {
     draft: props.draft,
     workspaceRoot: props.workspaceRoot,
     absolutePath: props.absolutePath,
+    ...(props.forceMediaFile ? { forceMediaFile: true } : {}),
   });
-  const assetUrl = useAssetUrlState(props.environmentId, resource);
+  const assetUrl = useAssetUrlState(
+    props.environmentId,
+    resource,
+    props.workspaceMutationId ?? undefined,
+  );
   const revisionSuffix =
     props.workspaceMutationId === null
       ? ""
@@ -277,6 +291,7 @@ export function WorkspaceBrowserPreview(props: {
   readonly workspaceRoot: string;
   readonly title: string;
   readonly workspaceMutationId: string | null;
+  readonly forceMediaFile?: boolean;
 }) {
   const pdf = isPdfPreviewFile(props.absolutePath);
   const resource = workspaceAssetResource({
@@ -285,6 +300,7 @@ export function WorkspaceBrowserPreview(props: {
     draft: props.draft,
     workspaceRoot: props.workspaceRoot,
     absolutePath: props.absolutePath,
+    ...(props.forceMediaFile ? { forceMediaFile: true } : {}),
   });
   // Each workspace mutation re-mints the URL: a file outside the workspace is signed by its
   // inode, which an atomic replace changes.
@@ -383,15 +399,8 @@ function WorkspacePdfSaveAction(props: {
         void (async () => {
           const url = await refreshAssetUrl();
           if (!url) throw new Error(gt("Reconnect to the environment and try again."));
-          const response = await fetch(url);
-          if (!response.ok) throw new Error(gt("The file could not be loaded. Try again."));
-          // Blob downloads keep desktop's custom app scheme from navigating to an external browser.
-          const downloadUrl = URL.createObjectURL(await response.blob());
-          setTimeout(() => URL.revokeObjectURL(downloadUrl), 30_000);
-          const anchor = document.createElement("a");
-          anchor.href = downloadUrl;
-          anchor.download = props.name.split(/[\\/]/).at(-1) || props.name;
-          anchor.click();
+          const fileName = props.name.split(/[\\/]/).at(-1) || props.name;
+          await downloadBlobResponseQueued(url, fileName);
         })()
           .catch((cause: unknown) =>
             toastManager.add({
@@ -416,6 +425,7 @@ function WorkspaceVideoPreview(props: {
   readonly workspaceRoot: string;
   readonly name: string;
   readonly workspaceMutationId: string | null;
+  readonly forceMediaFile?: boolean;
 }) {
   const resource = workspaceAssetResource({
     kind: "media-file",
@@ -423,6 +433,7 @@ function WorkspaceVideoPreview(props: {
     draft: props.draft,
     workspaceRoot: props.workspaceRoot,
     absolutePath: props.absolutePath,
+    ...(props.forceMediaFile ? { forceMediaFile: true } : {}),
   });
   // Each workspace mutation re-mints the URL, so an edited file loads its new bytes.
   const assetUrl = useAssetUrlState(
@@ -473,6 +484,7 @@ function WorkspaceAudioPreview(props: {
   readonly workspaceRoot: string;
   readonly name: string;
   readonly workspaceMutationId: string | null;
+  readonly forceMediaFile?: boolean;
 }) {
   const gt = useGT();
   const resource = workspaceAssetResource({
@@ -481,6 +493,7 @@ function WorkspaceAudioPreview(props: {
     draft: props.draft,
     workspaceRoot: props.workspaceRoot,
     absolutePath: props.absolutePath,
+    ...(props.forceMediaFile ? { forceMediaFile: true } : {}),
   });
   const assetUrl = useAssetUrlState(
     props.environmentId,
@@ -1251,6 +1264,10 @@ export default function FilePreviewPanel({
   onPendingChange,
   selectedFilePending,
   workspaceMutationId,
+  projectWorkspaceRoot,
+  watchEnabled = false,
+  onSwitchFolder,
+  folderPathBanner = null,
 }: FilePreviewPanelProps) {
   const relativePath =
     attachment === undefined ? resolveFilePreviewPath(requestedPath, cwd) : requestedPath;
@@ -1320,6 +1337,20 @@ export default function FilePreviewPanel({
   });
   // Everything preview-related keys off previewPath; a folder has no preview.
   const previewPath = isFolder ? null : relativePath;
+  const [expandedSubdirs, setExpandedSubdirs] = useState<readonly string[]>([]);
+  const watchPath = hostFolderPath ?? cwd;
+  const directoryWatch = useDirectoryWatch({
+    environmentId,
+    path: watchPath,
+    subdirectories: expandedSubdirs,
+    enabled: Boolean(watchEnabled && canReadFiles && attachment === undefined && watchPath),
+  });
+  const effectiveMutationId =
+    directoryWatch.revision !== null
+      ? `${workspaceMutationId ?? ""}|watch:${directoryWatch.revision}`
+      : workspaceMutationId;
+  const forceMediaFile = projectWorkspaceRoot !== undefined && projectWorkspaceRoot !== cwd;
+  const assetWorkspaceRoot = projectWorkspaceRoot ?? cwd;
   const [explorerOpen, setExplorerOpen] = useState(initialExplorerOpen);
   const showExplorer = shouldShowFileExplorer({
     relativePath: previewPath,
@@ -1508,7 +1539,7 @@ export default function FilePreviewPanel({
       !selectedFilePending
       ? revisionedQuery(
           getProjectFileQueryAtom(environmentId, cwd, relativePath),
-          workspaceMutationId,
+          effectiveMutationId,
         )
       : NO_FILE_REVISION_ATOM,
   );
@@ -1598,7 +1629,7 @@ export default function FilePreviewPanel({
                 projectName={projectName}
                 relativePath={breadcrumbPath}
                 trail={breadcrumbTrail}
-                workspaceMutationId={workspaceMutationId}
+                workspaceMutationId={effectiveMutationId}
               />
             </div>
           </ScrollArea>
@@ -1739,9 +1770,10 @@ export default function FilePreviewPanel({
               threadRef={threadRef}
               draft={draft}
               absolutePath={absolutePath}
-              workspaceRoot={cwd}
+              workspaceRoot={assetWorkspaceRoot}
               name={relativePath}
-              workspaceMutationId={workspaceMutationId}
+              workspaceMutationId={effectiveMutationId}
+              forceMediaFile={forceMediaFile}
             />
           ) : relativePath && isAudio && absolutePath ? (
             <WorkspaceAudioPreview
@@ -1750,9 +1782,10 @@ export default function FilePreviewPanel({
               threadRef={threadRef}
               draft={draft}
               absolutePath={absolutePath}
-              workspaceRoot={cwd}
+              workspaceRoot={assetWorkspaceRoot}
               name={relativePath}
-              workspaceMutationId={workspaceMutationId}
+              workspaceMutationId={effectiveMutationId}
+              forceMediaFile={forceMediaFile}
             />
           ) : relativePath && isImage && absolutePath ? (
             <WorkspaceImagePreview
@@ -1761,9 +1794,10 @@ export default function FilePreviewPanel({
               threadRef={threadRef}
               draft={draft}
               absolutePath={absolutePath}
-              workspaceRoot={cwd}
+              workspaceRoot={assetWorkspaceRoot}
               alt={relativePath}
-              workspaceMutationId={workspaceMutationId}
+              workspaceMutationId={effectiveMutationId}
+              forceMediaFile={forceMediaFile}
             />
           ) : relativePath && renderBrowserFile && absolutePath ? (
             <WorkspaceBrowserPreview
@@ -1772,9 +1806,10 @@ export default function FilePreviewPanel({
               threadRef={threadRef}
               draft={draft}
               absolutePath={absolutePath}
-              workspaceRoot={cwd}
+              workspaceRoot={assetWorkspaceRoot}
               title={relativePath}
-              workspaceMutationId={workspaceMutationId}
+              workspaceMutationId={effectiveMutationId}
+              forceMediaFile={forceMediaFile}
             />
           ) : relativePath && absolutePath && showsLargeText ? (
             <WorkspaceLargeTextPreview
@@ -1790,7 +1825,7 @@ export default function FilePreviewPanel({
               preview={file.data?.contents ?? ""}
               sizeBytes={file.data?.byteLength ?? 0}
               onPostRender={onFilePostRender}
-              workspaceMutationId={workspaceMutationId}
+              workspaceMutationId={effectiveMutationId}
               revealLine={revealLine}
               revealRequestId={revealRequestId}
               wordWrap={wordWrap}
@@ -1805,9 +1840,9 @@ export default function FilePreviewPanel({
               draft={draft}
               document={isDocument}
               absolutePath={absolutePath}
-              workspaceRoot={cwd}
+              workspaceRoot={assetWorkspaceRoot}
               name={relativePath.split(/[\\/]/).at(-1) || relativePath}
-              workspaceMutationId={workspaceMutationId}
+              workspaceMutationId={effectiveMutationId}
               refreshRevision={fileRefreshRevision}
             />
           ) : relativePath && file.error && file.data === null ? (
@@ -1859,7 +1894,7 @@ export default function FilePreviewPanel({
                 relativePath={relativePath}
                 threadRef={threadRef}
                 contents={file.data.contents}
-                workspaceMutationId={workspaceMutationId}
+                workspaceMutationId={effectiveMutationId}
                 readOnly={file.data.truncated || isHostFile || !canWriteFiles}
                 onPendingChange={onPendingChange}
               />
@@ -1922,7 +1957,12 @@ export default function FilePreviewPanel({
                 selectedPathRevealId={revealRequestId}
                 onOpenFile={onOpenFile}
                 answersPanelFind={!previewPath}
-                workspaceMutationId={workspaceMutationId}
+                workspaceMutationId={effectiveMutationId}
+                onExpandedDirectoriesChange={setExpandedSubdirs}
+                isWatching={directoryWatch.isWatching}
+                lastUpdatedAt={directoryWatch.lastUpdatedAt}
+                onOpenFolderPicker={onSwitchFolder}
+                folderPathBanner={folderPathBanner}
                 {...(previewPath && !isMedia && !isPdf
                   ? {
                       onRefreshSelectedFile: () => {
@@ -2008,14 +2048,8 @@ function LargeFileActions(props: {
           void (async () => {
             const url = await refreshAssetUrl();
             if (!url) throw new Error(gt("Reconnect to the environment and try again."));
-            const response = await fetch(url);
-            if (!response.ok) throw new Error(gt("The file could not be loaded. Try again."));
-            const downloadUrl = URL.createObjectURL(await response.blob());
-            setTimeout(() => URL.revokeObjectURL(downloadUrl), 30_000);
-            const anchor = document.createElement("a");
-            anchor.href = downloadUrl;
-            anchor.download = props.name.split(/[\\/]/).at(-1) || props.name;
-            anchor.click();
+            const fileName = props.name.split(/[\\/]/).at(-1) || props.name;
+            await downloadBlobResponseQueued(url, fileName);
           })()
             .catch(showError)
             .finally(() => setSaving(false));

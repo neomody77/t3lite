@@ -12,8 +12,13 @@ import { Button } from "../components/ui/button";
 import { HostedEmptyState } from "../components/HostedEmptyState";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "../components/ui/empty";
 import { SidebarInset, WorkspaceSurfaceCard } from "../components/ui/sidebar";
+import { Spinner } from "../components/ui/spinner";
 import { WorkspacePageHeader } from "../components/WorkspacePageHeader";
 import { useNewThreadHandler } from "../hooks/useHandleNewThread";
+import { useAtomValue } from "@effect/atom-react";
+import { PluginPageView } from "../components/plugins/PluginPageView";
+import { resolveActiveDashboardTarget } from "../lib/dashboardTarget";
+import { environmentServerConfigsAtom } from "../state/server";
 import {
   readProject,
   useAllEnvironmentShellsBootstrapped,
@@ -25,10 +30,27 @@ import { useEnvironments } from "../state/environments";
 function ChatIndexRouteView() {
   const { authGateState } = Route.useRouteContext();
   const { environments, isReady } = useEnvironments();
+  const serverConfigs = useAtomValue(environmentServerConfigsAtom);
+  const bootstrapped = useAllEnvironmentShellsBootstrapped();
+  const dashboardTarget = resolveActiveDashboardTarget(serverConfigs);
 
   if (authGateState.status === "hosted-static") {
-    if (!isReady) return null;
+    if (!isReady) return <WorkspaceLoadingSurface />;
     if (environments.length === 0) return <HostedEmptyState />;
+  }
+
+  if (dashboardTarget !== null) {
+    return (
+      <PluginPageView
+        pluginId={dashboardTarget.pluginId}
+        pageId={dashboardTarget.pageId}
+        environmentId={dashboardTarget.environmentId}
+      />
+    );
+  }
+
+  if (serverConfigs.size === 0 && !bootstrapped) {
+    return <WorkspaceLoadingSurface />;
   }
 
   return <IndexDraftLanding />;
@@ -85,10 +107,39 @@ function IndexDraftLanding() {
           }));
         }}
       />
-    ) : null;
+    ) : (
+      <WorkspaceLoadingSurface />
+    );
   }
   // A pending environment cannot prove the workspace is empty.
-  return bootstrapped ? <NoProjectsHero /> : null;
+  return bootstrapped ? <NoProjectsHero /> : <WorkspaceLoadingSurface />;
+}
+
+function WorkspaceLoadingSurface() {
+  const gt = useGT();
+  const contentArea = workspaceAreaProps("home", 1, gt("Home", { $context: "the home screen" }));
+  return (
+    <SidebarInset
+      {...contentArea}
+      role="main"
+      className="h-dvh min-h-0 overflow-hidden overscroll-y-none"
+    >
+      <WorkspacePageHeader electron={isElectron} className="hidden md:flex" />
+      <WorkspaceSurfaceCard>
+        <Empty className="flex-1">
+          <EmptyHeader className="max-w-md">
+            <Spinner size="lg" tone="muted" />
+            <EmptyTitle>
+              <T>Connecting to your workspace…</T>
+            </EmptyTitle>
+            <EmptyDescription>
+              <T>Loading environments and projects.</T>
+            </EmptyDescription>
+          </EmptyHeader>
+        </Empty>
+      </WorkspaceSurfaceCard>
+    </SidebarInset>
+  );
 }
 
 function DraftStartError({ onRetry }: { readonly onRetry: () => void }) {

@@ -1421,4 +1421,102 @@ describe("rightPanelStore", () => {
     expect(surfaceIds()).toEqual(["browser:tab-a", "terminal:term-1", "diff", "browser:tab-b"]);
     expect(store.getUserActionRevision(refA)).toBe(revision);
   });
+
+  it("opens, selects files in, switches root of, persists, and reopens folder surfaces", async () => {
+    const store = useRightPanelStore.getState();
+    store.openFolder(refA, "/tmp/alpha/", { title: "Alpha" });
+    expect(selectActiveRightPanelSurface(useRightPanelStore.getState().byThreadKey, refA)).toEqual({
+      id: "folder:/tmp/alpha",
+      kind: "folder",
+      rootPath: "/tmp/alpha",
+      title: "Alpha",
+      selectedFile: null,
+      revealLine: null,
+      revealRequestId: 0,
+    });
+
+    store.setFolderSelectedFile(refA, "folder:/tmp/alpha", "notes/readme.md", 12);
+    expect(selectActiveRightPanelSurface(useRightPanelStore.getState().byThreadKey, refA)).toEqual({
+      id: "folder:/tmp/alpha",
+      kind: "folder",
+      rootPath: "/tmp/alpha",
+      title: "Alpha",
+      selectedFile: "notes/readme.md",
+      revealLine: 12,
+      revealRequestId: 1,
+    });
+
+    const migrated = migratePersistedRightPanelState({
+      byThreadKey: {
+        "env-1:thread-A": {
+          isOpen: true,
+          activeSurfaceId: "folder:/tmp/alpha",
+          surfaces: [
+            {
+              id: "folder:/tmp/alpha",
+              kind: "folder",
+              rootPath: "/tmp/alpha/",
+              title: "Alpha",
+              selectedFile: "notes/readme.md",
+              revealLine: 12,
+              revealRequestId: 1,
+            },
+            {
+              id: "folder:",
+              kind: "folder",
+              rootPath: "   ",
+            },
+          ],
+        },
+      },
+    });
+    expect(migrated.byThreadKey["env-1:thread-A"]?.surfaces).toEqual([
+      {
+        id: "folder:/tmp/alpha",
+        kind: "folder",
+        rootPath: "/tmp/alpha",
+        title: "Alpha",
+        selectedFile: "notes/readme.md",
+        revealLine: 12,
+        revealRequestId: 1,
+      },
+    ]);
+
+    store.openFolder(refA, "/tmp/beta", { title: "Beta", focus: false, automatic: true });
+    expect(
+      selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA).activeSurfaceId,
+    ).toBe("folder:/tmp/alpha");
+
+    // Switching root deduplicates against the already-open /tmp/beta tab.
+    store.setFolderRoot(refA, "folder:/tmp/alpha", "/tmp/beta/");
+    const afterSwitch = selectThreadRightPanelState(
+      useRightPanelStore.getState().byThreadKey,
+      refA,
+    );
+    expect(afterSwitch.activeSurfaceId).toBe("folder:/tmp/beta");
+    expect(afterSwitch.surfaces.map((surface) => surface.id)).toEqual(["folder:/tmp/beta"]);
+
+    // Closing and reopening restores the folder surface.
+    store.closeSurface(refA, "folder:/tmp/beta");
+    expect(
+      selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA).surfaces,
+    ).toEqual([]);
+    await expect(
+      reopenClosedView(useClosedViewStore.getState().entries[0]!, {
+        workspaceAvailable: true,
+        openPreview: () => {
+          throw new Error("A folder tab must not create a browser session");
+        },
+      }),
+    ).resolves.toBe(true);
+    expect(selectActiveRightPanelSurface(useRightPanelStore.getState().byThreadKey, refA)).toEqual({
+      id: "folder:/tmp/beta",
+      kind: "folder",
+      rootPath: "/tmp/beta",
+      title: "Beta",
+      selectedFile: null,
+      revealLine: null,
+      revealRequestId: 0,
+    });
+  });
 });

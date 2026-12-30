@@ -1,3 +1,4 @@
+import { HistoryMediaContext, HistoryMediaCover } from "./HistoryMediaCover";
 import { mediaFileReference, mediaUrlReference } from "@t3tools/client-runtime/media-reference";
 import type { AssetResource, EnvironmentId, SOURCE_CONTROL_MEDIA_ASSET } from "@t3tools/contracts";
 import { msg, useGT, useMessages } from "gt-react";
@@ -230,6 +231,35 @@ export function ChatMarkdownImage(props: {
     },
   });
 
+  if (use(HistoryMediaContext) && props.src && !failed) {
+    return (
+      <MediaActions source={props.actionsSource}>
+        <span
+          ref={(element) => {
+            if (element)
+              markdownImageItems.set(element, {
+                src: props.src,
+                name: props.alt.trim() || "image",
+                actionsSource: props.actionsSource,
+                ...(props.originalUrl ? { originalUrl: props.originalUrl } : {}),
+              });
+          }}
+          id={props.imageProps?.id}
+          data-markdown-cover=""
+          data-markdown-copy={props.copyMarkdown}
+          className={cn("inline-block max-w-full", props.onImageExpand && "cursor-zoom-in")}
+          style={props.style}
+          {...expandableMarkdownImageProps(props.onImageExpand, props.alt, m)}
+        >
+          <HistoryMediaCover
+            src={props.src}
+            name={props.alt || props.actionsSource.name}
+            className={cn(CHAT_MARKDOWN_IMAGE_SIZE_CLASS_NAME, props.className)}
+          />
+        </span>
+      </MediaActions>
+    );
+  }
   if (settled) {
     return (
       <MediaActions source={props.actionsSource}>
@@ -317,9 +347,52 @@ export function ChatMarkdownVideo(props: {
   readonly unavailableDetail?: string | undefined;
   readonly style?: CSSProperties | undefined;
   readonly mediaIdentity?: string | undefined;
+  readonly onImageExpand?: ((preview: ExpandedImagePreview) => void) | undefined;
   readonly actionsSource?: MediaActionSource | undefined;
   readonly onRetry?: (() => Promise<unknown>) | undefined;
 }) {
+  const gt = useGT();
+  if (use(HistoryMediaContext) && props.src) {
+    const name = props.alt || props.actionsSource?.name || "video";
+    const cover = (
+      <HistoryMediaCover
+        src={props.src}
+        name={name}
+        video
+        className={cn(
+          CHAT_MARKDOWN_MEDIA_BOUNDS_CLASS_NAME,
+          CHAT_MARKDOWN_MEDIA_FRAME_CLASS_NAME,
+          "object-contain",
+        )}
+      />
+    );
+    if (!props.onImageExpand) return <span data-markdown-copy={props.copyMarkdown}>{cover}</span>;
+    return (
+      <button
+        type="button"
+        className="max-w-full cursor-pointer"
+        style={props.style}
+        aria-label={gt("Preview {name}", { name })}
+        data-markdown-copy={props.copyMarkdown}
+        onClick={() =>
+          props.onImageExpand?.({
+            index: 0,
+            images: [
+              {
+                type: "video",
+                src: props.src,
+                name,
+                ...(props.actionsSource ? { actionsSource: props.actionsSource } : {}),
+                ...(props.originalUrl ? { originalUrl: props.originalUrl } : {}),
+              },
+            ],
+          })
+        }
+      >
+        {cover}
+      </button>
+    );
+  }
   return (
     <MediaVideoPlayer
       key={props.mediaIdentity ?? props.copyMarkdown ?? props.src}
@@ -472,6 +545,7 @@ export const ChatMarkdownAssetImage = memo(function ChatMarkdownAssetImage(props
   if (props.kind === "video") {
     return (
       <ChatMarkdownVideo
+        onImageExpand={props.onImageExpand}
         src={src}
         sourceFailed={unavailable}
         unavailableDetail={unavailableDetail}

@@ -33,6 +33,7 @@ import { Button } from "~/components/ui/button";
 import { isElectron } from "~/env";
 import { m } from "~/i18n/messages";
 import { cn } from "~/lib/utils";
+import { readLocalApi } from "~/localApi";
 import { useEnvironmentQuery } from "~/state/query";
 import { useTurnItemDetail } from "~/state/queries";
 import { mcpAppEnvironment } from "~/state/mcpApps";
@@ -312,7 +313,12 @@ export function McpAppFrame(props: {
         if (document.activeElement !== frameRef.current || !navigator.userActivation?.isActive) {
           throw new McpAppHostRefusal({ message: "Links open only from a click in the app." });
         }
-        window.open(url, "_blank", "noopener,noreferrer");
+        const api = readLocalApi();
+        if (api) {
+          await api.shell.openExternal(url);
+        } else {
+          window.open(url, "_blank", "noopener,noreferrer");
+        }
       },
       sendMessage: async (text) => {
         const send = readLive().props.onSendMessage;

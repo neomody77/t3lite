@@ -13,7 +13,7 @@ export function markdownImageGallery(
   const scope = element.closest("[data-image-gallery]") ?? element.closest(".chat-markdown");
   const images: ExpandedImageItem[] = [];
   let index = -1;
-  for (const image of scope?.querySelectorAll("img") ?? []) {
+  for (const image of scope?.querySelectorAll("img, [data-markdown-cover]") ?? []) {
     const registered = markdownImageItems.get(image);
     if (!registered) continue;
     const link = image.closest("a");

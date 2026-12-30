@@ -6,6 +6,7 @@ import { useGT, useMessages } from "gt-react";
 import { CircleAlertIcon } from "lucide-react";
 import { CompactComposerControlsMenu } from "./CompactComposerControlsMenu";
 import { ComposerControl } from "./ComposerControl";
+import { ComposerSkillsPicker } from "./ComposerSkillsPicker";
 import {
   ComposerFooterModeControls,
   ComposerModelPicker,
@@ -265,6 +266,13 @@ export function ComposerControlsBar(props: {
     </ComposerControl>
   ) : (
     <>
+      <ComposerSkillsPicker
+        environmentId={environmentId}
+        routeKind={routeKind}
+        routeThreadRef={routeThreadRef}
+        draftId={draftId}
+        size={controlSize}
+      />
       {composerModelPicker}
 
       <>

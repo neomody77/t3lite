@@ -57,7 +57,9 @@ export function isComposerSubmissionBlocked(input: {
 }): boolean {
   return input.submissionTarget === "pending-user-input"
     ? input.attachmentBlockReason !== null || input.environmentUnavailable
-    : input.noProviderAvailable || input.sendDisabledReason !== null;
+    : input.environmentUnavailable ||
+        input.noProviderAvailable ||
+        input.sendDisabledReason !== null;
 }
 
 export function submitComposerDraft(

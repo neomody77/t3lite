@@ -167,6 +167,13 @@ export async function reopenClosedView(
     case "linked-thread":
       panels.openLinkedThread(ref, surface);
       break;
+    case "folder":
+      panels.openFolder(ref, surface.rootPath, {
+        ...(surface.title ? { title: surface.title } : {}),
+        ...(surface.selectedFile !== undefined ? { selectedFile: surface.selectedFile } : {}),
+        focus: true,
+      });
+      break;
     default:
       panels.open(ref, surface.kind);
   }

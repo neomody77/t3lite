@@ -114,10 +114,11 @@ export interface NativeMacBridge {
 declare global {
   interface Window {
     __t3NativeMac?: NativeMacBridge;
+    __tshell?: NativeMacBridge;
   }
 }
 
 export function getNativeMacBridge(): NativeMacBridge | undefined {
   if (typeof window === "undefined") return undefined;
-  return window.__t3NativeMac;
+  return window.__t3NativeMac ?? window.__tshell;
 }

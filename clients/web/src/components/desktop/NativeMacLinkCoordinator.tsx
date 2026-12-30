@@ -6,13 +6,21 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import { readPairingAppLink, resolveRemotePairingTarget } from "@t3tools/shared/remote";
 import { useGT } from "gt-react";
-import { useEffect, useEffectEvent, useRef } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { requestConfirmDialog } from "../../confirmDialog";
 import { getNativeMacBridge } from "../../connection/nativeMacBridge";
 import { connectPairing } from "../../connection/onboarding";
 import { m } from "../../i18n/messages";
 import { useAtomCommand } from "../../state/use-atom-command";
+import {
+  AlertDialog,
+  AlertDialogDescription,
+  AlertDialogHeader,
+  AlertDialogPopup,
+  AlertDialogTitle,
+} from "../ui/alert-dialog";
+import { Spinner } from "../ui/spinner";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 
 export function NativeMacLinkCoordinator() {
@@ -20,6 +28,10 @@ export function NativeMacLinkCoordinator() {
   const connectPairingEnvironment = useAtomCommand(connectPairing, { reportFailure: false });
   const queueRef = useRef(Promise.resolve());
   const handledUrlsRef = useRef(new Set<string>());
+  const [pairingProgress, setPairingProgress] = useState<{
+    readonly title: string;
+    readonly description: string;
+  } | null>(null);
   const nativeMac = getNativeMacBridge();
 
   const reportPairingFailure = (error: unknown) => {
@@ -49,7 +61,16 @@ export function NativeMacLinkCoordinator() {
           gt("Add the Tailcat environment on port {port}?", { port: remotePort }),
         )) ?? false;
       if (!confirmed) return;
-      const result = await connectPairingEnvironment({ pairingUrl: trimmed });
+      setPairingProgress({
+        title: gt("Connecting to environment"),
+        description: gt("Establishing Tailcat tunnel on port {port}…", { port: remotePort }),
+      });
+      let result;
+      try {
+        result = await connectPairingEnvironment({ pairingUrl: trimmed });
+      } finally {
+        setPairingProgress(null);
+      }
       if (result._tag === "Failure") {
         if (!isAtomCommandInterrupted(result)) {
           reportPairingFailure(squashAtomCommandFailure(result));
@@ -77,7 +98,16 @@ export function NativeMacLinkCoordinator() {
     const confirmed =
       (await requestConfirmDialog(gt("Add the backend at {origin}?", { origin }))) ?? false;
     if (!confirmed) return;
-    const result = await connectPairingEnvironment({ pairingUrl });
+    setPairingProgress({
+      title: gt("Connecting to environment"),
+      description: gt("Validating pairing link for {origin}…", { origin }),
+    });
+    let result;
+    try {
+      result = await connectPairingEnvironment({ pairingUrl });
+    } finally {
+      setPairingProgress(null);
+    }
     if (result._tag === "Failure") {
       if (!isAtomCommandInterrupted(result)) {
         reportPairingFailure(squashAtomCommandFailure(result));
@@ -101,5 +131,19 @@ export function NativeMacLinkCoordinator() {
     });
   }, [nativeMac]);
 
-  return null;
+  if (pairingProgress === null) return null;
+
+  return (
+    <AlertDialog open>
+      <AlertDialogPopup>
+        <AlertDialogHeader>
+          <div className="flex items-center gap-3">
+            <Spinner size="md" />
+            <AlertDialogTitle>{pairingProgress.title}</AlertDialogTitle>
+          </div>
+          <AlertDialogDescription>{pairingProgress.description}</AlertDialogDescription>
+        </AlertDialogHeader>
+      </AlertDialogPopup>
+    </AlertDialog>
+  );
 }

@@ -490,6 +490,7 @@ export interface ComposerThreadDraftState {
         identity: ComposerSendIdentity;
         snapshot: ComposerThreadDraftState;
         sending: boolean;
+        edited?: boolean;
       }
     | undefined;
   prompt: string;
@@ -547,6 +548,10 @@ export interface DraftSessionState {
   startFromOrigin: boolean;
   /** Linked to the thread when the draft is sent on this branch. */
   checkoutPullRequest?: DraftCheckoutPullRequest;
+  /** Tags to apply right after this draft creates its server thread. */
+  initialTags?: ReadonlyArray<string>;
+  /** Per-skill overrides to apply right after this draft creates its server thread. */
+  skillOverrides?: Readonly<Record<string, boolean>>;
   /**
    * Tracked repositories a new worktree thread gets a worktree for, by tracked path. Absent
    * until the user chooses, which leaves the choice to the server's default.
@@ -626,6 +631,7 @@ interface ComposerDraftStoreState {
       environmentSelection?: "auto" | "manual";
       loadBalancedEnvironmentId?: EnvironmentId | null;
       checkoutPullRequest?: DraftCheckoutPullRequest | null;
+      initialTags?: ReadonlyArray<string> | null;
     },
   ) => void;
   setProjectDraftThreadId: (
@@ -643,6 +649,7 @@ interface ComposerDraftStoreState {
       environmentSelection?: "auto" | "manual";
       loadBalancedEnvironmentId?: EnvironmentId | null;
       checkoutPullRequest?: DraftCheckoutPullRequest | null;
+      initialTags?: ReadonlyArray<string> | null;
     },
   ) => void;
   setDraftThreadContext: (
@@ -659,8 +666,13 @@ interface ComposerDraftStoreState {
       environmentSelection?: "auto" | "manual";
       loadBalancedEnvironmentId?: EnvironmentId | null;
       checkoutPullRequest?: DraftCheckoutPullRequest | null;
+      initialTags?: ReadonlyArray<string> | null;
       worktreeRepositories?: ReadonlyArray<string> | null;
     },
+  ) => void;
+  setDraftSkillOverrides: (
+    draftId: DraftId,
+    skillOverrides: Readonly<Record<string, boolean>> | null,
   ) => void;
   clearProjectDraftThreadId: (projectRef: ScopedProjectRef) => void;
   clearProjectDraftThreadById: (
@@ -1757,6 +1769,51 @@ function toProjectDraftSession(
   };
 }
 
+function normalizeDraftSkillOverrides(
+  overrides: Readonly<Record<string, boolean>> | null | undefined,
+): Readonly<Record<string, boolean>> | undefined {
+  if (!overrides) return undefined;
+  const entries = Object.entries(overrides).filter(([, value]) => typeof value === "boolean");
+  if (entries.length === 0) return undefined;
+  return Object.fromEntries(entries);
+}
+
+function skillOverridesEqual(
+  left: Readonly<Record<string, boolean>> | undefined,
+  right: Readonly<Record<string, boolean>> | undefined,
+): boolean {
+  if (left === right) return true;
+  if (!left || !right) return false;
+  const leftKeys = Object.keys(left);
+  const rightKeys = Object.keys(right);
+  if (leftKeys.length !== rightKeys.length) return false;
+  return leftKeys.every((key) => Object.hasOwn(right, key) && left[key] === right[key]);
+}
+
+function normalizeDraftInitialTags(
+  tags: ReadonlyArray<string> | null | undefined,
+): ReadonlyArray<string> | undefined {
+  if (!tags || tags.length === 0) return undefined;
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of tags) {
+    const trimmed = raw.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+function stringArraysEqual(
+  left: ReadonlyArray<string> | undefined,
+  right: ReadonlyArray<string> | undefined,
+): boolean {
+  if (left === right) return true;
+  if (left === undefined || right === undefined || left.length !== right.length) return false;
+  return left.every((value, index) => value === right[index]);
+}
+
 function createDraftThreadState(
   projectRef: ScopedProjectRef,
   threadId: ThreadId,
@@ -1774,6 +1831,7 @@ function createDraftThreadState(
     environmentSelection?: "auto" | "manual";
     loadBalancedEnvironmentId?: EnvironmentId | null;
     checkoutPullRequest?: DraftCheckoutPullRequest | null;
+    initialTags?: ReadonlyArray<string> | null;
   },
 ): DraftThreadState {
   const projectChanged =
@@ -1803,6 +1861,10 @@ function createDraftThreadState(
     options?.checkoutPullRequest,
     projectChanged,
   );
+  const initialTags =
+    options?.initialTags === undefined
+      ? existingThread?.initialTags
+      : normalizeDraftInitialTags(options.initialTags);
   return {
     threadId,
     environmentId: projectRef.environmentId,
@@ -1828,6 +1890,10 @@ function createDraftThreadState(
       options?.envMode ?? (nextWorktreePath ? "worktree" : (existingThread?.envMode ?? "local")),
     startFromOrigin: nextStartFromOrigin,
     ...(checkoutPullRequest ? { checkoutPullRequest } : {}),
+    ...(initialTags ? { initialTags } : {}),
+    ...(!projectChanged && existingThread?.skillOverrides
+      ? { skillOverrides: existingThread.skillOverrides }
+      : {}),
     ...(!projectChanged && existingThread?.worktreeRepositories !== undefined
       ? { worktreeRepositories: existingThread.worktreeRepositories }
       : {}),
@@ -1892,6 +1958,8 @@ function draftThreadsEqual(left: DraftThreadState | undefined, right: DraftThrea
     left.envMode === right.envMode &&
     left.startFromOrigin === right.startFromOrigin &&
     checkoutPullRequestsEqual(left.checkoutPullRequest, right.checkoutPullRequest) &&
+    stringArraysEqual(left.initialTags, right.initialTags) &&
+    skillOverridesEqual(left.skillOverrides, right.skillOverrides) &&
     worktreeRepositoriesEqual(left.worktreeRepositories, right.worktreeRepositories) &&
     scopedThreadRefsEqual(left.promotedTo, right.promotedTo)
   );
@@ -3235,6 +3303,10 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
               options.checkoutPullRequest,
               projectChanged,
             );
+            const initialTags =
+              options.initialTags === undefined
+                ? existing.initialTags
+                : normalizeDraftInitialTags(options.initialTags);
             const worktreeRepositories =
               options.worktreeRepositories === undefined
                 ? projectChanged
@@ -3265,6 +3337,10 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
                 options.envMode ?? (nextWorktreePath ? "worktree" : (existing.envMode ?? "local")),
               startFromOrigin: nextStartFromOrigin,
               ...(checkoutPullRequest ? { checkoutPullRequest } : {}),
+              ...(initialTags ? { initialTags } : {}),
+              ...(!projectChanged && existing.skillOverrides
+                ? { skillOverrides: existing.skillOverrides }
+                : {}),
               ...(worktreeRepositories ? { worktreeRepositories } : {}),
               promotedTo: existing.promotedTo ?? null,
             };
@@ -3285,6 +3361,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
                 nextDraftThread.checkoutPullRequest,
                 existing.checkoutPullRequest,
               ) &&
+              stringArraysEqual(nextDraftThread.initialTags, existing.initialTags) &&
               worktreeRepositoriesEqual(
                 nextDraftThread.worktreeRepositories,
                 existing.worktreeRepositories,
@@ -3292,6 +3369,30 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
               scopedThreadRefsEqual(nextDraftThread.promotedTo, existing.promotedTo);
             if (isUnchanged) {
               return state;
+            }
+            return {
+              draftThreadsByThreadKey: {
+                ...state.draftThreadsByThreadKey,
+                [threadKey]: nextDraftThread,
+              },
+            };
+          });
+        },
+        setDraftSkillOverrides: (draftId, skillOverrides) => {
+          set((state) => {
+            const threadKey = resolveComposerDraftKey(state, draftId);
+            if (!threadKey) return state;
+            const existing = state.draftThreadsByThreadKey[threadKey];
+            if (!existing) return state;
+            const normalized = normalizeDraftSkillOverrides(skillOverrides);
+            if (skillOverridesEqual(existing.skillOverrides, normalized)) {
+              return state;
+            }
+            const nextDraftThread: DraftThreadState = { ...existing };
+            if (normalized) {
+              nextDraftThread.skillOverrides = normalized;
+            } else {
+              delete nextDraftThread.skillOverrides;
             }
             return {
               draftThreadsByThreadKey: {
@@ -3474,6 +3575,11 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
             const nextDraft: ComposerThreadDraftState = {
               ...existing,
               prompt,
+              ...(existing.pendingSend &&
+              !existing.pendingSend.sending &&
+              existing.prompt !== prompt
+                ? { pendingSend: { ...existing.pendingSend, edited: true } }
+                : {}),
             };
             const nextDraftsByThreadKey = { ...state.draftsByThreadKey };
             if (shouldRemoveDraft(nextDraft)) {
@@ -4742,7 +4848,7 @@ export const useComposerDraftStore = composerDraftStore;
 
 export function matchingComposerSend(draft: ComposerThreadDraftState | null) {
   const pending = draft?.pendingSend;
-  if (!draft || !pending || pending.sending) return undefined;
+  if (!draft || !pending || pending.sending || pending.edited) return undefined;
   const before = pending.snapshot;
   const ids = (entries: readonly { id: string }[]) => entries.map((entry) => entry.id);
   return draft.prompt === before.prompt &&
@@ -4817,16 +4923,24 @@ export function stageComposerSend(
 export function settleComposerSend(
   target: ComposerThreadTarget,
   identity: ComposerSendIdentity,
-  accepted: boolean,
+  outcome: "accepted" | "restored" | "preserved",
 ) {
   const state = composerDraftStore.getState();
-  const key = resolveComposerDraftKey(state, resolveLiveComposerDraftTarget(target) ?? target);
-  if (!key) return;
+  const liveTarget = resolveLiveComposerDraftTarget(target) ?? target;
+  const key = resolveComposerDraftKey(state, liveTarget);
+  if (!key) return null;
   const draft = state.draftsByThreadKey[key];
-  if (!draft?.pendingSend || draft.pendingSend.identity.messageId !== identity.messageId) return;
+  if (!draft?.pendingSend || draft.pendingSend.identity.messageId !== identity.messageId)
+    return null;
+  const accepted = outcome === "accepted";
+  if (accepted && matchingComposerSend(draft)) {
+    state.clearComposerContent(liveTarget);
+    flushComposerSend();
+    return draft;
+  }
   const next = {
     ...draft,
-    pendingSend: accepted ? undefined : { ...draft.pendingSend, sending: false },
+    pendingSend: outcome === "restored" ? { ...draft.pendingSend, sending: false } : undefined,
   };
   if (!accepted && matchingComposerSend(next)) {
     next.persistedAttachments = draft.pendingSend.snapshot.persistedAttachments;
@@ -4850,6 +4964,7 @@ export function settleComposerSend(
     hasWaitingSends: hasWaitingSends(draftsByThreadKey),
   });
   flushComposerSend();
+  return null;
 }
 
 function recordReconciledSend(identity: ComposerSendIdentity) {
@@ -4910,19 +5025,12 @@ export function reconcileComposerSend(
   if (
     !draft ||
     !pending ||
-    pending.sending ||
     pending.identity.threadKey !== threadKey ||
     !acknowledged.has(pending.identity.messageId)
   )
     return null;
   recordReconciledSend(pending.identity);
-  if (!matchingComposerSend(draft)) {
-    settleComposerSend(target, pending.identity, true);
-    return null;
-  }
-  state.clearComposerContent(target);
-  flushComposerSend();
-  return draft;
+  return settleComposerSend(target, pending.identity, "accepted");
 }
 
 function flushComposerSend() {

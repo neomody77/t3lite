@@ -8,6 +8,7 @@ import {
   type OrchestrationV2ExecutionNode,
   type OrchestrationV2PlanArtifact,
   type OrchestrationV2ProjectedTurnItem,
+  type OrchestrationV2Run,
   type OrchestrationV2RunAttempt,
   type OrchestrationV2TurnItem,
   type RunId,
@@ -542,6 +543,7 @@ function projectedWorkEntry(
 /** Preserve visibleTurnItems' committed order; interleave client messages by timestamp. */
 export interface TimelineEntriesInput {
   readonly visibleTurnItems: ReadonlyArray<OrchestrationV2ProjectedTurnItem>;
+  readonly queuedRuns?: ReadonlyArray<Pick<OrchestrationV2Run, "threadId" | "userMessageId">>;
   readonly optimisticMessages: ReadonlyArray<ChatMessage>;
   readonly anchoredMessages?: ReadonlyArray<ChatMessage>;
   readonly attachmentUrlById?: ReadonlyMap<string, string>;
@@ -596,10 +598,13 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
     const { item } = row;
     if (turnItemIsWorkspacePreparation(item) && !item.deferredWork) continue;
     if (item.type === "checkpoint") continue;
+    // A fallback queue run can arrive while the steer item still points at the previous run.
     if (
       item.type === "user_message" &&
-      item.inputIntent === "queued_turn" &&
-      item.status === "pending"
+      ((item.inputIntent === "queued_turn" && item.status === "pending") ||
+        input.queuedRuns?.some(
+          (run) => run.threadId === item.threadId && run.userMessageId === item.messageId,
+        ))
     )
       continue;
     if (
@@ -784,7 +789,11 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
   }
 
   for (const message of input.optimisticMessages) {
-    if (message.inputIntent !== "queued_turn" && !retainedMessageIds.has(message.id)) {
+    if (
+      message.inputIntent !== "queued_turn" &&
+      !input.queuedRuns?.some((run) => run.userMessageId === message.id) &&
+      !retainedMessageIds.has(message.id)
+    ) {
       retainedMessageIds.add(message.id);
       entries.push({
         id: message.id,
@@ -970,6 +979,7 @@ function reuseTimelineEntries(
   const before = previous.input;
   if (
     input.visibleTurnItems.length < before.visibleTurnItems.length ||
+    !shallow(input.queuedRuns, before.queuedRuns) ||
     !shallow(input.optimisticMessages, before.optimisticMessages) ||
     !shallow(input.anchoredMessages, before.anchoredMessages) ||
     !shallow(input.attachmentUrlById, before.attachmentUrlById) ||

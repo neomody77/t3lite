@@ -1,10 +1,12 @@
 import type { ScopedProjectRef, ScopedThreadRef } from "@t3tools/contracts";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 
+import { optimisticThread } from "../components/chat/optimisticUserMessages";
 import { type DraftId, useComposerDraftStore } from "../composerDraftStore";
 import { releaseDraftAttachments } from "./attachmentUploadQueue";
 
 export function releaseComposerDraftUploads(target: ScopedThreadRef | DraftId): void {
+  if (typeof target !== "string") optimisticThread(scopedThreadKey(target), target.threadId).clear();
   const draft = useComposerDraftStore.getState().getComposerDraft(target);
   if (draft) {
     releaseDraftAttachments([...draft.images, ...draft.files]);
@@ -26,6 +28,7 @@ export function releaseProjectDraftUploads(
     }
   }
   for (const threadRef of projectThreadRefs) {
+    optimisticThread(scopedThreadKey(threadRef), threadRef.threadId).clear();
     const draft = store.draftsByThreadKey[scopedThreadKey(threadRef)];
     if (draft) {
       releaseDraftAttachments([...draft.images, ...draft.files]);

@@ -60,6 +60,7 @@ describe("clientPersistenceStorage", () => {
     const testWindow = getTestWindow();
     const settings = { ...DEFAULT_CLIENT_SETTINGS, timestampFormat: "12-hour" as const };
     testWindow.localStorage.setItem("t3code:client-settings:v1", JSON.stringify(settings));
+    testWindow.localStorage.setItem("t3lite:system-browser-links-default:v1", "1");
     const write = vi.spyOn(testWindow.localStorage, "setItem");
     const failure = new Error("storage unavailable");
     vi.spyOn(testWindow.localStorage, "getItem").mockImplementationOnce(() => {
@@ -77,5 +78,35 @@ describe("clientPersistenceStorage", () => {
     );
     expect(readBrowserClientSettings()).toEqual(settings);
     expect(write).not.toHaveBeenCalled();
+  });
+
+  it("migrates legacy in-app link defaults to system browser once", async () => {
+    const testWindow = getTestWindow();
+    const legacy = {
+      ...DEFAULT_CLIENT_SETTINGS,
+      browserLinkTarget: "app" as const,
+      pullRequestLinksOpenInApp: true,
+    };
+    testWindow.localStorage.setItem("t3code:client-settings:v1", JSON.stringify(legacy));
+    const { readBrowserClientSettings, writeBrowserClientSettings } = await import(
+      "./clientPersistenceStorage"
+    );
+
+    expect(readBrowserClientSettings()).toMatchObject({
+      browserLinkTarget: "system",
+      pullRequestLinksOpenInApp: false,
+    });
+    expect(testWindow.localStorage.getItem("t3lite:system-browser-links-default:v1")).toBe("1");
+
+    const userOptIn = {
+      ...DEFAULT_CLIENT_SETTINGS,
+      browserLinkTarget: "app" as const,
+      pullRequestLinksOpenInApp: true,
+    };
+    writeBrowserClientSettings(userOptIn);
+    expect(readBrowserClientSettings()).toMatchObject({
+      browserLinkTarget: "app",
+      pullRequestLinksOpenInApp: true,
+    });
   });
 });

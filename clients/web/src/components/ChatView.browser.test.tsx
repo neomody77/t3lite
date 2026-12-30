@@ -49,6 +49,7 @@ import {
   rejectPendingCommand,
   threadWithHistory,
   threadWithQuestion,
+  userItem,
   type FakeDriver,
 } from "../../test/fakeEnvironment";
 import { act, fakeTimers, render } from "../../test/render";
@@ -689,6 +690,83 @@ it("a stashed prompt ending in a file chip restores with the chip", async () => 
   expect(editor.element().textContent).not.toContain("[package.json](package.json)");
   await expect.element(chip).toBeVisible();
 });
+
+it.each(["echo-first", "failure-first", "restore"])(
+  "reconciles an Enter send across navigation and late delivery (%s)",
+  async (order) => {
+    const thread = threadWithHistory(`late-delivery-${order}`, 1);
+    const other = threadWithHistory(`other-delivery-${order}`, 1);
+    using _environment = installFakeEnvironment([thread, other], {
+      acceptCommands: true,
+      holdCommand: (command) => command.type === "message.dispatch",
+    });
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+    });
+    const router = getRouter(
+      createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+    );
+    await router.load();
+    await using app = await render(<AppRoot router={router} />, {
+      // AppRoot brings its own router.
+      router: false,
+    });
+    await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
+
+    const editor = page.getByTestId("composer-editor");
+    await userEvent.click(editor);
+    await userEvent.keyboard("Again{Enter}");
+    await router.navigate({ to: `/${ENVIRONMENT_ID}/${other.id}` });
+    await expect.element(page.getByText(`Answer 0 for ${other.id}.`)).toBeVisible();
+    await userEvent.click(editor);
+    await userEvent.keyboard("Unsent");
+    await router.navigate({ to: `/${ENVIRONMENT_ID}/${thread.id}` });
+    await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
+    expect(editor.element().textContent).toBe("");
+    const sends = () =>
+      dispatchedCommands().filter((command) => command.type === "message.dispatch");
+    await vi.waitFor(() => expect(sends()).toHaveLength(1));
+    const send = sends()[0]!;
+    const target = scopeThreadRef(ENVIRONMENT_ID, thread.id);
+    const draft = () => useComposerDraftStore.getState().getComposerDraft(target);
+    if (order !== "restore") {
+      await userEvent.click(editor);
+      await userEvent.keyboard("Again");
+    } else {
+      await app.rerender(null);
+      await expect.element(editor).not.toBeInTheDocument();
+    }
+    if (order !== "echo-first") {
+      await rejectPendingCommand("Lost reply");
+      await vi.waitFor(() => expect(draft()?.pendingSend?.sending).not.toBe(true));
+      if (order === "restore") {
+        expect(draft()?.pendingSend?.identity.messageId).toBe(send.messageId);
+        await app.rerender(<AppRoot router={router} />);
+        await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
+        await expect.element(editor).toHaveTextContent("Again");
+      }
+    }
+    await emitThreadEvent(thread.id, {
+      type: "turn-item.updated",
+      payload: userItem(thread.id, thread.runs[0]!.id, send.messageId, 2, "Again"),
+    });
+    if (order === "echo-first") {
+      await vi.waitFor(() => expect(draft()?.pendingSend).toBeUndefined());
+      await rejectPendingCommand("Lost reply");
+    }
+    await vi.waitFor(() => expect(draft()?.pendingSend).toBeUndefined());
+    await vi.waitFor(() => expect(useComposerDraftStore.getState().hasWaitingSends).toBe(false));
+    const expected = order === "restore" ? "" : "Again";
+    expect(draft()?.prompt ?? "").toBe(expected);
+    await vi.waitFor(() => expect(editor.element().textContent).toBe(expected));
+    expect(sends()).toHaveLength(1);
+    expect(
+      useComposerDraftStore.getState().getComposerDraft(scopeThreadRef(ENVIRONMENT_ID, other.id))
+        ?.prompt,
+    ).toBe("Unsent");
+  },
+);
 
 it("a rejected send leaves the timeline when a new draft was typed meanwhile", async () => {
   const thread = threadWithHistory("rejected-send", 1);

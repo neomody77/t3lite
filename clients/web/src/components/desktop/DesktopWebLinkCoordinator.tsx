@@ -36,6 +36,14 @@ import { previewEnvironment } from "../../state/preview";
 import { allReachableShellsLiveAtom } from "../../state/shell";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useAtomQueryRunner } from "../../state/use-atom-query-runner";
+import {
+  AlertDialog,
+  AlertDialogDescription,
+  AlertDialogHeader,
+  AlertDialogPopup,
+  AlertDialogTitle,
+} from "../ui/alert-dialog";
+import { Spinner } from "../ui/spinner";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 
 /** A link handed over by the OS is a plain click: nothing about it asks for the browser. */
@@ -98,6 +106,10 @@ export function DesktopWebLinkCoordinator() {
   const httpBaseUrl = useEnvironmentHttpBaseUrl(primaryEnvironment?.environmentId ?? null);
   const queueRef = useRef(Promise.resolve());
   const pairedUrlsRef = useRef(new Set<string>());
+  const [pairingProgress, setPairingProgress] = useState<{
+    readonly title: string;
+    readonly description: string;
+  } | null>(null);
   const webLinks = window.desktopBridge?.webLinks;
   // A sync IPC read; the setting only changes across a relaunch.
   const [localEnvironmentDisabled] = useState(isLocalEnvironmentDisabled);
@@ -138,7 +150,16 @@ export function DesktopWebLinkCoordinator() {
     const confirmed =
       (await requestConfirmDialog(gt("Add the backend at {origin}?", { origin }))) ?? false;
     if (!confirmed) return;
-    const result = await connectPairingEnvironment({ pairingUrl });
+    setPairingProgress({
+      title: gt("Connecting to environment"),
+      description: gt("Validating pairing link for {origin}…", { origin }),
+    });
+    let result;
+    try {
+      result = await connectPairingEnvironment({ pairingUrl });
+    } finally {
+      setPairingProgress(null);
+    }
     if (result._tag === "Failure") {
       if (!isAtomCommandInterrupted(result)) reportPairingFailure(squashAtomCommandFailure(result));
       return;
@@ -268,5 +289,19 @@ export function DesktopWebLinkCoordinator() {
     };
   }, [ready, webLinks]);
 
-  return null;
+  if (pairingProgress === null) return null;
+
+  return (
+    <AlertDialog open>
+      <AlertDialogPopup>
+        <AlertDialogHeader>
+          <div className="flex items-center gap-3">
+            <Spinner size="md" />
+            <AlertDialogTitle>{pairingProgress.title}</AlertDialogTitle>
+          </div>
+          <AlertDialogDescription>{pairingProgress.description}</AlertDialogDescription>
+        </AlertDialogHeader>
+      </AlertDialogPopup>
+    </AlertDialog>
+  );
 }

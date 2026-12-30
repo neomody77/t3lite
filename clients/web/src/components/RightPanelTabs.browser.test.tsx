@@ -292,3 +292,27 @@ describe("device tab rename", () => {
     expect(onRenameDevice).toHaveBeenCalledExactlyOnceWith(DEVICE_SURFACE.id, "日本語");
   });
 });
+
+describe("surface launcher", () => {
+  it("hides Pull request and keeps Subagents enabled when available", async () => {
+    const onAddSubagents = vi.fn();
+    const props = panel(DIFF_SURFACE).props as RightPanelTabsProps;
+    await using screen = await render(
+      <RightPanelTabs
+        {...props}
+        surfaces={[]}
+        activeSurfaceId={null}
+        pullRequestAvailable={false}
+        pullRequestsAvailable={false}
+        subagentsAvailable
+        onAddSubagents={onAddSubagents}
+      >
+        {null}
+      </RightPanelTabs>,
+    );
+    expect(screen.container.textContent).not.toContain("Pull request");
+    expect(screen.container.textContent).not.toContain("Linked items");
+    await userEvent.click(screen.getByRole("button", { name: /Subagents/ }));
+    expect(onAddSubagents).toHaveBeenCalledOnce();
+  });
+});

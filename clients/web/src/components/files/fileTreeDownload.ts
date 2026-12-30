@@ -16,7 +16,31 @@ export function fileTreeDownloadResource(input: {
   };
 }
 
-export function downloadSignedAttachment(url: string) {
+export function downloadSignedAttachment(url: string, filename?: string) {
+  if (typeof window !== "undefined") {
+    const nativeDownload = (
+      window as {
+        __tshell?: {
+          shell?: {
+            download?: (options: { readonly url: string; readonly filename?: string }) => Promise<unknown>;
+          };
+        };
+      }
+    ).__tshell?.shell?.download;
+    if (typeof nativeDownload === "function") {
+      try {
+        const resolved = new URL(url, window.location.href);
+        if (resolved.protocol === "http:" || resolved.protocol === "https:") {
+          void nativeDownload(
+            filename ? { url: resolved.href, filename } : { url: resolved.href },
+          );
+          return;
+        }
+      } catch {
+        // Fall through to iframe download for invalid URLs.
+      }
+    }
+  }
   // Electron sends external top-level navigations to the OS browser. A subframe lets
   // Chromium stream the attachment using the server's Content-Disposition filename.
   const frame = document.createElement("iframe");
