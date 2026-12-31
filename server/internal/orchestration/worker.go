@@ -68,7 +68,7 @@ func (e *Engine) attachExistingRun(ctx context.Context, threadID, runID string) 
 	childTargets := Object{}
 	live := false
 	err := e.Store.View(ctx, func(tx *store.Tx) error {
-		p, err := tx.Get("thread", threadID)
+		p, _, err := tx.GetThreadBase(threadID)
 		if err != nil {
 			if errors.Is(err, store.ErrNotFound) {
 				return nil
@@ -246,8 +246,9 @@ func (e *Engine) Start(ctx context.Context) error {
 		// Older hosts persisted thread-wide cancel effects. Process these before
 		// any queued run is admitted; never replay a cancellation against a new owner.
 		if effect.Kind == "cancel" {
+			cancelThreadID := Text(effect.Payload["threadId"])
 			_, err = e.Store.Update(ctx, "", nil, func(tx *store.Tx) (any, error) {
-				p, readErr := tx.Get("thread", Text(effect.Payload["threadId"]))
+				p, baseOnly, readErr := tx.GetThreadBase(cancelThreadID)
 				if readErr != nil && !errors.Is(readErr, store.ErrNotFound) {
 					return nil, readErr
 				}
@@ -257,7 +258,12 @@ func (e *Engine) Start(ctx context.Context) error {
 							return nil, err
 						}
 					}
-					if err := persist(tx, p); err != nil {
+					p["updatedAt"] = Now()
+					if baseOnly {
+						if err := tx.PutThreadBase(cancelThreadID, p); err != nil {
+							return nil, err
+						}
+					} else if err := tx.Put("thread", cancelThreadID, p); err != nil {
 						return nil, err
 					}
 				}

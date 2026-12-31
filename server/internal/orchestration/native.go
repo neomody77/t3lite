@@ -111,7 +111,7 @@ func (e *Engine) ImportNative(ctx context.Context, projectID string, history map
 		root := nativeImportPath(Text(project["workspaceRoot"]))
 		authorized := cwd == root
 		if !authorized {
-			threads, err := tx.List("thread")
+			threads, err := tx.ListThreadHeaders()
 			if err != nil {
 				return false, err
 			}
@@ -127,10 +127,10 @@ func (e *Engine) ImportNative(ctx context.Context, projectID string, history map
 		if !authorized {
 			return false, errors.New("native history cwd is outside this project's root and known worktrees")
 		}
-		if _, err = tx.Get("thread", threadID); err == nil {
-			return false, nil
-		} else if !errors.Is(err, store.ErrNotFound) {
+		if exists, err := tx.Has("thread", threadID); err != nil {
 			return false, err
+		} else if exists {
+			return false, nil
 		}
 		title := strings.TrimSpace(Text(history["title"]))
 		if title == "" {
@@ -221,7 +221,7 @@ func (e *Engine) NativeImports(ctx context.Context, projectID string) ([]map[str
 		if err != nil || project["deletedAt"] != nil {
 			return errors.New("native history project does not exist")
 		}
-		threads, err := tx.List("thread")
+		threads, err := tx.ListThreadHeaders()
 		if err != nil {
 			return err
 		}

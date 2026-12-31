@@ -133,10 +133,21 @@ func (t *Tx) SearchCandidates(ctx context.Context, limit int, visit func(Object,
 }
 
 func (t *Tx) SearchMessages(ctx context.Context, id string, limit int, visit func([]byte) bool) error {
-	rows, err := t.tx.QueryContext(ctx, `SELECT m.value FROM records r,json_each(r.body,'$.messages') m
+	split, err := t.HasSplitEntityCollection(id, "messages")
+	if err != nil {
+		return err
+	}
+	var rows *sql.Rows
+	if split {
+		rows, err = t.tx.QueryContext(ctx,
+			`SELECT CAST(body AS BLOB) FROM thread_entities WHERE thread_id=? AND collection='messages' ORDER BY ord DESC LIMIT ?`,
+			id, limit)
+	} else {
+		rows, err = t.tx.QueryContext(ctx, `SELECT m.value FROM records r,json_each(r.body,'$.messages') m
  WHERE r.kind='thread' AND r.id=? AND m.key >= (
  SELECT json_array_length(body,'$.messages')-? FROM records WHERE kind='thread' AND id=?
  ) ORDER BY m.key DESC LIMIT ?`, id, limit, id, limit)
+	}
 	if err != nil {
 		return err
 	}
