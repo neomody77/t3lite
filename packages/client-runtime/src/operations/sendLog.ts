@@ -23,6 +23,8 @@ const stages = [
   "recv_first",
   "recv_done",
   "recv_snapshot",
+  "thread_sub_start",
+  "thread_sync_done",
 ] as const;
 const modes = ["auto", "start", "queue", "steer", "restart"] as const;
 const roles = ["user", "assistant", "system"] as const;

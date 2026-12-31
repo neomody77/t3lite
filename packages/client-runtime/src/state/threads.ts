@@ -36,7 +36,7 @@ import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import * as ConnectionWakeups from "../connection/wakeups.ts";
 import * as Persistence from "../platform/persistence.ts";
 import { observePromotions } from "../operations/queuedPromotions.ts";
-import { recordRecvEvent } from "../operations/sendLog.ts";
+import { recordRecvEvent, recordSendEvent } from "../operations/sendLog.ts";
 import { runCachePersistence } from "./cachePersistence.ts";
 import * as ManagedRelay from "../relay/managedRelay.ts";
 import {
@@ -47,7 +47,10 @@ import {
 } from "../rpc/client.ts";
 import { parseThreadKey, threadKey } from "./entities.ts";
 import { applyOrchestrationV2ProjectionEvent } from "./orchestrationV2Projection.ts";
-import { THREAD_SNAPSHOT_IDLE_TTL_MS } from "./threadRetention.ts";
+import {
+  THREAD_SNAPSHOT_IDLE_TTL_MS,
+  THREAD_STATE_IDLE_TTL_MS,
+} from "./threadRetention.ts";
 import { followStreamInEnvironment } from "./runtime.ts";
 import * as ThreadHistoryController from "./threadHistoryController.ts";
 import { fetchEnvironmentThreadHistoryPage } from "./threadHistoryHttp.ts";
@@ -762,6 +765,17 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
   ) {
     if (item.kind === "synchronized") {
       yield* Ref.set(awaitingCompletion, false);
+      const seq = yield* SubscriptionRef.get(lastSequence);
+      const gotSnapshot = yield* Ref.getAndSet(sawSnapshotThisAttempt, false);
+      recordSendEvent({
+        environmentId,
+        threadId,
+        messageId: "sync",
+        commandId: `sub:${subAttemptId}`,
+        stage: "thread_sync_done",
+        source: gotSnapshot ? "snapshot" : "stream",
+        sequence: seq,
+      });
       yield* SubscriptionRef.updateSome(state, (current) =>
         Option.isSome(current.data) &&
         current.status !== "deleted" &&
@@ -775,6 +789,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
 
     if (item.kind === "snapshot") {
       yield* Ref.set(forceSnapshot, false);
+      yield* Ref.set(sawSnapshotThisAttempt, true);
       yield* SubscriptionRef.set(lastSequence, item.snapshotSequence);
       const hasProgressiveHistory =
         item.historyCursor !== undefined ||
@@ -1148,6 +1163,8 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
   // status. A replacement session or foreground resubscribe on the same scope
   // may have missed events, so those show sync progress until confirmed.
   const resumingLive = yield* Ref.make(initialState.status === "live");
+  const sawSnapshotThisAttempt = yield* Ref.make(false);
+  let subAttemptId = 0;
   // A cold open tries the socket snapshot once. Any later cold attempt, after a
   // failure or a dropped session, asks HTTP, which also tells a missing thread
   // apart from a failed load.
@@ -1198,9 +1215,19 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
         }
 
         const config = yield* Effect.option(session.initialConfig);
+        subAttemptId += 1;
+        yield* Ref.set(sawSnapshotThisAttempt, false);
         yield* Ref.set(awaitingCompletion, true);
+        yield* Ref.set(resumingLive, current.status === "live" && Option.isSome(current.data));
         yield* markSynchronizing;
-        yield* Ref.set(resumingLive, false);
+        recordSendEvent({
+          environmentId,
+          threadId,
+          messageId: "sync",
+          commandId: `sub:${subAttemptId}`,
+          stage: "thread_sub_start",
+          sequence: yield* SubscriptionRef.get(lastSequence),
+        });
 
         // A server that pages snapshots sends the same bounded window over the
         // socket, so a cold open can skip the HTTP round trip.
@@ -1414,7 +1441,10 @@ export function createEnvironmentThreadStateAtoms<R, E>(
           initialValue: EMPTY_ENVIRONMENT_THREAD_STATE,
         },
       )
-      .pipe(Atom.setIdleTTL(0), Atom.withLabel(`environment-thread-state:${key}`));
+      .pipe(
+        Atom.setIdleTTL(THREAD_STATE_IDLE_TTL_MS),
+        Atom.withLabel(`environment-thread-state:${key}`),
+      );
   });
 
   return {
