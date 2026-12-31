@@ -378,6 +378,7 @@ export interface ThreadFeedProps {
   readonly queuedMessages: ReadonlyArray<QueuedThreadMessage>;
   readonly dispatchingMessageId: MessageId | null;
   readonly onEditPendingMessage: ((message: QueuedThreadMessage) => void) | null;
+  readonly onResendFailedMessage?: ((text: string) => Promise<void> | void) | null;
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
   /** Null while the thread's creation is queued: reading detail then caches a not-found as deleted. */
@@ -1723,6 +1724,7 @@ function renderFeedEntry(
     | "skills"
     | "dispatchingMessageId"
     | "onEditPendingMessage"
+    | "onResendFailedMessage"
     | "threadId"
     | "workspaceRoot"
     | "worktreeSetup"
@@ -2394,6 +2396,33 @@ function renderFeedEntry(
                 >
                   ·
                 </Text>
+              ) : null}
+              {message.projectedItem?.item.status === "failed" ? (
+                <View className="flex-row items-center gap-1.5">
+                  <View className="rounded-full border border-status-error/30 bg-status-error/10 px-1.5 py-0.5">
+                    <Text className="font-t3-medium text-2xs text-status-error">
+                      {m(msg("failed"))}
+                    </Text>
+                  </View>
+                  {props.onResendFailedMessage &&
+                  presentation.text.trim().length > 0 &&
+                  attachments.length === 0 ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={m(msg("Resend"))}
+                      hitSlop={8}
+                      className="flex-row items-center gap-1 rounded-full border border-border px-2 py-0.5"
+                      onPress={() => {
+                        void props.onResendFailedMessage?.(presentation.text.trim());
+                      }}
+                    >
+                      <SymbolView name="arrow.counterclockwise" size={11} tintColor={iconSubtleColor} />
+                      <Text className="font-t3-medium text-2xs text-foreground">
+                        {m(msg("Resend"))}
+                      </Text>
+                    </Pressable>
+                  ) : null}
+                </View>
               ) : null}
               {entry.saved &&
               presentation.attribution === null &&
@@ -4044,6 +4073,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             setupDetailsOpen,
             onOpenSetupDetails: openSetupDetails,
             onEditPendingMessage: props.onEditPendingMessage,
+            onResendFailedMessage: props.onResendFailedMessage ?? null,
             onOpenAgents: props.onOpenAgents,
             onUseArtifactTemplate: props.onUseArtifactTemplate,
             onCiteAssistantText: props.onCiteAssistantText,

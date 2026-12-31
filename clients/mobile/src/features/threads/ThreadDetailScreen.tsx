@@ -1618,6 +1618,21 @@ function ThreadDetailBody(
                       ? null
                       : handleEditPendingMessage
                   }
+                  onResendFailedMessage={
+                    isProviderSubagent || !props.canOperateThread
+                      ? null
+                      : async (text) => {
+                          try {
+                            await props.onSendCommand(text);
+                          } catch (error) {
+                            Dialog.threadError(
+                              props.selectedThread.id,
+                              gt("Could not resend message"),
+                              error instanceof Error ? error.message : gt("Try again."),
+                            );
+                          }
+                        }
+                  }
                   contentPresentation={props.contentPresentation}
                   threadTitle={props.selectedThread.title}
                   latestRun={props.activityRun}
