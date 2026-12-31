@@ -1255,13 +1255,19 @@ func needsFullThreadTurnItems(kind string, p, cmd Object) bool {
 }
 
 func hasFailedCoreRun(p Object) bool {
-	runs := Arr(p["runs"])
-	for i := len(runs) - 1; i >= 0; i-- {
-		if Text(Obj(runs[i])["status"]) == "failed" {
-			return true
+	var latest Object
+	latestOrd := -1
+	for _, raw := range Arr(p["runs"]) {
+		r := Obj(raw)
+		if Text(r["status"]) == "queued" {
+			continue
+		}
+		if ord := integer(r["ordinal"]); ord > latestOrd {
+			latestOrd = ord
+			latest = r
 		}
 	}
-	return false
+	return latest != nil && Text(latest["status"]) == "failed"
 }
 
 func canUseThreadBase(kind string) bool {
