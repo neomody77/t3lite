@@ -40,9 +40,11 @@ import {
   type LucideIcon,
   MessagesSquareIcon,
   Redo2Icon,
+  RotateCcwIcon,
   PencilIcon,
   LinkIcon,
 } from "lucide-react";
+import { toastManager } from "../ui/toast";
 import { Button, InlineButton } from "../ui/button";
 import { FreshSessionRow, ModelSwitchRow } from "./V2LifecycleRow";
 import { useAssetUrls, useAssetUrlState } from "../../assets/assetUrls";
@@ -431,6 +433,9 @@ export function FoldedMessageHeader(props: {
 }
 
 function UserMessageProjectedStatus({ row }: { row: Extract<TimelineRow, { kind: "message" }> }) {
+  const ctx = use(TimelineRowCtx);
+  const gt = useGT();
+  const [resending, setResending] = useState(false);
   const status = row.projectedItem?.item.status;
   if (
     status === undefined ||
@@ -439,11 +444,35 @@ function UserMessageProjectedStatus({ row }: { row: Extract<TimelineRow, { kind:
     status === "waiting"
   )
     return null;
+  const text = row.message.text.trim();
+  const canResend =
+    status === "failed" &&
+    ctx.canOperateThread &&
+    ctx.onSendAppMessage !== undefined &&
+    text.length > 0 &&
+    row.message.attachments.length === 0;
+  async function resend() {
+    if (!ctx.onSendAppMessage || resending) return;
+    setResending(true);
+    try {
+      await ctx.onSendAppMessage(text);
+    } catch {
+      toastManager.add({ type: "error", title: gt("Could not resend message") });
+    } finally {
+      setResending(false);
+    }
+  }
   return (
     <div className="me-1 flex items-center gap-1.5">
       <span className="rounded-full border border-destructive/25 bg-destructive/8 px-1.5 py-0.5 text-3xs font-medium text-destructive">
         {status}
       </span>
+      {canResend ? (
+        <Button size="xs" variant="outline" disabled={resending} onClick={() => void resend()}>
+          <RotateCcwIcon aria-hidden="true" className="size-3" />
+          {gt("Resend")}
+        </Button>
+      ) : null}
     </div>
   );
 }
