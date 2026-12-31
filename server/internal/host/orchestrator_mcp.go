@@ -309,6 +309,8 @@ Use ` + "`$T3LITE_BIN task`" + ` (credentials are pre-injected via ` + "`T3LITE_
   ` + "`\"$T3LITE_BIN\" task status <taskId>`" + `
 - Cancel a running or queued delegated task:
   ` + "`\"$T3LITE_BIN\" task cancel <taskId> [--reason \"<reason>\"]`" + `
+- Read a referenced thread's recent messages (bounded summary):
+  ` + "`\"$T3LITE_BIN\" thread read <threadId> [--limit 20] [--max-bytes 65536]`" + `
 
 ## Cross-Agent Workflows (Plan -> Implement -> Review)
 
@@ -452,9 +454,88 @@ func (s *Server) callInternalMCPTool(ctx context.Context, scope mcpRunScope, too
 		return s.Engine.CancelDelegatedTask(ctx, scope.ThreadID, taskID, orchestration.Text(args["reason"]))
 	case "panel_open":
 		return s.mcpPanelOpen(scope, args)
+	case "thread_read":
+		return s.mcpReadThread(ctx, args)
 	default:
 		return nil, errors.New("unknown orchestrator MCP tool: " + tool)
 	}
+}
+
+func (s *Server) mcpReadThread(ctx context.Context, args Object) (Object, error) {
+	threadID := strings.TrimSpace(orchestration.Text(args["threadId"]))
+	if threadID == "" {
+		return nil, errors.New("threadId is required")
+	}
+	limit := 20
+	if raw, ok := args["limit"].(float64); ok && raw > 0 {
+		limit = int(raw)
+	}
+	if limit > 100 {
+		limit = 100
+	}
+	maxBytes := 65536
+	if raw, ok := args["maxBytes"].(float64); ok && raw > 0 {
+		maxBytes = int(raw)
+	}
+	if maxBytes < 1024 {
+		maxBytes = 1024
+	}
+	if maxBytes > 262144 {
+		maxBytes = 262144
+	}
+	snap, err := s.Engine.GetBoundedThread(ctx, threadID, orchestration.BoundedThreadOptions{
+		MaxUserTurns:    limit,
+		MaxEncodedBytes: maxBytes,
+		DeferWork:       true,
+	})
+	if err != nil {
+		return nil, err
+	}
+	proj := orchestration.Obj(snap["projection"])
+	thread := orchestration.Obj(proj["thread"])
+	allMsgs := orchestration.Arr(proj["messages"])
+	start := 0
+	truncated := len(allMsgs) > limit
+	if truncated {
+		start = len(allMsgs) - limit
+	}
+	messages := make([]Object, 0, len(allMsgs)-start)
+	usedBytes := 0
+	for _, raw := range allMsgs[start:] {
+		m := orchestration.Obj(raw)
+		if m == nil {
+			continue
+		}
+		text := orchestration.Text(m["text"])
+		if usedBytes+len(text) > maxBytes {
+			remaining := maxBytes - usedBytes
+			if remaining <= 0 {
+				truncated = true
+				break
+			}
+			text = text[:remaining]
+			truncated = true
+		}
+		usedBytes += len(text)
+		messages = append(messages, Object{
+			"id":        m["id"],
+			"role":      m["role"],
+			"text":      text,
+			"createdAt": m["createdAt"],
+		})
+	}
+	return Object{
+		"thread": Object{
+			"id":              thread["id"],
+			"title":           thread["title"],
+			"projectId":       thread["projectId"],
+			"latestRunStatus": thread["latestRunStatus"],
+			"updatedAt":       thread["updatedAt"],
+		},
+		"messages":      messages,
+		"totalReturned": len(messages),
+		"truncated":     truncated,
+	}, nil
 }
 
 func expandPanelHome(p string) string {

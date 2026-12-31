@@ -261,3 +261,68 @@ func RunTaskCLI(ctx context.Context, args []string, stdout io.Writer) error {
 	}
 	return writePrettyJSON(stdout, body)
 }
+
+func RunThreadCLI(ctx context.Context, args []string, stdout io.Writer) error {
+	if len(args) == 0 || args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
+		_, err := fmt.Fprintln(stdout, strings.Join([]string{
+			"Usage:",
+			"  t3lite thread read <threadId> [--limit <n>] [--max-bytes <n>]",
+		}, "\n"))
+		return err
+	}
+	sub := args[0]
+	rest := args[1:]
+	if sub != "read" {
+		return fmt.Errorf("unknown thread subcommand: %s (expected read)", sub)
+	}
+	var positional []string
+	var flagsOnly []string
+	for i := 0; i < len(rest); i++ {
+		if strings.HasPrefix(rest[i], "-") {
+			flagsOnly = append(flagsOnly, rest[i])
+			if !strings.Contains(rest[i], "=") && i+1 < len(rest) && !strings.HasPrefix(rest[i+1], "-") {
+				flagsOnly = append(flagsOnly, rest[i+1])
+				i++
+			}
+		} else {
+			positional = append(positional, rest[i])
+		}
+	}
+	fs := flag.NewFlagSet("thread read", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	threadIDFlag := fs.String("thread-id", "", "thread id")
+	limit := fs.Int("limit", 20, "max messages to return (1-100)")
+	maxBytes := fs.Int("max-bytes", 65536, "max response text bytes (1024-262144)")
+	if err := fs.Parse(flagsOnly); err != nil {
+		return err
+	}
+	threadID := strings.TrimSpace(*threadIDFlag)
+	if threadID == "" && len(positional) > 0 {
+		threadID = strings.TrimSpace(positional[0])
+	}
+	if threadID == "" {
+		return errors.New("thread read requires <threadId>")
+	}
+	params := map[string]any{
+		"threadId": threadID,
+		"limit":    float64(*limit),
+		"maxBytes": float64(*maxBytes),
+	}
+	endpoint := firstEnv(EnvOrchestratorEndpoint, EnvEndpoint)
+	sockPath := firstEnv(EnvOrchestratorSocket, EnvSocket)
+	token := firstEnv(EnvOrchestratorToken, EnvToken)
+	body, status, err := callOrchestratorHTTP(ctx, endpoint, sockPath, token, "thread_read", params)
+	if err != nil {
+		return err
+	}
+	if status >= 400 {
+		var errBody struct {
+			Error string `json:"error"`
+		}
+		if json.Unmarshal(body, &errBody) == nil && errBody.Error != "" {
+			return errors.New(errBody.Error)
+		}
+		return fmt.Errorf("orchestrator error (%d): %s", status, strings.TrimSpace(string(body)))
+	}
+	return writePrettyJSON(stdout, body)
+}
