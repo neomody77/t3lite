@@ -623,6 +623,24 @@ func (t *Tx) NextSplitTurnItemOrdinal(id string) (int, error) {
 	return NextTurnItemOrdinal(Object{"turnItems": []any{item}}), nil
 }
 
+// CountSplitPendingSteers counts pending steer turnItems for a run without
+// loading the thread's full turnItems history.
+func (t *Tx) CountSplitPendingSteers(threadID, runID string) (int, error) {
+	var count int
+	err := t.tx.QueryRow(`
+		SELECT COUNT(*) FROM (
+			SELECT body FROM thread_turn_items
+			WHERE thread_id=?
+			ORDER BY ord DESC
+			LIMIT 500
+		)
+		WHERE json_extract(body,'$.runId')=?
+		  AND json_extract(body,'$.status')='pending'
+		  AND json_extract(body,'$.inputIntent') IN ('steer','promoted_queued_to_steer')
+	`, threadID, runID).Scan(&count)
+	return count, err
+}
+
 // GetSplitTurnItem reads a single split turnItem row by primary key in O(1).
 func (t *Tx) GetSplitTurnItem(id, itemID string) (Object, error) {
 	var raw string

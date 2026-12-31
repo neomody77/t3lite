@@ -1237,7 +1237,7 @@ func (e *Engine) dispatch(ctx context.Context, cmd Object, launch *launchAttempt
 
 func needsFullThreadTurnItems(kind string, p, cmd Object) bool {
 	if kind == "message.dispatch" {
-		if activeCoreRun(p) != nil || cmd["manualContinuationOfRunId"] != nil || cmd["usageLimitContinuationOfRunId"] != nil {
+		if cmd["manualContinuationOfRunId"] != nil || cmd["usageLimitContinuationOfRunId"] != nil {
 			return true
 		}
 		if sel, ok := cmd["modelSelection"]; ok && Text(Obj(sel)["instanceId"]) != Text(Obj(p["thread"])["providerInstanceId"]) {
@@ -1331,7 +1331,7 @@ func (e *Engine) enqueueMessageWithMode(tx *store.Tx, p, cmd Object, baseOnly bo
 			return errors.New("Resolve the pending request before switching providers.")
 		}
 	}
-	handled, park, routeErr := e.routeFollowUp(tx, p, cmd)
+	handled, park, routeErr := e.routeFollowUpWithMode(tx, p, cmd, baseOnly)
 	if handled || routeErr != nil {
 		return routeErr
 	}

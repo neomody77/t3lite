@@ -96,6 +96,53 @@ func pendingSteers(p, run Object) int {
 	return count
 }
 
+func pendingSteersTx(tx *store.Tx, p, run Object, baseOnly bool) (int, error) {
+	if !baseOnly {
+		return pendingSteers(p, run), nil
+	}
+	return tx.CountSplitPendingSteers(Text(run["threadId"]), Text(run["id"]))
+}
+
+func checkSteerMessageTx(tx *store.Tx, p, run, message Object, baseOnly bool) error {
+	cnt, err := pendingSteersTx(tx, p, run, baseOnly)
+	if err != nil {
+		return err
+	}
+	if cnt >= maxPendingSteers {
+		return errors.New("too many unconfirmed steers for this turn")
+	}
+	text := strings.TrimSpace(Text(message["text"]))
+	var task Object
+	if baseOnly {
+		tid := Text(run["threadId"])
+		if splitMsgs, _ := tx.HasSplitEntityCollection(tid, "messages"); splitMsgs {
+			task, _ = tx.GetSplitEntity(tid, "messages", Text(run["userMessageId"]))
+		} else {
+			task = find(p, "messages", Text(run["userMessageId"]))
+		}
+	} else {
+		task = find(p, "messages", Text(run["userMessageId"]))
+	}
+	fields := strings.Fields(Text(task["text"]))
+	if len(fields) > 0 && (fields[0] == "/compact" || fields[0] == "/logout") {
+		return errors.New("message requires a separate turn")
+	}
+	if len(Arr(message["attachments"])) == 0 && slashCommand.MatchString(text) {
+		return errors.New("message requires a separate turn")
+	}
+	if message["freshContext"] == true || message["outputSchema"] != nil || message["sourcePlanRef"] != nil || message["notification"] != nil || message["scheduledTaskId"] != nil {
+		return errors.New("message requires a separate turn")
+	}
+	sel := Obj(message["modelSelection"])
+	if len(sel) == 0 {
+		sel = Obj(Obj(p["thread"])["modelSelection"])
+	}
+	if len(sel) > 0 && !sameSteerSelection(sel, Obj(run["modelSelection"])) {
+		return errors.New("message requires a separate turn")
+	}
+	return nil
+}
+
 func checkSteerMessage(p, run, message Object) error {
 	if pendingSteers(p, run) >= maxPendingSteers {
 		return errors.New("too many unconfirmed steers for this turn")
@@ -124,6 +171,10 @@ func checkSteerMessage(p, run, message Object) error {
 
 // Only auto is a preference. An explicit follow-up must never become a new task.
 func (e *Engine) routeFollowUp(tx *store.Tx, p, cmd Object) (handled bool, park string, err error) {
+	return e.routeFollowUpWithMode(tx, p, cmd, false)
+}
+
+func (e *Engine) routeFollowUpWithMode(tx *store.Tx, p, cmd Object, baseOnly bool) (handled bool, park string, err error) {
 	mode := Obj(cmd["dispatchMode"])
 	kind := Text(mode["type"])
 	explicit := kind == "steer_active" || kind == "restart_active"
@@ -143,11 +194,27 @@ func (e *Engine) routeFollowUp(tx *store.Tx, p, cmd Object) (handled bool, park 
 		return false, "", nil
 	}
 	restart := kind == "restart_active" || !explicit && intent == "restart"
-	caps := turnCapabilities(p, run)
+	var caps Object
+	if baseOnly {
+		tid := Text(run["threadId"])
+		if splitSess, _ := tx.HasSplitEntityCollection(tid, "providerSessions"); splitSess {
+			pt := find(p, "providerThreads", Text(run["providerThreadId"]))
+			if pt != nil {
+				if sess, sErr := tx.GetSplitEntity(tid, "providerSessions", Text(pt["providerSessionId"])); sErr == nil && sess != nil {
+					caps = Obj(Obj(sess["capabilities"])["turns"])
+				}
+			}
+		}
+		if caps == nil {
+			caps = turnCapabilities(p, run)
+		}
+	} else {
+		caps = turnCapabilities(p, run)
+	}
 	if restart && (caps["supportsSteeringByInterruptRestart"] != true || currentTurn(p, run) == nil || run["outputSchema"] != nil || Text(p["nativeResumeId"]) == "") {
 		return false, "", errors.New("active turn does not support restart")
 	}
-	if err := checkSteerMessage(p, run, cmd); err != nil {
+	if err := checkSteerMessageTx(tx, p, run, cmd, baseOnly); err != nil {
 		if strict {
 			return false, "", err
 		}
@@ -173,12 +240,20 @@ func (e *Engine) routeFollowUp(tx *store.Tx, p, cmd Object) (handled bool, park 
 	}
 	m := Object{"id": cmd["messageId"], "role": "user", "text": cmd["text"], "attachments": Arr(cmd["attachments"]), "createdAt": Now(), "createdBy": "user", "creationSource": "web", "streaming": false}
 	copyFields(m, cmd, "createdBy", "creationSource", "context", "senderThreadId")
-	return true, "", appendSteer(tx, p, run, m, "steer", restart, !strict)
+	return true, "", appendSteerWithMode(tx, p, run, m, "steer", restart, !strict, baseOnly)
 }
 
 func appendSteer(tx *store.Tx, p, run, msg Object, intent string, restart, fallbackToQueue bool) error {
+	return appendSteerWithMode(tx, p, run, msg, intent, restart, fallbackToQueue, false)
+}
+
+func appendSteerWithMode(tx *store.Tx, p, run, msg Object, intent string, restart, fallbackToQueue, baseOnly bool) error {
 	tid, rid, mid := Text(run["threadId"]), Text(run["id"]), Text(msg["id"])
-	if pendingSteers(p, run) > 0 {
+	cnt, err := pendingSteersTx(tx, p, run, baseOnly)
+	if err != nil {
+		return err
+	}
+	if cnt > 0 {
 		replacing, err := tx.RestartPending(rid)
 		if err != nil {
 			return err
@@ -187,11 +262,52 @@ func appendSteer(tx *store.Tx, p, run, msg Object, intent string, restart, fallb
 			return errors.New("cannot overlap restart and steering")
 		}
 	}
-	msg["threadId"], msg["runId"], msg["nodeId"], msg["updatedAt"] = tid, rid, run["rootNodeId"], Now()
+	now := Now()
+	msg["threadId"], msg["runId"], msg["nodeId"], msg["updatedAt"] = tid, rid, run["rootNodeId"], now
 	delete(msg, "followsThreadSelection")
-	upsert(p, "messages", msg)
+	if baseOnly {
+		if splitMsgs, _ := tx.HasSplitEntityCollection(tid, "messages"); splitMsgs {
+			if err := tx.UpsertSplitEntity(tid, "messages", msg); err != nil {
+				return err
+			}
+		} else {
+			upsert(p, "messages", msg)
+		}
+	} else {
+		upsert(p, "messages", msg)
+	}
 	if err := emit(tx, tid, "message.updated", msg); err != nil {
 		return err
+	}
+	if baseOnly {
+		nextOrd, ordErr := tx.NextSplitTurnItemOrdinal(tid)
+		if ordErr != nil {
+			return ordErr
+		}
+		item := Object{
+			"id": "item:" + mid, "threadId": tid, "runId": rid, "nodeId": Text(run["rootNodeId"]),
+			"providerThreadId": run["providerThreadId"], "providerTurnId": currentTurn(p, run)["id"],
+			"nativeItemRef": nil, "parentItemId": nil, "ordinal": nextOrd, "status": "pending",
+			"title": nil, "startedAt": now, "completedAt": nil, "updatedAt": now, "type": "user_message",
+			"inputIntent": intent, "messageId": mid,
+		}
+		copyFields(item, msg, "text", "context", "createdBy", "creationSource", "attachments")
+		item = store.NormalizeTurnItem(item)
+		if err := tx.UpsertSplitTurnItem(tid, item, true); err != nil {
+			return err
+		}
+		if err := emit(tx, tid, "turn-item.updated", item); err != nil {
+			return err
+		}
+		kind := "steer"
+		if restart {
+			kind = "restart"
+		}
+		payload := Object{"threadId": tid, "runId": rid, "messageId": mid, "turnId": item["providerTurnId"]}
+		if fallbackToQueue && !restart {
+			payload["fallbackToQueue"] = true
+		}
+		return tx.Enqueue(ID(), kind, payload)
 	}
 	item := newItem(p, "item:"+mid, tid, rid, Text(run["rootNodeId"]), "user_message")
 	copyFields(item, msg, "text", "context", "createdBy", "creationSource", "attachments")
