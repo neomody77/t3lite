@@ -1240,12 +1240,15 @@ func needsFullThreadTurnItems(kind string, p, cmd Object) bool {
 		if activeCoreRun(p) != nil || cmd["manualContinuationOfRunId"] != nil || cmd["usageLimitContinuationOfRunId"] != nil {
 			return true
 		}
+		if sel, ok := cmd["modelSelection"]; ok && Text(Obj(sel)["instanceId"]) != Text(Obj(p["thread"])["providerInstanceId"]) {
+			return true
+		}
 		return hasFailedCoreRun(p)
 	}
 	if kind == "thread.settle" || kind == "thread.auto-settle" {
 		return hasFailedCoreRun(p)
 	}
-	if kind == "thread.metadata.update" && cmd["limitRecovery"] != nil {
+	if kind == "thread.metadata.update" && (cmd["limitRecovery"] != nil || cmd["continuation"] != nil) {
 		return true
 	}
 	return false
@@ -1298,6 +1301,13 @@ func (e *Engine) enqueueMessageWithMode(tx *store.Tx, p, cmd Object, baseOnly bo
 		return err
 	}
 	mode := Text(Obj(cmd["dispatchMode"])["type"])
+	if baseOnly {
+		if splitMsgs, err := tx.HasSplitEntityCollection(threadID, "messages"); err == nil && splitMsgs {
+			if dup, err := tx.HasSplitEntity(threadID, "messages", messageID); err == nil && dup {
+				return errors.New("messageId already exists")
+			}
+		}
+	}
 	for _, m := range Arr(p["messages"]) {
 		if Obj(m)["id"] == messageID {
 			return errors.New("messageId already exists")
@@ -1367,8 +1377,25 @@ func (e *Engine) enqueueMessageWithMode(tx *store.Tx, p, cmd Object, baseOnly bo
 	node := newNode(nodeID, threadID, runID, nodeID, "root_turn")
 	node["status"] = "pending"
 	upsert(p, "runs", run)
-	upsert(p, "messages", message)
-	upsert(p, "nodes", node)
+	if baseOnly {
+		if splitMsgs, err := tx.HasSplitEntityCollection(threadID, "messages"); err == nil && splitMsgs {
+			if err := tx.UpsertSplitEntity(threadID, "messages", message); err != nil {
+				return err
+			}
+		} else {
+			upsert(p, "messages", message)
+		}
+		if splitNodes, err := tx.HasSplitEntityCollection(threadID, "nodes"); err == nil && splitNodes {
+			if err := tx.UpsertSplitEntity(threadID, "nodes", node); err != nil {
+				return err
+			}
+		} else {
+			upsert(p, "nodes", node)
+		}
+	} else {
+		upsert(p, "messages", message)
+		upsert(p, "nodes", node)
+	}
 	if err := emit(tx, threadID, "run.created", run); err != nil {
 		return err
 	}

@@ -45,8 +45,10 @@ CREATE TABLE IF NOT EXISTS thread_visible_items(
 `
 
 func initSplitSchema(db *sql.DB) error {
-	_, err := db.Exec(splitSchemaSQL)
-	return err
+	if _, err := db.Exec(splitSchemaSQL); err != nil {
+		return err
+	}
+	return initThreadEntitiesSchema(db)
 }
 
 func sha256Hex(b []byte) string {
@@ -191,6 +193,9 @@ func (t *Tx) putThreadSplit(id string, value any) (int, bool, error) {
 			continue
 		}
 		skeleton[k] = v
+	}
+	if err := t.extractAndSyncThreadEntities(id, obj, skeleton); err != nil {
+		return 0, false, err
 	}
 	skeletonBody, err := encode(skeleton)
 	if err != nil {
@@ -474,9 +479,16 @@ func (t *Tx) GetThreadBase(id string) (Object, bool, error) {
 // PutThreadBase updates records.body for an already-split thread without
 // scanning or rewriting thread_turn_items / thread_visible_items.
 func (t *Tx) PutThreadBase(id string, obj Object) error {
+	splitCols, err := t.splitEntityCollectionSet(id)
+	if err != nil {
+		return err
+	}
 	clean := make(Object, len(obj))
 	for k, v := range obj {
 		if k == "turnItems" || k == "visibleTurnItems" {
+			continue
+		}
+		if _, isSplitCol := splitCols[k]; isSplitCol {
 			continue
 		}
 		clean[k] = v
@@ -602,6 +614,9 @@ func (t *Tx) UpsertSplitTurnItem(id string, item Object, visible bool) error {
 }
 
 func (t *Tx) attachThreadSplit(id string, obj Object) error {
+	if err := t.attachThreadEntities(id, obj); err != nil {
+		return err
+	}
 	split, hasItems, hasVisible, err := t.isThreadSplit(id)
 	if err != nil || !split {
 		return err
@@ -961,8 +976,12 @@ func (t *Tx) assembleThreadSplitBytes(id string, hasItems, hasVisible int) ([]by
 		}
 		rows.Close()
 		buf.WriteByte(']')
+		needComma = true
 	}
 
+	if err = t.appendThreadEntityBytes(id, &buf, &needComma); err != nil {
+		return nil, err
+	}
 	buf.WriteByte('}')
 	return buf.Bytes(), nil
 }
@@ -981,6 +1000,8 @@ func (t *Tx) deleteThreadSplit(id string) error {
 		"DELETE FROM thread_split_meta WHERE thread_id=?",
 		"DELETE FROM thread_turn_items WHERE thread_id=?",
 		"DELETE FROM thread_visible_items WHERE thread_id=?",
+		"DELETE FROM thread_entities WHERE thread_id=?",
+		"DELETE FROM thread_entity_collections WHERE thread_id=?",
 	} {
 		if _, err := t.tx.Exec(q, id); err != nil {
 			return err
