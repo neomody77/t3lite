@@ -230,6 +230,21 @@ export function NativeSubagentDetails({
                           >
                             {step.label}
                           </div>
+                          {step.detail?.command ? (
+                            <pre className="mt-1 overflow-x-auto rounded-md bg-muted/60 px-2 py-1 font-mono text-2xs leading-snug text-foreground/90 whitespace-pre-wrap break-all">
+                              {step.detail.command}
+                            </pre>
+                          ) : step.detail?.filePath ? (
+                            <div className="mt-0.5 truncate font-mono text-2xs text-muted-foreground">
+                              {step.detail.filePath}
+                              {step.detail.pattern ? ` · ${step.detail.pattern}` : ""}
+                            </div>
+                          ) : null}
+                          {step.detail?.output ? (
+                            <pre className="mt-1 max-h-40 overflow-auto rounded-md bg-muted/40 px-2 py-1 font-mono text-2xs leading-snug text-muted-foreground whitespace-pre-wrap break-all">
+                              {step.detail.output}
+                            </pre>
+                          ) : null}
                         </li>
                       ))}
                     </ol>
