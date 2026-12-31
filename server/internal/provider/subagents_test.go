@@ -88,7 +88,7 @@ func claudeChildrenFixture(scenario string, send func(any), read func() map[stri
 	}
 	send(M{"type": "user", "message": M{"content": []M{{"type": "tool_result", "tool_use_id": "one", "content": "answer\nagentId: secret"}}}})
 	for range 3 {
-		send(M{"type": "system", "subtype": "task_progress", "task_id": "native-two", "description": "secret", "last_tool_name": "Bash", "summary": "secret"})
+		send(M{"type": "system", "subtype": "task_progress", "task_id": "native-two", "description": "run check", "last_tool_name": "Bash", "summary": "run check"})
 	}
 	send(M{"type": "system", "subtype": "task_notification", "task_id": "native-two", "status": "failed", "summary": "secret"})
 	send(M{"type": "result", "parent_tool_use_id": "three", "subtype": "success", "result": "last"})
@@ -133,7 +133,7 @@ func TestNativeSubagents(t *testing.T) {
 			if err != nil || turns != 1 || !reflect.DeepEqual(starts, map[string]int{"one": 1, "two": 1, "three": 1, "four": 1}) || !reflect.DeepEqual(ends, map[string]string{"one": "completed", "two": "failed", "three": "completed", "four": "interrupted"}) || results["one"] != "answer" || results["three"] != "last" {
 				t.Fatalf("err=%v turns=%d starts=%v ends=%v results=%v", err, turns, starts, ends, results)
 			}
-			if driver == "claudeAgent" && (steps["one"] != "tool/Read/running tool/Read/failed " || steps["two"] != "progress/Bash/info " || canStop != 1) || driver == "codex" && (steps["one"] != "tool/Shell/running tool/Shell/failed " || canStop != 0) {
+			if driver == "claudeAgent" && (steps["one"] != "tool/Read/running tool/Read/failed " || steps["two"] != "progress/Bash: run check/info " || canStop != 1) || driver == "codex" && (steps["one"] != "tool/Shell/running tool/Shell/failed " || canStop != 0) {
 				t.Fatalf("steps=%v canStop=%d", steps, canStop)
 			}
 		})

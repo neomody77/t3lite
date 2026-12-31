@@ -67,7 +67,7 @@ func TestClaudeSubagentSteps(t *testing.T) {
 		a.child(id, M{"type": "user", "message": M{"content": []any{M{"type": "tool_result", "tool_use_id": "private-id", "content": "secret"}}}})
 		start(id, "Bash")
 	}
-	want := []string{"one tool Bash running", "two tool Tool running", "one progress Bash · 3s info", "two progress Task progress · 2 tool uses info", "two tool Tool completed", "one tool Bash completed"}
+	want := []string{"one tool Bash running", "two tool Tool running", "one progress Bash · 3s info", "two progress Task progress · 2 tool uses: token info", "two tool Tool completed", "one tool Bash completed"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("steps %v", got)
 	}

@@ -137,6 +137,16 @@ func (a *claudeAgents) task(msg map[string]any) bool {
 			if n, ok := asInt(obj(msg["usage"])["tool_uses"]); ok && n >= 0 && n <= 1000000 {
 				label = fmt.Sprintf("%s · %d tool uses", label, n)
 			}
+			detail := strings.TrimSpace(str(msg["summary"]))
+			if detail == "" {
+				detail = strings.TrimSpace(str(msg["description"]))
+			}
+			if detail != "" {
+				if r := []rune(detail); len(r) > 240 {
+					detail = string(r[:240]) + "…"
+				}
+				label = fmt.Sprintf("%s: %s", label, detail)
+			}
 			a.update(c, "task:"+label, label)
 		}
 	case "task_updated":

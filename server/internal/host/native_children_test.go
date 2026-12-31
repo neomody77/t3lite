@@ -44,7 +44,7 @@ for await (const line of readline.createInterface({input:process.stdin})) {
      send({type:'assistant',message:{id:'interim',content:[{type:'text',text:'still working'}]}});
      send({type:'result',subtype:'success',is_error:false,session_id:'fixture-parent',result:'still working'});
    }
-   send({type:'system',subtype:'task_progress',task_id:'private-native-alpha',last_tool_name:'Bash',summary:'private-sentinel'});
+   send({type:'system',subtype:'task_progress',task_id:'private-native-alpha',last_tool_name:'Bash',summary:'running check'});
  } else {
    if (value.request?.subtype!=='stop_task'||value.request?.task_id!=='private-native-alpha') process.exit(2);
    send({type:'control_response',response:{subtype:'success',request_id:value.request_id,response:{}}});
