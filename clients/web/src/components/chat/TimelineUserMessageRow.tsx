@@ -450,7 +450,7 @@ function UserMessageProjectedStatus({ row }: { row: Extract<TimelineRow, { kind:
     ctx.canOperateThread &&
     ctx.onSendAppMessage !== undefined &&
     text.length > 0 &&
-    row.message.attachments.length === 0;
+    !row.message.attachments?.length;
   async function resend() {
     if (!ctx.onSendAppMessage || resending) return;
     setResending(true);
