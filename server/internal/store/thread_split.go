@@ -503,8 +503,100 @@ func (t *Tx) PutThreadBase(id string, obj Object) error {
 	`, id, raw); err != nil {
 		return err
 	}
+	t.changed = true
 	t.touchThreadRevision(id)
-	return nil
+	return t.syncThreadShellFromBase(id, clean)
+}
+
+var shellBaseThreadFields = []string{
+	"lastVisitedAt",
+	"settledAt",
+	"settledOverride",
+	"snoozedUntil",
+	"archivedAt",
+	"deletedAt",
+	"pinnedAt",
+	"pinnedOrder",
+	"activeOrder",
+	"title",
+	"titleRenamed",
+	"tags",
+	"updatedAt",
+	"modelSelection",
+	"providerInstanceId",
+	"runtimeMode",
+	"interactionMode",
+	"branch",
+	"worktreePath",
+	"limitRecovery",
+}
+
+func (t *Tx) syncThreadShellFromBase(id string, clean Object) error {
+	var rawShell string
+	err := t.tx.QueryRow("SELECT body FROM records WHERE kind='thread_shell' AND id=?", id).Scan(&rawShell)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	record, err := decode(rawShell)
+	if err != nil {
+		return err
+	}
+	shell, ok := record["shell"].(Object)
+	if !ok || shell == nil {
+		return nil
+	}
+	thread, ok := clean["thread"].(Object)
+	if !ok || thread == nil {
+		return nil
+	}
+	for _, field := range shellBaseThreadFields {
+		if val, exists := thread[field]; exists {
+			shell[field] = val
+		}
+	}
+	record["archivedAt"] = thread["archivedAt"]
+	record["deletedAt"] = thread["deletedAt"]
+	if runs, ok := extractObjectSlice(clean["runs"]); ok && len(runs) > 0 {
+		var latest Object
+		latestOrd := -1
+		for _, rv := range runs {
+			rm, ok := asObjectMap(rv)
+			if !ok {
+				continue
+			}
+			ord := 0
+			switch ov := rm["ordinal"].(type) {
+			case int:
+				ord = ov
+			case int64:
+				ord = int(ov)
+			case float64:
+				ord = int(ov)
+			}
+			if ord >= latestOrd {
+				latestOrd = ord
+				latest = rm
+			}
+		}
+		if latest != nil {
+			shell["latestRunRequestedAt"] = latest["requestedAt"]
+			shell["latestRunStartedAt"] = latest["startedAt"]
+			shell["latestRunCompletedAt"] = latest["completedAt"]
+			shell["latestRunStatus"] = latest["status"]
+		}
+	}
+	updated, err := encode(record)
+	if err != nil {
+		return err
+	}
+	_, err = t.tx.Exec(
+		"INSERT INTO records(kind,id,body) VALUES('thread_shell',?,?) ON CONFLICT(kind,id) DO UPDATE SET body=excluded.body",
+		id, updated,
+	)
+	return err
 }
 
 // NextSplitTurnItemOrdinal computes the next turn item ordinal in O(1) using

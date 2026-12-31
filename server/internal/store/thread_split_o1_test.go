@@ -105,3 +105,68 @@ func TestThreadSplitO1BaseAndAppendRoundTrip(t *testing.T) {
 		t.Fatalf("verify full reassembly: %v", err)
 	}
 }
+
+func TestPutThreadBaseSyncsShellFieldsWithoutClobberingPrefetch(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(filepath.Join(t.TempDir(), "state.sqlite"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer s.Close()
+
+	const tid = "thread:shell-sync"
+	if _, err := s.Update(ctx, "", nil, func(tx *Tx) (any, error) {
+		if err := tx.Put("thread", tid, Object{
+			"thread":           Object{"id": tid, "title": "old", "lastVisitedAt": nil, "archivedAt": nil, "deletedAt": nil},
+			"turnItems":        []any{Object{"id": "item:0", "ordinal": 0, "type": "user_message"}},
+			"visibleTurnItems": []any{Object{"visibility": "local", "sourceThreadId": tid, "sourceItemId": "item:0", "item": Object{"id": "item:0", "ordinal": 0, "type": "user_message"}}},
+		}); err != nil {
+			return nil, err
+		}
+		return nil, tx.Put("thread_shell", tid, Object{
+			"archivedAt": nil,
+			"deletedAt":  nil,
+			"shell": Object{
+				"id":                  tid,
+				"title":               "old",
+				"lastVisitedAt":       nil,
+				"allowDetailPrefetch": false,
+			},
+		})
+	}); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	if _, err := s.Update(ctx, "", nil, func(tx *Tx) (any, error) {
+		base, split, err := tx.GetThreadBase(tid)
+		if err != nil || !split {
+			t.Fatalf("GetThreadBase: split=%v err=%v", split, err)
+		}
+		th := base["thread"].(Object)
+		th["lastVisitedAt"] = "2026-12-31T02:00:00Z"
+		th["title"] = "new"
+		return nil, tx.PutThreadBase(tid, base)
+	}); err != nil {
+		t.Fatalf("PutThreadBase: %v", err)
+	}
+
+	if err := s.View(ctx, func(tx *Tx) error {
+		rec, err := tx.Get("thread_shell", tid)
+		if err != nil {
+			return err
+		}
+		shell := rec["shell"].(Object)
+		if shell["lastVisitedAt"] != "2026-12-31T02:00:00Z" {
+			t.Fatalf("expected updated lastVisitedAt, got %v", shell["lastVisitedAt"])
+		}
+		if shell["title"] != "new" {
+			t.Fatalf("expected updated title, got %v", shell["title"])
+		}
+		if shell["allowDetailPrefetch"] != false {
+			t.Fatalf("expected allowDetailPrefetch=false preserved, got %v", shell["allowDetailPrefetch"])
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("verify shell: %v", err)
+	}
+}
