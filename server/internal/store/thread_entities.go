@@ -105,6 +105,25 @@ func (t *Tx) HasSplitEntity(id, collection, entityID string) (bool, error) {
 	return err == nil, err
 }
 
+func (t *Tx) GetSplitEntity(id, collection, entityID string) (Object, error) {
+	var raw string
+	err := t.tx.QueryRow(
+		"SELECT body FROM thread_entities WHERE thread_id=? AND collection=? AND entity_id=?",
+		id, collection, entityID,
+	).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	var obj Object
+	if err = json.Unmarshal([]byte(raw), &obj); err != nil {
+		return nil, err
+	}
+	return obj, nil
+}
+
 func (t *Tx) UpsertSplitEntity(id, collection string, entity Object) error {
 	if !isSplitEntityCollection(collection) {
 		return errors.New("unsupported entity collection: " + collection)

@@ -817,11 +817,191 @@ func (e *Engine) recordRunEvent(ctx context.Context, threadID, runID string, eve
 func (e *Engine) recordAttemptEvent(ctx context.Context, threadID, runID string, event RunEvent, attempt *liveAttempt) error {
 	return e.recordAttemptEvents(ctx, threadID, runID, []RunEvent{event}, attempt)
 }
+func isTextDeltaEventType(t string) bool {
+	switch t {
+	case "text_delta", "assistant_delta", "delta", "text", "text.started", "text.delta", "text.completed":
+		return true
+	}
+	return false
+}
+
+func (e *Engine) tryRecordTextDeltasO1(tx *store.Tx, threadID, runID string, events []RunEvent) (bool, error) {
+	for _, ev := range events {
+		if !isTextDeltaEventType(ev.Type) {
+			return false, nil
+		}
+	}
+	p, split, err := tx.GetThreadBase(threadID)
+	if err != nil || !split {
+		return false, err
+	}
+	hasMsgs, err := tx.HasSplitEntityCollection(threadID, "messages")
+	if err != nil || !hasMsgs {
+		return false, err
+	}
+	hasNodes, err := tx.HasSplitEntityCollection(threadID, "nodes")
+	if err != nil || !hasNodes {
+		return false, err
+	}
+	r := find(p, "runs", runID)
+	if r == nil {
+		return false, nil
+	}
+	if r["forceStopped"] == true {
+		return true, context.Canceled
+	}
+	// Pre-flight: only take O(1) path when every targeted message & turnItem already exist.
+	type resolved struct {
+		ev        RunEvent
+		messageID string
+		m         Object
+		item      Object
+	}
+	var runnerState Object
+	if e.DetachedRuns {
+		if rs, rsErr := tx.Get("runner_state", runID); rsErr == nil {
+			runnerState = rs
+		}
+	}
+	runnerSeq := int64(0)
+	if runnerState != nil {
+		runnerSeq = int64Value(runnerState["seq"])
+	}
+	pending := make([]resolved, 0, len(events))
+	cachedMsgs := make(map[string]Object)
+	cachedItems := make(map[string]Object)
+	for _, ev := range events {
+		if runnerState != nil && ev.Seq > 0 && ev.Seq <= runnerSeq {
+			continue
+		}
+		if runnerState != nil && ev.Seq > 0 {
+			runnerSeq = ev.Seq
+		}
+		data := ev.Data
+		if data == nil {
+			data = Object{}
+		}
+		messageID := Text(data["messageId"])
+		nativeID := Text(data["itemId"])
+		if messageID == "" {
+			messageID = "message:assistant:" + attemptKey(r)
+			if nativeID != "" {
+				messageID += ":" + nativeID
+			}
+		}
+		m, ok := cachedMsgs[messageID]
+		if !ok {
+			m, err = tx.GetSplitEntity(threadID, "messages", messageID)
+			if errors.Is(err, store.ErrNotFound) {
+				return false, nil
+			}
+			if err != nil {
+				return false, err
+			}
+			cachedMsgs[messageID] = m
+		}
+		item, ok := cachedItems[messageID]
+		if !ok {
+			item, err = tx.GetSplitTurnItem(threadID, "item:"+messageID)
+			if errors.Is(err, store.ErrNotFound) {
+				return false, nil
+			}
+			if err != nil {
+				return false, err
+			}
+			cachedItems[messageID] = item
+		}
+		pending = append(pending, resolved{ev: ev, messageID: messageID, m: m, item: item})
+	}
+	if len(pending) == 0 {
+		return true, nil
+	}
+	projectionDirty := false
+	for _, entry := range pending {
+		ev := entry.ev
+		data := ev.Data
+		if data == nil {
+			data = Object{}
+		}
+		done := ev.Type == "text.completed"
+		m := entry.m
+		if m["runId"] != runID || m["role"] != "assistant" || m["streaming"] == false {
+			continue
+		}
+		if done {
+			if node, nErr := tx.GetSplitEntity(threadID, "nodes", Text(m["nodeId"])); nErr == nil && node != nil {
+				node["status"], node["completedAt"] = "completed", Now()
+				if err = tx.UpsertSplitEntity(threadID, "nodes", node); err != nil {
+					return true, err
+				}
+				if err = emit(tx, threadID, "node.updated", node); err != nil {
+					return true, err
+				}
+			}
+		}
+		m["streaming"] = !done
+		delta := Text(data["text"])
+		if delta == "" {
+			delta = Text(data["delta"])
+		}
+		if data["replace"] == true || done && data["text"] != nil {
+			m["text"] = delta
+		} else {
+			m["text"] = Text(m["text"]) + delta
+		}
+		m["updatedAt"] = Now()
+		if err = tx.UpsertSplitEntity(threadID, "messages", m); err != nil {
+			return true, err
+		}
+		if err = emit(tx, threadID, "message.updated", m); err != nil {
+			return true, err
+		}
+		item := entry.item
+		item["messageId"] = entry.messageID
+		item["text"] = m["text"]
+		item["streaming"] = !done
+		item["status"] = "running"
+		if done {
+			item["status"], item["completedAt"] = "completed", Now()
+		}
+		switch phase := Text(data["phase"]); phase {
+		case "commentary", "partial_answer", "final_answer":
+			item["phase"] = phase
+		}
+		item["updatedAt"] = Now()
+		item = store.NormalizeTurnItem(item)
+		cachedItems[entry.messageID] = item
+		if err = tx.UpsertSplitTurnItem(threadID, item, false); err != nil {
+			return true, err
+		}
+		if err = emit(tx, threadID, "turn-item.updated", item); err != nil {
+			return true, err
+		}
+		projectionDirty = true
+	}
+	if runnerState != nil {
+		runnerState["seq"] = runnerSeq
+		if err = tx.Put("runner_state", runID, runnerState); err != nil {
+			return true, err
+		}
+	}
+	if projectionDirty {
+		p["updatedAt"] = Now()
+		if err = tx.PutThreadBase(threadID, p); err != nil {
+			return true, err
+		}
+	}
+	return true, nil
+}
+
 func (e *Engine) recordAttemptEvents(ctx context.Context, threadID, runID string, events []RunEvent, attempt *liveAttempt) error {
 	if len(events) == 0 {
 		return nil
 	}
 	_, err := e.Store.Update(ctx, "", nil, func(tx *store.Tx) (any, error) {
+		if handled, o1Err := e.tryRecordTextDeltasO1(tx, threadID, runID, events); handled || o1Err != nil {
+			return nil, o1Err
+		}
 		p, err := tx.Get("thread", threadID)
 		if err != nil {
 			return nil, err
@@ -1215,20 +1395,49 @@ func (e *Engine) finishResponse(ctx context.Context, effect store.Effect, respon
 	threadID := Text(effect.Payload["threadId"])
 	_, err := e.Store.Update(ctx, "", nil, func(tx *store.Tx) (any, error) {
 		if responseErr != nil {
-			p, err := tx.Get("thread", threadID)
+			p, baseOnly, err := tx.GetThreadBase(threadID)
 			if err != nil {
 				return nil, err
 			}
 			r := find(p, "runs", Text(effect.Payload["runId"]))
 			if r != nil {
-				item := newItem(p, "item:response-error:"+effect.ID, threadID, Text(r["id"]), Text(r["rootNodeId"]), "system_notice")
-				item["message"] = "The provider could not accept this response: " + responseErr.Error()
-				item["completedAt"] = Now()
-				if err = putItem(tx, p, item); err != nil {
-					return nil, err
-				}
-				if err = persist(tx, p); err != nil {
-					return nil, err
+				now := Now()
+				if baseOnly {
+					nextOrd, ordErr := tx.NextSplitTurnItemOrdinal(threadID)
+					if ordErr != nil {
+						return nil, ordErr
+					}
+					item := store.NormalizeTurnItem(Object{
+						"id": "item:response-error:" + effect.ID, "threadId": threadID, "runId": Text(r["id"]),
+						"nodeId": Text(r["rootNodeId"]), "providerThreadId": nil, "providerTurnId": nil,
+						"nativeItemRef": nil, "parentItemId": nil, "ordinal": nextOrd, "status": "completed",
+						"title": nil, "startedAt": now, "completedAt": now, "updatedAt": now,
+						"type": "system_notice", "message": "The provider could not accept this response: " + responseErr.Error(),
+					})
+					if err = tx.UpsertSplitTurnItem(threadID, item, true); err != nil {
+						return nil, err
+					}
+					if err = emit(tx, threadID, "turn-item.updated", item); err != nil {
+						return nil, err
+					}
+					p["updatedAt"] = now
+					if err = tx.PutThreadBase(threadID, p); err != nil {
+						return nil, err
+					}
+				} else {
+					p, err = tx.Get("thread", threadID)
+					if err != nil {
+						return nil, err
+					}
+					item := newItem(p, "item:response-error:"+effect.ID, threadID, Text(r["id"]), Text(r["rootNodeId"]), "system_notice")
+					item["message"] = "The provider could not accept this response: " + responseErr.Error()
+					item["completedAt"] = now
+					if err = putItem(tx, p, item); err != nil {
+						return nil, err
+					}
+					if err = persist(tx, p); err != nil {
+						return nil, err
+					}
 				}
 			}
 		}

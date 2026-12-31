@@ -531,6 +531,26 @@ func (t *Tx) NextSplitTurnItemOrdinal(id string) (int, error) {
 	return NextTurnItemOrdinal(Object{"turnItems": []any{item}}), nil
 }
 
+// GetSplitTurnItem reads a single split turnItem row by primary key in O(1).
+func (t *Tx) GetSplitTurnItem(id, itemID string) (Object, error) {
+	var raw string
+	err := t.tx.QueryRow(
+		"SELECT body FROM thread_turn_items WHERE thread_id=? AND item_id=?",
+		id, itemID,
+	).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	var item Object
+	if err = json.Unmarshal([]byte(raw), &item); err != nil {
+		return nil, err
+	}
+	return item, nil
+}
+
 // UpsertSplitTurnItem writes one turn item row in O(1) and optionally appends
 // its reference row to thread_visible_items.
 func (t *Tx) UpsertSplitTurnItem(id string, item Object, visible bool) error {
