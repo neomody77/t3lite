@@ -155,7 +155,7 @@ export function NativeSubagentDetails({
         if (!open) onClose();
       }}
     >
-      <DialogPopup className="max-w-xl">
+      <DialogPopup className="max-h-[min(36rem,75dvh)] max-w-xl">
         <DialogHeader>
           <DialogTitle>
             <span className="me-6 block truncate">{title}</span>
