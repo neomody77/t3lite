@@ -249,6 +249,13 @@ func New(ctx context.Context, c Config) (*Server, error) {
 	s.Engine.ClaimAttachment = s.Assets.ClaimAttachment
 	s.Engine.OnThreadRetired = s.Terminal.CloseThread
 	s.Engine.OnThreadSettled = s.Terminal.StopOnSettle
+	s.Engine.ShouldRotateSession = func(instanceID, resumeID string) (bool, string) {
+		instance, _ := s.providerInstances()[instanceID].(map[string]any)
+		if len(instance) == 0 {
+			instance = map[string]any{"driver": instanceID}
+		}
+		return provider.ShouldRotateSession(instance, resumeID)
+	}
 	if runnerBin != "" {
 		s.TurnRunners = turnrunner.NewManager(c.BaseDir, runnerBin)
 		s.Engine.DetachedRuns = true

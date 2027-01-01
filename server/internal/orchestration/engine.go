@@ -117,6 +117,7 @@ type Engine struct {
 	ReleaseGuestAttachments  func([]string)
 	attempts                 map[string]*liveAttempt
 	Steer                    func(context.Context, RunRequest) error
+	ShouldRotateSession      func(providerInstanceID, resumeID string) (bool, string)
 	steering                 sync.Map
 	steerReady               chan struct{}
 	scanBarrier              chan chan struct{}

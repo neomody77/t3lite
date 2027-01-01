@@ -703,6 +703,16 @@ func (e *Engine) prepareRun(ctx context.Context, threadID, runID string) (RunReq
 			req.Cwd = w
 		}
 		previousBinding := t["activeProviderThreadId"]
+		if e.ShouldRotateSession != nil && req.ResumeID != "" && r["freshContext"] != true && p["workspaceChanged"] != true {
+			if rotate, _ := e.ShouldRotateSession(req.ProviderInstanceID, req.ResumeID); rotate {
+				req.ResumeID, req.FreshContext = "", true
+				if err := captureProviderWindow(p, req.ProviderInstanceID, req.ProviderInstanceID, 0); err != nil {
+					return nil, err
+				}
+				delete(p, "nativeResumeId")
+				t["activeProviderThreadId"] = nil
+			}
+		}
 		if err := prepareConversation(tx, p, r, message, &req); err != nil {
 			return nil, err
 		}
