@@ -1017,6 +1017,26 @@ export const layer = Layer.effectContext(
             : persistenceError("save-thread", cause),
         ),
       ),
+      loadThreadHistoryPage: Effect.fn("storage.loadThreadHistoryPage")(
+        (environmentId, threadId, cursor) =>
+          readDatabaseValue(
+            database,
+            THREAD_STORE_NAME,
+            `thread-history:${environmentId}\0${threadId}\0${cursor}`,
+          ).pipe(
+            Effect.map((raw) => (typeof raw === "string" ? Option.some(raw) : Option.none())),
+            Effect.mapError((cause) => persistenceError("load-thread-history-page", cause)),
+          ),
+      ),
+      saveThreadHistoryPage: Effect.fn("storage.saveThreadHistoryPage")(
+        (environmentId, threadId, cursor, payload) =>
+          writeDatabaseValue(
+            database,
+            THREAD_STORE_NAME,
+            `thread-history:${environmentId}\0${threadId}\0${cursor}`,
+            payload,
+          ).pipe(Effect.mapError((cause) => persistenceError("save-thread-history-page", cause))),
+      ),
       loadVcsRefs: Effect.fn("Persistence.EnvironmentCacheStore.loadVcsRefs")(
         function (environmentId, cwd) {
           return readDatabaseValue(

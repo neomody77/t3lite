@@ -37,6 +37,8 @@ export class ConnectionPersistenceError extends Schema.TaggedError<ConnectionPer
       "load-thread",
       "save-thread",
       "remove-thread",
+      "load-thread-history-page",
+      "save-thread-history-page",
       "load-server-config",
       "save-server-config",
       "load-vcs-refs",
@@ -119,6 +121,17 @@ export class EnvironmentCacheStore extends Context.Service<
     readonly removeThread: (
       environmentId: EnvironmentId,
       threadId: ThreadId,
+    ) => Effect.Effect<void, ConnectionPersistenceError>;
+    readonly loadThreadHistoryPage?: (
+      environmentId: EnvironmentId,
+      threadId: ThreadId,
+      cursor: string,
+    ) => Effect.Effect<Option.Option<string>, ConnectionPersistenceError>;
+    readonly saveThreadHistoryPage?: (
+      environmentId: EnvironmentId,
+      threadId: ThreadId,
+      cursor: string,
+      payload: string,
     ) => Effect.Effect<void, ConnectionPersistenceError>;
     readonly loadServerConfig: (
       environmentId: EnvironmentId,

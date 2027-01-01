@@ -3,6 +3,7 @@ import type { MFunctionType } from "gt-i18n/types";
 import {
   isOrchestrationV2WorkActive,
   ORCHESTRATION_V2_WS_METHODS,
+  OrchestrationV2ThreadHistoryPage,
   type EnvironmentId as EnvironmentIdType,
   type OrchestrationV2ThreadDetailSnapshot,
   type OrchestrationV2ThreadProjection,
@@ -22,6 +23,7 @@ import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
+import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
@@ -295,6 +297,20 @@ function hasMissingPendingQuestionCard(projection: OrchestrationV2ThreadProjecti
     if (pending.size === 0) return false;
   }
   return true;
+}
+
+const THREAD_HISTORY_PAGE_CACHE_MAX_BYTES = 512 * 1024;
+const ThreadHistoryPageJson = Schema.fromJsonString(OrchestrationV2ThreadHistoryPage);
+const decodeHistoryPageJson = Schema.decodeUnknownEffect(ThreadHistoryPageJson);
+const encodeHistoryPageJson = Schema.encodeEffect(ThreadHistoryPageJson);
+
+function threadHistoryPageCacheKey(
+  cursor: string,
+  view: "conversation" | "activity" | "work" | undefined,
+  throughEntryId: string | undefined,
+): string {
+  if (view === undefined && throughEntryId === undefined) return cursor;
+  return `${cursor}#${view ?? ""}:${throughEntryId ?? ""}`;
 }
 
 export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make")(function* (
@@ -980,15 +996,57 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
               : ["conversation" as const, undefined];
         let nextCursor: string | null = null;
         for (const view of views) {
-          const pageResult = yield* fetchEnvironmentThreadHistoryPage({
-            prepared: preparedOption.value,
-            threadId,
-            cursor: requestCursor,
-            throughEntryId: workAnchorId ?? throughEntryId,
-            view,
-            signer: dpopSigner,
-            remoteAuthorization,
-          }).pipe(Effect.provideService(HttpClient.HttpClient, httpClient.value), Effect.result);
+          const anchor = workAnchorId ?? throughEntryId;
+          const pageCacheKey = threadHistoryPageCacheKey(requestCursor, view, anchor);
+          const cachedPage =
+            cache.loadThreadHistoryPage !== undefined
+              ? yield* cache.loadThreadHistoryPage(environmentId, threadId, pageCacheKey).pipe(
+                  Effect.flatMap(
+                    Option.match({
+                      onNone: () => Effect.succeedNone,
+                      onSome: (raw) =>
+                        decodeHistoryPageJson(raw).pipe(
+                          Effect.map(Option.some),
+                          Effect.orElseSucceed(() => Option.none()),
+                        ),
+                    }),
+                  ),
+                  Effect.orElseSucceed(() => Option.none()),
+                )
+              : Option.none();
+          const pageResult = Option.isSome(cachedPage)
+            ? Result.succeed(cachedPage.value)
+            : yield* fetchEnvironmentThreadHistoryPage({
+                prepared: preparedOption.value,
+                threadId,
+                cursor: requestCursor,
+                throughEntryId: anchor,
+                view,
+                signer: dpopSigner,
+                remoteAuthorization,
+              }).pipe(
+                Effect.provideService(HttpClient.HttpClient, httpClient.value),
+                Effect.tap((fetched) =>
+                  cache.saveThreadHistoryPage === undefined
+                    ? Effect.void
+                    : encodeHistoryPageJson(fetched).pipe(
+                        Effect.flatMap((encoded) =>
+                          encoded.length <= THREAD_HISTORY_PAGE_CACHE_MAX_BYTES
+                            ? cache.saveThreadHistoryPage!(
+                                environmentId,
+                                threadId,
+                                pageCacheKey,
+                                encoded,
+                              )
+                            : Effect.void,
+                        ),
+                        Effect.ignore,
+                        Effect.forkScoped,
+                        Effect.asVoid,
+                      ),
+                ),
+                Effect.result,
+              );
           if (Result.isFailure(pageResult))
             return yield* failLoad(formatHistoryError(pageResult.failure));
           const page = pageResult.success;

@@ -196,6 +196,18 @@ export const make = Effect.fn("MobileEnvironmentCacheStore.make")(function* () {
         .removeCache(environmentId, "thread", threadId)
         .pipe(Effect.mapError(mapDatabaseError("remove-thread")));
     }),
+    loadThreadHistoryPage: Effect.fn("MobileEnvironmentCache.loadThreadHistoryPage")(
+      (environmentId, threadId, cursor) =>
+        database
+          .loadCache(environmentId, "thread-history", `${threadId}\0${cursor}`)
+          .pipe(Effect.mapError(mapDatabaseError("load-thread-history-page"))),
+    ),
+    saveThreadHistoryPage: Effect.fn("MobileEnvironmentCache.saveThreadHistoryPage")(
+      (environmentId, threadId, cursor, payload) =>
+        database
+          .saveCache(environmentId, "thread-history", `${threadId}\0${cursor}`, 1, payload)
+          .pipe(Effect.mapError(mapDatabaseError("save-thread-history-page"))),
+    ),
     loadServerConfig: Effect.fn("MobileEnvironmentCache.loadServerConfig")((environmentId) =>
       loadDecodedCache({
         database,
