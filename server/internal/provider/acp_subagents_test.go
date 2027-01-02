@@ -148,3 +148,91 @@ func TestACPSubagentsManageKillAndSettle(t *testing.T) {
 		t.Fatalf("unexpected statuses: %#v", statuses)
 	}
 }
+
+func TestACPSubagentsSwarmLifecycle(t *testing.T) {
+	var events []Event
+	sa := newACPSubagents("antigravity", func(kind string, data map[string]any) {
+		events = append(events, Event{Type: kind, Data: data})
+	})
+
+	if !sa.handleToolUpdate(map[string]any{
+		"toolCallId": "sw-add-1",
+		"title":      "swarm",
+		"rawInput": map[string]any{
+			"action": "add",
+			"name":   "coder",
+			"model":  "gemini-4-neon",
+			"brief":  "Implement feature X",
+		},
+	}) {
+		t.Fatal("expected swarm add to be claimed")
+	}
+	if !sa.handleToolUpdate(map[string]any{
+		"toolCallId": "sw-add-2",
+		"title":      "swarm",
+		"rawInput": map[string]any{
+			"action": "add",
+			"name":   "checker",
+			"tasks":  []any{"unit tests", "lint"},
+			"brief":  "Verify changes",
+		},
+	}) {
+		t.Fatal("expected sharded swarm add to be claimed")
+	}
+	if !sa.handleToolUpdate(map[string]any{
+		"toolCallId": "sw-model",
+		"title":      "swarm",
+		"rawInput": map[string]any{
+			"action": "model",
+			"name":   "coder",
+			"model":  "gemini-4-carbon",
+		},
+	}) {
+		t.Fatal("expected swarm model switch to be claimed")
+	}
+	if !sa.handleToolUpdate(map[string]any{
+		"toolCallId": "sw-kill",
+		"title":      "swarm",
+		"status":     "completed",
+		"rawInput": map[string]any{
+			"action": "kill",
+			"name":   "coder",
+		},
+	}) {
+		t.Fatal("expected swarm kill to be claimed")
+	}
+	if sa.handleToolUpdate(map[string]any{
+		"toolCallId": "sw-status",
+		"title":      "swarm",
+		"rawInput":   map[string]any{"action": "status"},
+	}) {
+		t.Fatal("swarm status should remain unclaimed")
+	}
+
+	starts := map[string]bool{}
+	completed := map[string]string{}
+	switchedModel := false
+	for _, ev := range events {
+		switch ev.Type {
+		case "subagent.started":
+			starts[ev.Data["id"].(string)] = true
+		case "subagent.progress":
+			if ev.Data["progress"] == "Switched model to gemini-4-carbon" {
+				switchedModel = true
+			}
+		case "subagent.completed":
+			completed[ev.Data["id"].(string)] = ev.Data["status"].(string)
+		}
+	}
+	for _, id := range []string{"swarm:coder", "swarm:checker-1", "swarm:checker-2"} {
+		if !starts[id] {
+			t.Fatalf("missing started event for %s: %#v", id, starts)
+		}
+	}
+	if !switchedModel {
+		t.Fatal("missing model switch progress event")
+	}
+	if completed["swarm:coder"] != "cancelled" {
+		t.Fatalf("expected swarm:coder cancelled, got %#v", completed)
+	}
+}

@@ -85,6 +85,11 @@ func run() error {
 		defer cancel()
 		return mcpbridge.RunThreadCLI(ctx, args, os.Stdout)
 	}
+	if command == "board" {
+		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer cancel()
+		return mcpbridge.RunBoardCLI(ctx, args, os.Stdout)
+	}
 	if command == "panel" {
 		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer cancel()

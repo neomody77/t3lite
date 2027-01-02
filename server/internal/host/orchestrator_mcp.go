@@ -22,6 +22,7 @@ import (
 	"t3lite.local/server/internal/orchestration"
 	"t3lite.local/server/internal/provider"
 	"t3lite.local/server/internal/runtimeipc"
+	"t3lite.local/server/internal/store"
 )
 
 const (
@@ -311,6 +312,9 @@ Use ` + "`$T3LITE_BIN task`" + ` (credentials are pre-injected via ` + "`T3LITE_
   ` + "`\"$T3LITE_BIN\" task cancel <taskId> [--reason \"<reason>\"]`" + `
 - Read a referenced thread's recent messages (bounded summary):
   ` + "`\"$T3LITE_BIN\" thread read <threadId> [--limit 20] [--max-bytes 65536]`" + `
+- Post or read the shared team board for this thread (cross-agent @mention collaboration):
+  ` + "`\"$T3LITE_BIN\" board post --sender <name> [--mention <agent>] [--group <g>] --text \"<msg>\"`" + `
+  ` + "`\"$T3LITE_BIN\" board read [--after-seq <n>] [--limit 50]`" + `
 
 ## Cross-Agent Workflows (Plan -> Implement -> Review)
 
@@ -456,9 +460,67 @@ func (s *Server) callInternalMCPTool(ctx context.Context, scope mcpRunScope, too
 		return s.mcpPanelOpen(scope, args)
 	case "thread_read":
 		return s.mcpReadThread(ctx, args)
+	case "board_post":
+		return s.mcpBoardPost(ctx, scope, args)
+	case "board_read":
+		return s.mcpBoardRead(ctx, scope, args)
 	default:
 		return nil, errors.New("unknown orchestrator MCP tool: " + tool)
 	}
+}
+
+func (s *Server) mcpBoardPost(ctx context.Context, scope mcpRunScope, args Object) (Object, error) {
+	threadID := strings.TrimSpace(orchestration.Text(args["threadId"]))
+	if threadID == "" {
+		threadID = scope.ThreadID
+	}
+	sender := strings.TrimSpace(orchestration.Text(args["sender"]))
+	if sender == "" {
+		sender = scope.RunID
+	}
+	text := strings.TrimSpace(orchestration.Text(args["text"]))
+	if threadID == "" || sender == "" || text == "" {
+		return nil, errors.New("sender and text are required")
+	}
+	var mentions []string
+	if raw, ok := args["mentions"].([]any); ok {
+		for _, v := range raw {
+			if m := strings.TrimSpace(orchestration.Text(v)); m != "" {
+				mentions = append(mentions, m)
+			}
+		}
+	}
+	msg, err := s.Store.AppendBoardMessage(ctx, store.BoardMessage{
+		ThreadID: threadID,
+		Sender:   sender,
+		Mentions: mentions,
+		Text:     text,
+		Group:    strings.TrimSpace(orchestration.Text(args["group"])),
+	})
+	if err != nil {
+		return nil, err
+	}
+	return Object{"message": msg}, nil
+}
+
+func (s *Server) mcpBoardRead(ctx context.Context, scope mcpRunScope, args Object) (Object, error) {
+	threadID := strings.TrimSpace(orchestration.Text(args["threadId"]))
+	if threadID == "" {
+		threadID = scope.ThreadID
+	}
+	var afterSeq int64
+	if raw, ok := args["afterSeq"].(float64); ok && raw >= 0 {
+		afterSeq = int64(raw)
+	}
+	limit := 50
+	if raw, ok := args["limit"].(float64); ok && raw > 0 {
+		limit = int(raw)
+	}
+	msgs, err := s.Store.ListBoardMessages(ctx, threadID, afterSeq, limit)
+	if err != nil {
+		return nil, err
+	}
+	return Object{"threadId": threadID, "messages": msgs}, nil
 }
 
 func (s *Server) mcpReadThread(ctx context.Context, args Object) (Object, error) {

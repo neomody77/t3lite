@@ -262,6 +262,91 @@ func RunTaskCLI(ctx context.Context, args []string, stdout io.Writer) error {
 	return writePrettyJSON(stdout, body)
 }
 
+func RunBoardCLI(ctx context.Context, args []string, stdout io.Writer) error {
+	if len(args) == 0 || args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
+		_, err := fmt.Fprintln(stdout, strings.Join([]string{
+			"Usage:",
+			"  t3lite board post --sender <name> --text <msg> [--mention <agent>] [--group <g>] [--thread-id <id>]",
+			"  t3lite board read [--after-seq <n>] [--limit <n>] [--thread-id <id>]",
+		}, "\n"))
+		return err
+	}
+	sub := args[0]
+	rest := args[1:]
+	endpoint := firstEnv(EnvOrchestratorEndpoint, EnvEndpoint)
+	sockPath := firstEnv(EnvOrchestratorSocket, EnvSocket)
+	token := firstEnv(EnvOrchestratorToken, EnvToken)
+
+	var tool string
+	params := map[string]any{}
+	switch sub {
+	case "post":
+		tool = "board_post"
+		fs := flag.NewFlagSet("board post", flag.ContinueOnError)
+		fs.SetOutput(io.Discard)
+		sender := fs.String("sender", "", "sender roster name")
+		text := fs.String("text", "", "message text")
+		mention := fs.String("mention", "", "comma-separated mentions")
+		group := fs.String("group", "", "optional group name")
+		threadID := fs.String("thread-id", "", "optional thread id")
+		if err := fs.Parse(rest); err != nil {
+			return err
+		}
+		if strings.TrimSpace(*sender) == "" || strings.TrimSpace(*text) == "" {
+			return errors.New("board post requires --sender and --text")
+		}
+		params["sender"] = strings.TrimSpace(*sender)
+		params["text"] = strings.TrimSpace(*text)
+		if strings.TrimSpace(*group) != "" {
+			params["group"] = strings.TrimSpace(*group)
+		}
+		if strings.TrimSpace(*threadID) != "" {
+			params["threadId"] = strings.TrimSpace(*threadID)
+		}
+		if strings.TrimSpace(*mention) != "" {
+			parts := strings.Split(*mention, ",")
+			mentions := make([]any, 0, len(parts))
+			for _, p := range parts {
+				if trimmed := strings.TrimSpace(strings.TrimPrefix(p, "@")); trimmed != "" {
+					mentions = append(mentions, trimmed)
+				}
+			}
+			params["mentions"] = mentions
+		}
+	case "read":
+		tool = "board_read"
+		fs := flag.NewFlagSet("board read", flag.ContinueOnError)
+		fs.SetOutput(io.Discard)
+		afterSeq := fs.Int64("after-seq", 0, "return messages after sequence")
+		limit := fs.Int("limit", 50, "max messages")
+		threadID := fs.String("thread-id", "", "optional thread id")
+		if err := fs.Parse(rest); err != nil {
+			return err
+		}
+		params["afterSeq"] = float64(*afterSeq)
+		params["limit"] = float64(*limit)
+		if strings.TrimSpace(*threadID) != "" {
+			params["threadId"] = strings.TrimSpace(*threadID)
+		}
+	default:
+		return fmt.Errorf("unknown board subcommand: %s (expected post or read)", sub)
+	}
+	body, status, err := callOrchestratorHTTP(ctx, endpoint, sockPath, token, tool, params)
+	if err != nil {
+		return err
+	}
+	if status >= 400 {
+		var errBody struct {
+			Error string `json:"error"`
+		}
+		if json.Unmarshal(body, &errBody) == nil && errBody.Error != "" {
+			return errors.New(errBody.Error)
+		}
+		return fmt.Errorf("orchestrator error (%d): %s", status, strings.TrimSpace(string(body)))
+	}
+	return writePrettyJSON(stdout, body)
+}
+
 func RunThreadCLI(ctx context.Context, args []string, stdout io.Writer) error {
 	if len(args) == 0 || args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
 		_, err := fmt.Fprintln(stdout, strings.Join([]string{

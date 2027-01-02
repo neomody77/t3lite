@@ -998,6 +998,12 @@ func (s *Server) httpThread(w http.ResponseWriter, r *http.Request) {
 		})
 		s.answerReq(w, r, v, err, "orchestration_thread_snapshot_failed")
 		return
+	case "board":
+		afterSeq, _ := strconv.ParseInt(q.Get("afterSeq"), 10, 64)
+		limit, _ := strconv.Atoi(q.Get("limit"))
+		msgs, err := s.Store.ListBoardMessages(r.Context(), id, afterSeq, limit)
+		s.answerReq(w, r, Object{"threadId": id, "messages": msgs}, err, "orchestration_thread_board_failed")
+		return
 	case "history":
 		cursor := q.Get("cursor")
 		if cursor == "" {

@@ -2,6 +2,7 @@ package provider
 
 import (
 	"encoding/json"
+	"fmt"
 	"regexp"
 	"strings"
 )
@@ -12,19 +13,21 @@ var (
 
 type acpSubagents struct {
 	*subagents
-	byToolID  map[string]*subagent
-	byConvID  map[string]*subagent
-	toolText  map[string]*acpBoundedText
-	killTools map[string][]string
+	byToolID    map[string]*subagent
+	byConvID    map[string]*subagent
+	bySwarmName map[string]*subagent
+	toolText    map[string]*acpBoundedText
+	killTools   map[string][]string
 }
 
 func newACPSubagents(driver string, emit eventSink) *acpSubagents {
 	return &acpSubagents{
-		subagents: newSubagents(driver, emit),
-		byToolID:  make(map[string]*subagent),
-		byConvID:  make(map[string]*subagent),
-		toolText:  make(map[string]*acpBoundedText),
-		killTools: make(map[string][]string),
+		subagents:   newSubagents(driver, emit),
+		byToolID:    make(map[string]*subagent),
+		byConvID:    make(map[string]*subagent),
+		bySwarmName: make(map[string]*subagent),
+		toolText:    make(map[string]*acpBoundedText),
+		killTools:   make(map[string][]string),
 	}
 }
 
@@ -300,6 +303,10 @@ func (a *acpSubagents) handleToolUpdate(update map[string]any) bool {
 		return false
 	}
 
+	if toolName == "swarm" && rawInput != nil {
+		return a.handleSwarmTool(toolID, rawInput, update)
+	}
+
 	if toolName == "manage_subagents" {
 		if rawInput != nil {
 			action := strings.ToLower(acpFirstString(rawInput, "Action", "action"))
@@ -339,4 +346,83 @@ func (a *acpSubagents) handleToolUpdate(update map[string]any) bool {
 	}
 
 	return false
+}
+
+func (a *acpSubagents) handleSwarmTool(toolID string, rawInput map[string]any, update map[string]any) bool {
+	action := strings.ToLower(acpFirstString(rawInput, "action", "Action"))
+	status := strings.ToLower(str(update["status"]))
+	name := acpFirstString(rawInput, "name", "Name")
+	model := acpFirstString(rawInput, "model", "Model")
+	brief := acpFirstString(rawInput, "brief", "Brief")
+
+	switch action {
+	case "add":
+		if name == "" {
+			return false
+		}
+		tasks := acpExtractStringSlice(rawInput["tasks"])
+		count := 1
+		if len(tasks) > 0 {
+			count = len(tasks)
+		} else if n, ok := asInt(rawInput["n"]); ok && n > 1 && n <= 32 {
+			count = n
+		}
+		for i := 0; i < count; i++ {
+			workerName := name
+			if count > 1 {
+				workerName = fmt.Sprintf("%s-%d", name, i+1)
+			}
+			workerPrompt := brief
+			if i < len(tasks) && tasks[i] != "" {
+				if workerPrompt != "" {
+					workerPrompt = tasks[i] + "\n\n" + workerPrompt
+				} else {
+					workerPrompt = tasks[i]
+				}
+			}
+			id := "swarm:" + workerName
+			fields := map[string]any{
+				"title":      workerName,
+				"prompt":     workerPrompt,
+				"model":      model,
+				"background": true,
+			}
+			c := a.start(id, fields)
+			a.bySwarmName[workerName] = c
+		}
+		if status == "failed" || status == "error" || status == "cancelled" {
+			for i := 0; i < count; i++ {
+				workerName := name
+				if count > 1 {
+					workerName = fmt.Sprintf("%s-%d", name, i+1)
+				}
+				if c := a.bySwarmName[workerName]; c != nil {
+					a.finish(c, "failed", acpExtractResultText(update["rawOutput"], nil))
+				}
+			}
+		}
+		return true
+	case "model":
+		if name == "" || model == "" {
+			return false
+		}
+		if c := a.bySwarmName[name]; c != nil && !c.done {
+			a.start(c.id, map[string]any{"model": model})
+			a.update(c, "model:"+toolID, "Switched model to "+model)
+			return true
+		}
+		return false
+	case "kill":
+		if name == "" {
+			return false
+		}
+		if status == "completed" {
+			if c := a.bySwarmName[name]; c != nil {
+				a.finish(c, "cancelled", "")
+			}
+		}
+		return true
+	default:
+		return false
+	}
 }
