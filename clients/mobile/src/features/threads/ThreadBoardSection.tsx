@@ -7,7 +7,7 @@ import { useGT } from "gt-react-native";
 import { useState } from "react";
 import { Pressable, View } from "react-native";
 
-import { Text } from "../../components/ui/Text";
+import { AppText as Text } from "../../components/ui/AppText";
 
 export function ThreadBoardSection(props: {
   readonly environmentId: EnvironmentId;
