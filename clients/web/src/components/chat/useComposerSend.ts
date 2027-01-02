@@ -1964,7 +1964,18 @@ export function useComposerSend(input: ComposerSendInput) {
         }
       }
       settleComposerSend(retryTarget, identity, keepNewDraft ? "preserved" : "restored");
-      if (!isAtomCommandInterrupted(failure)) {
+      if (isAtomCommandInterrupted(failure)) {
+        if (!showedFailureToast) {
+          toastManager.add(
+            stackedThreadToast({
+              type: "error",
+              data: { copyThreadId: threadIdForSend },
+              title: m(msg("Message may not have been sent")),
+              description: m(msg("The send was interrupted and your draft was restored to the input.")),
+            }),
+          );
+        }
+      } else {
         const error = squashAtomCommandFailure(failure);
         const failureMessage = thrownErrorMessage(error, m) ?? m(msg("Failed to send message."));
         setThreadError(threadIdForSend, failureMessage);
