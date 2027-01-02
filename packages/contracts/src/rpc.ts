@@ -629,6 +629,7 @@ export const WS_METHODS = {
   serverProbe: "server.probe",
   serverClientDiagnostics: "server.clientDiagnostics",
   diagnosticsUploadSendLog: "diagnostics.uploadSendLog",
+  orchestrationReadThreadBoard: "orchestration.readThreadBoard",
   serverGetConfig: "server.getConfig",
   serverGetNpmRelease: "server.getNpmRelease",
   serverRefreshProviders: "server.refreshProviders",
@@ -866,6 +867,30 @@ const WsDiagnosticsUploadSendLogRpc = Rpc.make(WS_METHODS.diagnosticsUploadSendL
     id: Schema.String,
     lines: Schema.Number,
     savedAt: Schema.String,
+  }),
+  error: Schema.String,
+});
+
+const WsOrchestrationReadThreadBoardRpc = Rpc.make(WS_METHODS.orchestrationReadThreadBoard, {
+  payload: Schema.Struct({
+    threadId: Schema.String,
+    afterSeq: Schema.optionalKey(Schema.Number),
+    limit: Schema.optionalKey(Schema.Number),
+  }),
+  success: Schema.Struct({
+    threadId: Schema.String,
+    messages: Schema.Array(
+      Schema.Struct({
+        threadId: Schema.String,
+        seq: Schema.Number,
+        id: Schema.String,
+        sender: Schema.String,
+        mentions: Schema.optionalKey(Schema.Array(Schema.String)),
+        text: Schema.String,
+        group: Schema.optionalKey(Schema.String),
+        createdAt: Schema.String,
+      }),
+    ),
   }),
   error: Schema.String,
 });
@@ -2724,6 +2749,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerProbeRpc,
   WsServerClientDiagnosticsRpc,
   WsDiagnosticsUploadSendLogRpc,
+  WsOrchestrationReadThreadBoardRpc,
   WsServerGetConfigRpc,
   WsServerRefreshProvidersRpc,
   WsServerUpdateProviderRpc,

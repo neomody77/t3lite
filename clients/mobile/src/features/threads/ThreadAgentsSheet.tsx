@@ -60,6 +60,7 @@ import { SUBAGENT_TONE_TEXT_CLASS, SubagentStatusDot } from "./SubagentStatusDot
 import { resolveSubagentRowPresentation } from "./threadAgentsPresentation";
 import { useOpenThreadInspector } from "./thread-inspector-navigation";
 import { MetaSeparator, ThreadWorkflowGroup } from "./ThreadWorkflowGroup";
+import { ThreadBoardSection } from "./ThreadBoardSection";
 import { useVisibleElapsedClock } from "./use-visible-second-clock";
 import { useOpenLinkedThreadRead } from "./useOpenLinkedThread";
 import { useSubagentStop } from "./useSubagentStop";
@@ -494,6 +495,9 @@ export function ThreadAgentsSheet(props: ThreadAgentsSheetProps) {
         paddingTop: 8,
         paddingBottom: Math.max(insets.bottom, 16) + 8,
       }}
+      ListFooterComponent={
+        <ThreadBoardSection environmentId={target.environmentId} threadId={target.threadId} />
+      }
       renderItem={({ item }) => {
         if (item.kind === "workflow") {
           return (

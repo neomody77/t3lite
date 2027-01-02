@@ -1,5 +1,6 @@
 import { bindDiagnostics } from "../diagnostics.ts";
 import { bindSendLogUploader } from "../operations/sendLog.ts";
+import { bindThreadBoardReader } from "../operations/threadBoard.ts";
 import { msg } from "gt-i18n";
 import { translatableDetail } from "../errors/translatable.ts";
 import {
@@ -68,6 +69,12 @@ function sendLogUploadCall(client: WsRpcProtocolClient): Parameters<typeof bindS
       lines: res.lines,
       savedAt: res.savedAt,
     }));
+}
+
+function threadBoardReadCall(
+  client: WsRpcProtocolClient,
+): Parameters<typeof bindThreadBoardReader>[1] {
+  return (input) => Effect.runPromise(client[WS_METHODS.orchestrationReadThreadBoard](input));
 }
 
 const SOCKET_OPEN_TIMEOUT = "15 seconds";
@@ -292,11 +299,14 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
     let adapted = false;
     let reports: ReturnType<typeof bindDiagnostics> | undefined;
     let closeSendLogUploader: (() => void) | undefined;
+    let closeBoardReader: (() => void) | undefined;
     const closeReports = () => {
       reports?.close();
       reports = undefined;
       closeSendLogUploader?.();
       closeSendLogUploader = undefined;
+      closeBoardReader?.();
+      closeBoardReader = undefined;
     };
     yield* Effect.addFinalizer(() => Effect.sync(closeReports));
     const select = options.selectRpcWebSocket;
@@ -640,6 +650,10 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
         closeSendLogUploader = bindSendLogUploader(
           connection.environmentId,
           sendLogUploadCall(protocolClient),
+        );
+        closeBoardReader = bindThreadBoardReader(
+          connection.environmentId,
+          threadBoardReadCall(protocolClient),
         );
         return closeReports;
       },

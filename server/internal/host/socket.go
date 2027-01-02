@@ -365,6 +365,32 @@ func (c *socket) handle(ctx context.Context, state *requestState, id any, method
 		finish(res, nil)
 		return
 	}
+	if method == "orchestration.readThreadBoard" {
+		if err := c.server.Auth.CheckSession(c.session, "orchestration:read"); err != nil {
+			finish(nil, err)
+			return
+		}
+		if discard || notification {
+			finish(Object{"threadId": "", "messages": []any{}}, nil)
+			return
+		}
+		threadID := strings.TrimSpace(orchestration.Text(p["threadId"]))
+		var afterSeq int64
+		if raw, ok := p["afterSeq"].(float64); ok && raw >= 0 {
+			afterSeq = int64(raw)
+		}
+		limit := 50
+		if raw, ok := p["limit"].(float64); ok && raw > 0 {
+			limit = int(raw)
+		}
+		msgs, err := c.server.Store.ListBoardMessages(ctx, threadID, afterSeq, limit)
+		if err != nil {
+			finish(nil, err)
+			return
+		}
+		finish(Object{"threadId": threadID, "messages": msgs}, nil)
+		return
+	}
 	_, known := c.server.Config.RPCScopes[method]
 	if !known {
 		if !notification {
